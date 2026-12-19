@@ -36,8 +36,13 @@ Incremental ports, each behind tests and benchmarks:
 3. ELF loading of `libroblox.so`
 4. Graphics presentation (Vulkan/OpenGL), audio, input, webview
 
-Mocktail is ~3,600 C/C++ files plus assembly; expect this milestone to take
-the longest. Do not start it before milestones 1–2 are usable.
+Mocktail is ~3,600 C/C++ files plus ~400 assembly (`.S`) files; expect this
+milestone to take the longest. Do not start it before milestones 1–2 are
+usable.
+
+Porting rule: the target is the **C, C++ and Python code**. Assembly (`.S`)
+files may stay in the codebase where needed — they are not part of the port
+scope.
 
 ## Milestone 4 — Desktop experience
 

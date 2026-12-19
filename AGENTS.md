@@ -69,6 +69,9 @@ glibc Linux, do not use wgpu for UI, do not set `panic = "abort"`.
   `v0.0.1-beta-experimental`.
 - Bump `Cargo.toml` version when tagging; keep `Cargo.lock` in sync
   (CI builds with `--locked`).
+- **Never use `actions/upload-artifact`** in any workflow. Actions artifacts
+  collect quickly, eat the storage quota, and make build flows fail. Publish
+  release binaries directly to the GitHub release, as `release.yml` does.
 
 ## Delivery (binding)
 
