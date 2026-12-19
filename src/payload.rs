@@ -614,6 +614,11 @@ fn remove_payload_tree(path: &Path) -> bool {
     for dir in dirs {
         add_owner_write(&dir);
     }
+    let mut files = Vec::new();
+    collect_files(path, &mut files);
+    for file in files {
+        add_owner_write(&file);
+    }
     std::fs::remove_dir_all(path).is_ok()
 }
 
@@ -654,10 +659,12 @@ fn collect_files(root: &Path, out: &mut Vec<PathBuf>) {
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if std::fs::symlink_metadata(&path)
-                .map(|metadata| metadata.is_file())
-                .unwrap_or(false)
-            {
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.is_dir() && !metadata.file_type().is_symlink() {
+                collect_files(&path, out);
+            } else if metadata.is_file() {
                 out.push(path);
             }
         }
@@ -891,15 +898,9 @@ mod tests {
         let first = store.stage(&prepared);
         assert!(first.is_ok(), "{}", first.error);
         // tamper with the staged tree so it no longer matches the prepared one
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let library = first.payload_directory.join("libroblox.so");
-            let mut permissions = std::fs::metadata(&library).unwrap().permissions();
-            permissions.set_mode(0o644);
-            std::fs::set_permissions(&library, permissions).unwrap();
-        }
-        std::fs::write(first.payload_directory.join("libroblox.so"), b"tampered").unwrap();
+        let library = first.payload_directory.join("libroblox.so");
+        add_owner_write(&library);
+        std::fs::write(library, b"tampered").unwrap();
         let second = store.stage(&prepared);
         assert!(second.is_ok(), "{}", second.error);
         let quarantine = temp.0.join("store/quarantine");

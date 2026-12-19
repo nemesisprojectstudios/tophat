@@ -921,6 +921,7 @@ mod tests {
         assert!(!active.active);
     }
 
+    #[cfg(unix)]
     #[test]
     fn managed_payload_bindings_publish_symlinks() {
         let temp = TempDir::new("bindings");
@@ -948,17 +949,35 @@ mod tests {
 
     #[test]
     fn adjacent_asset_path_resolution() {
-        assert_eq!(
-            resolve_adjacent_roblox_asset_path(
-                Path::new("/payload/libroblox.so"),
-                Path::new("/work")
-            ),
-            PathBuf::from("/payload/assets/content")
-        );
-        assert_eq!(
-            resolve_adjacent_roblox_asset_path(Path::new("lib/libroblox.so"), Path::new("/work")),
-            PathBuf::from("/work/lib/assets/content")
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                resolve_adjacent_roblox_asset_path(
+                    Path::new("/payload/libroblox.so"),
+                    Path::new("/work")
+                ),
+                PathBuf::from("/payload/assets/content")
+            );
+            assert_eq!(
+                resolve_adjacent_roblox_asset_path(
+                    Path::new("lib/libroblox.so"),
+                    Path::new("/work")
+                ),
+                PathBuf::from("/work/lib/assets/content")
+            );
+        }
+        #[cfg(windows)]
+        {
+            let working = Path::new(r"C:\work");
+            assert_eq!(
+                resolve_adjacent_roblox_asset_path(Path::new(r"C:\payload\libroblox.so"), working),
+                Path::new(r"C:\payload").join("assets").join("content")
+            );
+            assert_eq!(
+                resolve_adjacent_roblox_asset_path(Path::new("lib/libroblox.so"), working),
+                working.join("lib").join("assets").join("content")
+            );
+        }
         assert!(
             resolve_adjacent_roblox_asset_path(Path::new(""), Path::new("/work"))
                 .as_os_str()

@@ -770,8 +770,16 @@ mod tests {
         }
     }
 
+    #[cfg_attr(not(unix), allow(clippy::permissions_set_readonly_false))]
     fn write(path: &Path, contents: &[u8]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        #[cfg(not(unix))]
+        if let Ok(metadata) = std::fs::symlink_metadata(path) {
+            // Tamper fixtures must be writable after approval creation.
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(false);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
         std::fs::write(path, contents).unwrap();
     }
 
