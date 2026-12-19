@@ -35,8 +35,10 @@ Ruststrap wherever possible.
   `src/http.rs` reusable).
 - [ ] Payload integrity verification and canary probation
   (Nightcap's `payload_integrity`/`candidate_approval`/`readiness_canary`).
-- [ ] Roblox version/channel resolution (port from Ruststrap's
-  `deployment.rs`).
+- [x] Roblox version/channel resolution (ported from Ruststrap's
+  `deployment.rs`; CLI `tophat version [channel]`). Uses the public
+  WindowsPlayer deployment info because the Android endpoint is not
+  publicly readable; the Android payload guid still comes from the APK.
 
 ## Milestone 3 — Android runtime (the hard part)
 

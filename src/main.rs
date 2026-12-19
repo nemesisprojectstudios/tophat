@@ -24,6 +24,8 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[allow(dead_code)]
 mod config;
 #[allow(dead_code)]
+mod deployment;
+#[allow(dead_code)]
 mod gamejoin;
 #[allow(dead_code)]
 mod http;
@@ -65,6 +67,8 @@ Usage:
                                   (runtime port pending, milestone 3)
   tophat payload status           Print the payload store state as JSON
   tophat payload garbage          Delete unreferenced payload trees
+  tophat version [channel]        Print the latest client version for a
+                                  channel (default: production)
   tophat --help                   Show this help
   tophat --version                Show version
 
@@ -156,6 +160,27 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn cmd_version(args: &[String]) -> Result<(), String> {
+    let channel = args
+        .first()
+        .map(String::as_str)
+        .unwrap_or(paths::DEFAULT_CHANNEL);
+    let http = http::Http::shared();
+    match deployment::resolve_version(http, channel) {
+        Ok(info) => {
+            println!("{} ({})", info.version, info.version_guid);
+            Ok(())
+        }
+        Err(deployment::ChannelError::Invalid(code)) => Err(format!(
+            "channel '{channel}' is not usable (HTTP {code}); reverting to {DEFAULT}",
+            DEFAULT = paths::DEFAULT_CHANNEL
+        )),
+        Err(deployment::ChannelError::Network(e)) => {
+            Err(format!("Failed to get deployment info: {e}"))
+        }
+    }
+}
+
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -176,6 +201,7 @@ fn real_main() -> Result<(), String> {
         Some("config") => cmd_config(&args[1..]),
         Some("launch") => cmd_launch(&args[1..]),
         Some("payload") => cmd_payload(&args[1..]),
+        Some("version") => cmd_version(&args[1..]),
         Some(other) => Err(format!("Unrecognized argument: {other}")),
         None => {
             memory::start_idle_releaser();

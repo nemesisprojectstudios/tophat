@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub const NAME: &str = "Tophat";
+pub const ROBLOX_DOMAIN: &str = "roblox.com";
+pub const DEFAULT_CHANNEL: &str = "production";
 
 pub struct Paths {
     pub config_root: PathBuf,
