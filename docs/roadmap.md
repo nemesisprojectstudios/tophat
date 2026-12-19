@@ -26,9 +26,15 @@ Ruststrap wherever possible.
 
 ## Milestone 2 — Payload management
 
-- [ ] APK download with signature and ABI checks (port Ruststrap's
-  streaming-download + MD5 helpers from `src/http.rs`).
-- [ ] Payload store with last-known-good fallback and recovery marker.
+- [x] Payload store (`src/payload.rs`, ported from Nightcap's
+  `payload_store.cc`/`state_file.cc`): hardened manifest reads, atomic
+  writes, crash-safe publish with recovery markers, rollback, garbage
+  collection, store lock. CLI: `tophat payload status|garbage`.
+- [ ] APK download with signature and ABI checks (Nightcap's
+  `apk_provider`/`apk_signature`; Ruststrap's streaming download from
+  `src/http.rs` reusable).
+- [ ] Payload integrity verification and canary probation
+  (Nightcap's `payload_integrity`/`candidate_approval`/`readiness_canary`).
 - [ ] Roblox version/channel resolution (port from Ruststrap's
   `deployment.rs`).
 

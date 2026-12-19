@@ -36,6 +36,8 @@ mod memory;
 #[allow(dead_code)]
 mod paths;
 #[allow(dead_code)]
+mod payload;
+#[allow(dead_code)]
 mod progress;
 #[allow(dead_code)]
 mod state;
@@ -61,6 +63,8 @@ Usage:
   tophat config remove <path>     Remove a config key (backend default)
   tophat launch [uri]             Parse a Roblox launch URI and log the join
                                   (runtime port pending, milestone 3)
+  tophat payload status           Print the payload store state as JSON
+  tophat payload garbage          Delete unreferenced payload trees
   tophat --help                   Show this help
   tophat --version                Show version
 
@@ -132,6 +136,26 @@ fn cmd_launch(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_payload(args: &[String]) -> Result<(), String> {
+    let store = payload::PayloadStore::new(payload::default_root());
+    match args.first().map(String::as_str) {
+        Some("status") => {
+            println!("{}", store.status_json()?);
+            Ok(())
+        }
+        Some("garbage") => {
+            let (removed, freed) = store.collect_garbage(&[])?;
+            info(&format!(
+                "Payload garbage: removed {} tree(s), freed {} bytes",
+                removed.len(),
+                freed
+            ));
+            Ok(())
+        }
+        _ => Err("usage: tophat payload status|garbage".to_string()),
+    }
+}
+
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -151,6 +175,7 @@ fn real_main() -> Result<(), String> {
         Some("init") => cmd_init(),
         Some("config") => cmd_config(&args[1..]),
         Some("launch") => cmd_launch(&args[1..]),
+        Some("payload") => cmd_payload(&args[1..]),
         Some(other) => Err(format!("Unrecognized argument: {other}")),
         None => {
             memory::start_idle_releaser();
