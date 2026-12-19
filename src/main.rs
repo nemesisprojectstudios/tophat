@@ -91,6 +91,10 @@ Usage:
                                   Prepare a payload tree from APK archives
   tophat payload stage <prepared-dir> [store-root]
                                   Stage a prepared payload into the store
+  tophat payload promote <id> <compat.json> [store-root]
+                                  Promote a staged payload (exact-supported)
+  tophat payload import <prepared-dir> <compat.json> [store-root]
+                                  Stage and promote in one step
   tophat provider latest          Print the latest APKPure client version
   tophat provider urls <ver> [code]
                                   List download URLs for an exact version
@@ -204,6 +208,43 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             ));
             Ok(())
         }
+        Some("promote") => {
+            const USAGE: &str = "usage: tophat payload promote <payload-id> <compatibility.json> [store-root]";
+            let payload_id = args.get(1).ok_or(USAGE)?;
+            let compatibility = args.get(2).ok_or(USAGE)?;
+            let store = match args.get(3) {
+                Some(root) => payload::PayloadStore::new(std::path::PathBuf::from(root)),
+                None => payload::PayloadStore::new(payload::default_root()),
+            };
+            let result = store.promote(payload_id, std::path::Path::new(compatibility));
+            if !result.is_ok() {
+                return Err(result.error);
+            }
+            println!("promoted payload {}", result.payload_id);
+            Ok(())
+        }
+        Some("import") => {
+            const USAGE: &str = "usage: tophat payload import <prepared-dir> <compatibility.json> [store-root]";
+            let prepared = args.get(1).ok_or(USAGE)?;
+            let compatibility = args.get(2).ok_or(USAGE)?;
+            let store = match args.get(3) {
+                Some(root) => payload::PayloadStore::new(std::path::PathBuf::from(root)),
+                None => payload::PayloadStore::new(payload::default_root()),
+            };
+            let result = store.import(
+                std::path::Path::new(prepared),
+                std::path::Path::new(compatibility),
+            );
+            if !result.is_ok() {
+                return Err(result.error);
+            }
+            println!(
+                "imported payload {} at {}",
+                result.payload_id,
+                result.payload_directory.display()
+            );
+            Ok(())
+        }
         Some("stage") => {
             let prepared = args
                 .get(1)
@@ -271,7 +312,7 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err("usage: tophat payload status|garbage|verify|prepare|stage".to_string()),
+        _ => Err("usage: tophat payload status|garbage|verify|prepare|stage|promote|import".to_string()),
     }
 }
 

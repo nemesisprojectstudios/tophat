@@ -243,15 +243,21 @@ impl PayloadStore {
     /// The previous `current.json` becomes `previous_good.json`; a recovery
     /// marker records the prior state until both writes succeed.
     pub fn publish(&self, manifest: &Manifest) -> Result<(), String> {
-        let _lock = self.lock()?;
         let contents = manifest.to_json()?;
+        let _lock = self.lock()?;
+        self.publish_activation_inner(&manifest.payload_id, &contents)
+    }
+
+    /// Nightcap's PublishActivation on raw manifest contents. The caller must
+    /// hold the store lock.
+    fn publish_activation_inner(&self, payload_id: &str, contents: &str) -> Result<(), String> {
         no_pending_recovery(&self.root)?;
 
         let current_path = self.root.join(CURRENT);
         let current = read_manifest(&current_path)?;
         if current
             .as_ref()
-            .is_none_or(|f| f.manifest.payload_id == manifest.payload_id)
+            .is_none_or(|f| f.manifest.payload_id == payload_id)
         {
             return write_atomic(&current_path, contents.as_bytes());
         }
@@ -402,6 +408,57 @@ impl PayloadStore {
         result
     }
 
+    /// Nightcap's PayloadStore::Promote: verifies the staged payload, checks
+    /// it is an exact default-supported profile and publishes the activation
+    /// manifest (regular promotion; probation promotion waits for the canary).
+    pub fn promote(&self, payload_id: &str, compatibility_manifest: &Path) -> StageResult {
+        let mut result = StageResult::default();
+        if !valid_payload_id(payload_id) {
+            result.error = "invalid payload ID".to_string();
+            return result;
+        }
+        let _lock = match self.lock() {
+            Ok(lock) => lock,
+            Err(error) => {
+                result.error = error;
+                return result;
+            }
+        };
+        result.payload_id = payload_id.to_string();
+        result.payload_directory = self.root.join("payloads").join(payload_id);
+        let payload = integrity::verify_prepared_payload(&result.payload_directory);
+        if !payload.is_ok() || payload.payload_id != payload_id {
+            result.error = if payload.is_ok() {
+                "payload directory identity mismatch".to_string()
+            } else {
+                payload.error
+            };
+            return result;
+        }
+        if let Err(error) = exact_supported(compatibility_manifest, &payload.metadata) {
+            result.error = error;
+            return result;
+        }
+        result.version_name = payload.metadata.version_name.clone();
+        result.version_code = payload.metadata.version_code;
+        result.build_id = payload.metadata.build_id.clone();
+        let contents = activation_manifest_json(&payload);
+        if let Err(error) = self.publish_activation_inner(payload_id, &contents) {
+            result.error = error;
+        }
+        result
+    }
+
+    /// Nightcap's PayloadStore::Import: stage a prepared payload, then
+    /// promote it.
+    pub fn import(&self, prepared_payload: &Path, compatibility_manifest: &Path) -> StageResult {
+        let staged = self.stage(prepared_payload);
+        if !staged.is_ok() {
+            return staged;
+        }
+        self.promote(&staged.payload_id, compatibility_manifest)
+    }
+
     pub fn collect_garbage(&self, keep: &[String]) -> Result<(Vec<String>, u64), String> {
         let _lock = self.lock()?;
         no_pending_recovery(&self.root)?;
@@ -458,6 +515,40 @@ impl PayloadStore {
     }
 }
 
+
+/// Nightcap's ActivationManifest JSON, including the activation timestamp.
+fn activation_manifest_json(payload: &integrity::PayloadIntegrityResult) -> String {
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "payload_id": payload.payload_id,
+        "payload_path": format!("payloads/{}", payload.payload_id),
+        "version_name": payload.metadata.version_name,
+        "version_code": payload.metadata.version_code,
+        "elf_build_id": payload.metadata.build_id,
+        "payload_sha256": payload.metadata.library_sha256,
+        "activated_at_epoch": epoch,
+    });
+    format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap())
+}
+
+/// Nightcap's ExactSupported: the payload must match a default-supported
+/// catalog profile exactly (version name, code and Build ID).
+fn exact_supported(compatibility: &Path, metadata: &PayloadMetadata) -> Result<(), String> {
+    let profiles = crate::catalog::load_compatibility_catalog(compatibility)?;
+    let found = profiles.iter().any(|profile| {
+        profile.version_code == metadata.version_code
+            && profile.version_name == metadata.version_name
+            && profile.elf_build_id == metadata.build_id
+    });
+    if !found {
+        return Err("payload is not an exact default-supported profile".to_string());
+    }
+    Ok(())
+}
 
 /// Result of staging a prepared payload into the store.
 #[derive(Default, Debug)]
@@ -834,6 +925,63 @@ mod tests {
             let result = store.stage(&prepared);
             assert_eq!(result.error, "payload tree contains an unsafe entry");
         }
+    }
+
+    fn write_catalog(temp: &TempStore, matching: bool) -> PathBuf {
+        let build_id = if matching { HEX_C } else { HEX_A };
+        let catalog = serde_json::json!({
+            "schema_version": 1,
+            "profiles": [{
+                "status": "supported",
+                "default_allowed": true,
+                "allow_legacy_binary_patches": false,
+                "abi": crate::provider::GUEST_ABI,
+                "version_name": "2.749.0",
+                "version_code": 749,
+                "elf_build_id": build_id,
+            }],
+        });
+        let path = temp.0.join("catalog.json");
+        std::fs::write(&path, catalog.to_string()).unwrap();
+        path
+    }
+
+    #[test]
+    fn import_stages_and_promotes() {
+        let temp = TempStore::new("import");
+        let prepared = temp.0.join("prepared");
+        std::fs::create_dir_all(&prepared).unwrap();
+        crate::integrity::make_test_payload(&prepared);
+        let catalog = write_catalog(&temp, true);
+        let store = PayloadStore::new(temp.0.join("store"));
+        let result = store.import(&prepared, &catalog);
+        assert!(result.is_ok(), "{}", result.error);
+        let current = store.current().unwrap().expect("current manifest");
+        assert_eq!(current.payload_id, result.payload_id);
+        let raw = std::fs::read_to_string(temp.0.join("store").join(CURRENT)).unwrap();
+        let document: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(document["elf_build_id"], HEX_C);
+        assert!(document["payload_sha256"].is_string());
+        assert!(document["activated_at_epoch"].is_number());
+        assert_eq!(document["payload_path"], format!("payloads/{}", result.payload_id));
+    }
+
+    #[test]
+    fn promote_rejects_unsupported_payload() {
+        let temp = TempStore::new("promote-reject");
+        let prepared = temp.0.join("prepared");
+        std::fs::create_dir_all(&prepared).unwrap();
+        crate::integrity::make_test_payload(&prepared);
+        let catalog = write_catalog(&temp, false);
+        let store = PayloadStore::new(temp.0.join("store"));
+        let staged = store.stage(&prepared);
+        assert!(staged.is_ok(), "{}", staged.error);
+        let result = store.promote(&staged.payload_id, &catalog);
+        assert_eq!(
+            result.error,
+            "payload is not an exact default-supported profile"
+        );
+        assert!(store.current().unwrap().is_none());
     }
 
     #[test]
