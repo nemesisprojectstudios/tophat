@@ -578,11 +578,7 @@ fn add_owner_write(path: &Path) {
 
 #[cfg(not(unix))]
 fn add_owner_write(path: &Path) {
-    if let Ok(metadata) = std::fs::symlink_metadata(path) {
-        let mut permissions = metadata.permissions();
-        permissions.set_readonly(false);
-        let _ = std::fs::set_permissions(path, permissions);
-    }
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_readonly(false));
 }
 
 fn collect_dirs(root: &Path, out: &mut Vec<PathBuf>) {
