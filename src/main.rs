@@ -57,6 +57,8 @@ mod ui;
 #[allow(dead_code)]
 mod yamlcfg;
 
+mod ziparchive;
+
 use logger::info;
 
 const USAGE_EXIT_CODE: i32 = 2;
@@ -88,6 +90,13 @@ Usage:
                                   Create an immutable approval generation
   tophat approval validate <store> <activation.json> <payload-dir>
                                   Validate an activation manifest
+  tophat zip list <archive>       List ZIP entries (APK contents)
+  tophat zip read <arc> <entry> [max]
+                                  Write an entry's bytes to stdout
+  tophat zip extract <arc> <entry> <dest> [max]
+                                  Extract one entry (no clobbering)
+  tophat zip extract-prefix <arc> <prefix> <dest> [max]
+                                  Extract all entries under a prefix
   tophat version [channel]        Print the latest client version for a
                                   channel (default: production)
   tophat --help                   Show this help
@@ -349,6 +358,92 @@ fn cmd_approval(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// ZIP archive inspection and safe extraction (APK contents).
+fn cmd_zip(args: &[String]) -> Result<(), String> {
+    fn max_bytes(args: &[String], index: usize, default: usize) -> Result<usize, String> {
+        args.get(index)
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid byte limit: {value}"))
+            })
+            .transpose()
+            .map(|value| value.unwrap_or(default))
+    }
+
+    match args.first().map(String::as_str) {
+        Some("list") => {
+            let archive = args
+                .get(1)
+                .ok_or("usage: tophat zip list <archive>")?;
+            for entry in ziparchive::list_zip_entries(std::path::Path::new(archive), 100_000)? {
+                println!(
+                    "{}{} ({} bytes)",
+                    entry.name,
+                    if entry.directory { "/" } else { "" },
+                    entry.uncompressed_size
+                );
+            }
+            Ok(())
+        }
+        Some("read") => {
+            let archive = args
+                .get(1)
+                .ok_or("usage: tophat zip read <archive> <entry> [max-bytes]")?;
+            let entry = args
+                .get(2)
+                .ok_or("usage: tophat zip read <archive> <entry> [max-bytes]")?;
+            let bytes = ziparchive::read_zip_entry(
+                std::path::Path::new(archive),
+                entry,
+                max_bytes(args, 3, 64 * 1024 * 1024)?,
+            )?;
+            std::io::Write::write_all(&mut std::io::stdout(), &bytes)
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        Some("extract") => {
+            let archive = args
+                .get(1)
+                .ok_or("usage: tophat zip extract <archive> <entry> <dest> [max-bytes]")?;
+            let entry = args
+                .get(2)
+                .ok_or("usage: tophat zip extract <archive> <entry> <dest> [max-bytes]")?;
+            let destination = args
+                .get(3)
+                .ok_or("usage: tophat zip extract <archive> <entry> <dest> [max-bytes]")?;
+            ziparchive::extract_zip_entry(
+                std::path::Path::new(archive),
+                entry,
+                std::path::Path::new(destination),
+                max_bytes(args, 4, 1024 * 1024 * 1024)?,
+            )?;
+            println!("extracted {entry} to {destination}");
+            Ok(())
+        }
+        Some("extract-prefix") => {
+            let archive = args
+                .get(1)
+                .ok_or("usage: tophat zip extract-prefix <archive> <prefix> <dest> [max-total-bytes]")?;
+            let prefix = args
+                .get(2)
+                .ok_or("usage: tophat zip extract-prefix <archive> <prefix> <dest> [max-total-bytes]")?;
+            let destination = args
+                .get(3)
+                .ok_or("usage: tophat zip extract-prefix <archive> <prefix> <dest> [max-total-bytes]")?;
+            let files = ziparchive::extract_zip_prefix(
+                std::path::Path::new(archive),
+                prefix,
+                std::path::Path::new(destination),
+                max_bytes(args, 4, 1024 * 1024 * 1024)?,
+            )?;
+            println!("extracted {files} file(s) from {prefix} to {destination}");
+            Ok(())
+        }
+        _ => Err("usage: tophat zip list|read|extract|extract-prefix …".to_string()),
+    }
+}
+
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -371,6 +466,7 @@ fn real_main() -> Result<(), String> {
         Some("payload") => cmd_payload(&args[1..]),
         Some("provider") => cmd_provider(&args[1..]),
         Some("approval") => cmd_approval(&args[1..]),
+        Some("zip") => cmd_zip(&args[1..]),
         Some("version") => cmd_version(&args[1..]),
         Some(other) => Err(format!("Unrecognized argument: {other}")),
         None => {

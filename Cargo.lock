@@ -3057,7 +3057,9 @@ dependencies = [
 name = "tophat"
 version = "0.0.1"
 dependencies = [
+ "crc32fast",
  "eframe",
+ "flate2",
  "libc",
  "libmimalloc-sys",
  "md-5",
