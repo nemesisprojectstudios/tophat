@@ -19,9 +19,19 @@ pub const JNI_EVERSION: i32 = -3;
 pub const JNI_ENOMEM: i32 = -4;
 pub const JNI_EEXIST: i32 = -5;
 pub const JNI_EINVAL: i32 = -6;
+pub const JNI_VERSION_1_1: i32 = 0x0001_0001;
+pub const JNI_VERSION_1_2: i32 = 0x0001_0002;
+pub const JNI_VERSION_1_4: i32 = 0x0001_0004;
 pub const JNI_VERSION_1_6: i32 = 0x0001_0006;
 
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+pub fn is_supported_version(version: i32) -> bool {
+    matches!(
+        version,
+        JNI_VERSION_1_1 | JNI_VERSION_1_2 | JNI_VERSION_1_4 | JNI_VERSION_1_6
+    )
+}
 
 fn allocate_handle() -> u64 {
     NEXT_HANDLE.fetch_add(1, Ordering::Relaxed)
@@ -35,6 +45,10 @@ macro_rules! opaque_handle {
         impl $name {
             pub fn get(self) -> u64 {
                 self.0
+            }
+
+            pub fn from_raw(value: u64) -> Self {
+                Self(value)
             }
         }
     };
@@ -256,7 +270,10 @@ impl Vm {
         handle
     }
 
-    pub fn get_env(&self, thread: ThreadId, _version: i32) -> Result<JniEnvHandle, i32> {
+    pub fn get_env(&self, thread: ThreadId, version: i32) -> Result<JniEnvHandle, i32> {
+        if !is_supported_version(version) {
+            return Err(JNI_EVERSION);
+        }
         self.attachments.get(&thread).copied().ok_or(JNI_EDETACHED)
     }
 
@@ -361,6 +378,7 @@ mod tests {
         let env = vm.attach_current_thread(thread);
         assert_eq!(vm.attach_current_thread(thread), env);
         assert_eq!(vm.get_env(thread, JNI_VERSION_1_6), Ok(env));
+        assert_eq!(vm.get_env(thread, 0), Err(JNI_EVERSION));
         assert_eq!(vm.get_env(other, JNI_VERSION_1_6), Err(JNI_EDETACHED));
         assert_eq!(vm.detach_current_thread(other), Err(JNI_EDETACHED));
         assert!(vm.is_attached(thread));

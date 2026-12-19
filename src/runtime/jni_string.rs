@@ -14,9 +14,11 @@ pub struct JString {
 
 impl JString {
     pub fn from_utf16(utf16: &[u16]) -> JString {
+        let mut modified_utf8 = encode_modified_utf8(utf16);
+        modified_utf8.push(0);
         JString {
             utf16: utf16.to_vec(),
-            modified_utf8: encode_modified_utf8(utf16),
+            modified_utf8,
         }
     }
 
@@ -33,13 +35,12 @@ impl JString {
     }
 
     pub fn modified_utf8(&self) -> &[u8] {
-        &self.modified_utf8
+        let length = self.modified_utf8.len().saturating_sub(1);
+        &self.modified_utf8[..length]
     }
 
     pub fn modified_utf8_z(&self) -> Vec<u8> {
-        let mut output = self.modified_utf8.clone();
-        output.push(0);
-        output
+        self.modified_utf8.clone()
     }
 
     pub fn utf8(&self) -> String {
@@ -165,6 +166,7 @@ mod tests {
         let string = JString::from_utf16(&units);
         assert_eq!(string.len(), 6);
         assert_eq!(string.utf8(), "A\0\u{7ff}\u{800}😀");
+        assert_eq!(string.modified_utf8(), encoded);
         assert_eq!(string.modified_utf8_z().last(), Some(&0));
     }
 

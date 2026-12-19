@@ -46,7 +46,7 @@ pub mod slot {
     pub const NEW_OBJECT_A: usize = 30;
     pub const GET_OBJECT_CLASS: usize = 31;
     pub const IS_INSTANCE_OF: usize = 32;
-    pub const GET_METHOD_I_D: usize = 33;
+    pub const GET_METHOD_ID: usize = 33;
     pub const CALL_OBJECT_METHOD: usize = 34;
     pub const CALL_OBJECT_METHOD_V: usize = 35;
     pub const CALL_OBJECT_METHOD_A: usize = 36;
@@ -107,7 +107,7 @@ pub mod slot {
     pub const CALL_NONVIRTUAL_VOID_METHOD: usize = 91;
     pub const CALL_NONVIRTUAL_VOID_METHOD_V: usize = 92;
     pub const CALL_NONVIRTUAL_VOID_METHOD_A: usize = 93;
-    pub const GET_FIELD_I_D: usize = 94;
+    pub const GET_FIELD_ID: usize = 94;
     pub const GET_OBJECT_FIELD: usize = 95;
     pub const GET_BOOLEAN_FIELD: usize = 96;
     pub const GET_BYTE_FIELD: usize = 97;
@@ -126,7 +126,7 @@ pub mod slot {
     pub const SET_LONG_FIELD: usize = 110;
     pub const SET_FLOAT_FIELD: usize = 111;
     pub const SET_DOUBLE_FIELD: usize = 112;
-    pub const GET_STATIC_METHOD_I_D: usize = 113;
+    pub const GET_STATIC_METHOD_ID: usize = 113;
     pub const CALL_STATIC_OBJECT_METHOD: usize = 114;
     pub const CALL_STATIC_OBJECT_METHOD_V: usize = 115;
     pub const CALL_STATIC_OBJECT_METHOD_A: usize = 116;
@@ -157,7 +157,7 @@ pub mod slot {
     pub const CALL_STATIC_VOID_METHOD: usize = 141;
     pub const CALL_STATIC_VOID_METHOD_V: usize = 142;
     pub const CALL_STATIC_VOID_METHOD_A: usize = 143;
-    pub const GET_STATIC_FIELD_I_D: usize = 144;
+    pub const GET_STATIC_FIELD_ID: usize = 144;
     pub const GET_STATIC_OBJECT_FIELD: usize = 145;
     pub const GET_STATIC_BOOLEAN_FIELD: usize = 146;
     pub const GET_STATIC_BYTE_FIELD: usize = 147;
@@ -180,10 +180,10 @@ pub mod slot {
     pub const GET_STRING_LENGTH: usize = 164;
     pub const GET_STRING_CHARS: usize = 165;
     pub const RELEASE_STRING_CHARS: usize = 166;
-    pub const NEW_STRING_U_T_F: usize = 167;
-    pub const GET_STRING_U_T_F_LENGTH: usize = 168;
-    pub const GET_STRING_U_T_F_CHARS: usize = 169;
-    pub const RELEASE_STRING_U_T_F_CHARS: usize = 170;
+    pub const NEW_STRING_UTF: usize = 167;
+    pub const GET_STRING_UTF_LENGTH: usize = 168;
+    pub const GET_STRING_UTF_CHARS: usize = 169;
+    pub const RELEASE_STRING_UTF_CHARS: usize = 170;
     pub const GET_ARRAY_LENGTH: usize = 171;
     pub const NEW_OBJECT_ARRAY: usize = 172;
     pub const GET_OBJECT_ARRAY_ELEMENT: usize = 173;
@@ -232,9 +232,9 @@ pub mod slot {
     pub const UNREGISTER_NATIVES: usize = 216;
     pub const MONITOR_ENTER: usize = 217;
     pub const MONITOR_EXIT: usize = 218;
-    pub const GET_JAVA_V_M: usize = 219;
+    pub const GET_JAVA_VM: usize = 219;
     pub const GET_STRING_REGION: usize = 220;
-    pub const GET_STRING_U_T_F_REGION: usize = 221;
+    pub const GET_STRING_UTF_REGION: usize = 221;
     pub const GET_PRIMITIVE_ARRAY_CRITICAL: usize = 222;
     pub const RELEASE_PRIMITIVE_ARRAY_CRITICAL: usize = 223;
     pub const GET_STRING_CRITICAL: usize = 224;
@@ -253,7 +253,7 @@ pub mod invoke_slot {
     pub const RESERVED0: usize = 0;
     pub const RESERVED1: usize = 1;
     pub const RESERVED2: usize = 2;
-    pub const DESTROY_JAVA_V_M: usize = 3;
+    pub const DESTROY_JAVA_VM: usize = 3;
     pub const ATTACH_CURRENT_THREAD: usize = 4;
     pub const DETACH_CURRENT_THREAD: usize = 5;
     pub const GET_ENV: usize = 6;

@@ -16,8 +16,8 @@ dependencies.
   and registry, the Bionic sysconf and large-file adapters, and runtime
   command-line parsing, ELF program-header and dynamic-table inspection,
   Android packed relocations, sparse/executable ELF loading, relocated runtime
-  metadata, and the safe JNI
-  class/method/thread, string contracts, and JNI ABI layouts.
+  metadata, the safe JNI class/method/thread and string contracts, JNI ABI
+  layouts, and the initial live host-side JNI callback runtime.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep

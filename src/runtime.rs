@@ -25,6 +25,8 @@ pub mod elf_mapper;
 #[allow(dead_code)]
 pub mod jni_ffi;
 #[allow(dead_code)]
+pub mod jni_runtime;
+#[allow(dead_code)]
 pub mod jni_string;
 #[allow(dead_code)]
 pub mod jnivm;
