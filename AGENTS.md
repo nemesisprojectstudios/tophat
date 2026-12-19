@@ -9,8 +9,20 @@ external launcher. It is a sibling project of Ruststrap
 (<https://github.com/nemesisprojectstudios/Ruststrap>), which drives those
 launchers from the outside.
 
-Current state: milestone 1 skeleton (foundations only). The roadmap lives in
-`docs/roadmap.md`.
+Current state: milestone 1 (foundations + config subsystem). The roadmap
+lives in `docs/roadmap.md`.
+
+## Binding directives
+
+- **Primary reference: Nightcap** (<https://github.com/CoderDayton/nightcap>),
+  not upstream Mocktail, wherever the two differ. Nightcap is the better
+  launcher feature-wise and overall; its config schema, patches and docs win.
+  Assembly (`.S`) files may stay; the port target is C, C++ and Python.
+- **UI: egui is preferred.** Reuse Ruststrap's UI layout (`src/ui.rs` in the
+  Ruststrap repo): nav panel + pages + bottom action bar, uniform button
+  sizes, tile grid. It is designed to be expandable.
+- **No releases**: do not push a new tag or trigger a release until a minimal
+  working launcher exists, or something explicitly needs testing.
 
 ## Mental model (binding)
 

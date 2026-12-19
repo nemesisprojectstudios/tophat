@@ -7,12 +7,12 @@
 // log file)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Tophat: a Rust port of the Mocktail/Nightcap Roblox launcher for Linux.
+//! Tophat: a Rust port of the Nightcap Roblox launcher for Linux.
 //!
 //! Long-term goal: run Roblox's Android client on Linux without depending on
-//! an external launcher. Current state: milestone 1 skeleton — foundations
-//! reused from Ruststrap (logging, memory hygiene, state stores, HTTP,
-//! launch-URI parsing, config editing). See docs/roadmap.md.
+//! an external launcher. Current state: milestone 1 — foundations plus the
+//! config subsystem (`tophat init`, `tophat config get/set/remove`).
+//! See docs/roadmap.md.
 
 // mimalloc keeps allocation churn from inflating resident memory on Windows;
 // on glibc it measured worse, so Linux keeps the system allocator (see
@@ -21,8 +21,8 @@
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-// Foundations are committed before their callers: milestones wire each
-// module in (see docs/roadmap.md). Remove the allows as they get used.
+#[allow(dead_code)]
+mod config;
 #[allow(dead_code)]
 mod gamejoin;
 #[allow(dead_code)]
@@ -49,17 +49,80 @@ const USAGE_EXIT_CODE: i32 = 2;
 fn help_text() -> String {
     format!(
         "\
-Tophat v{} - a Rust port of the Mocktail/Nightcap Roblox launcher
+Tophat v{} - a Rust port of the Nightcap Roblox launcher
 
 Usage:
-  tophat --help     Show this help
-  tophat --version  Show version
+  tophat init                     Create config.yaml and state (idempotent)
+  tophat config get <path>        Print a config value (dot-separated path)
+  tophat config set <path> <val>  Set a config value
+  tophat config remove <path>     Remove a config key (backend default)
+  tophat --help                   Show this help
+  tophat --version                Show version
 
-Status: milestone 1 skeleton (foundations only). See docs/roadmap.md.
-Configuration and state live under the Tophat config/data directories
-(see README.md and AGENTS.md).",
+Status: milestone 1. See docs/roadmap.md.
+Config: <config dir>/Tophat/config.yaml (Nightcap-based schema).",
         env!("CARGO_PKG_VERSION")
     )
+}
+
+fn cmd_init() -> Result<(), String> {
+    config::init()?;
+    let paths = paths::get();
+    let state_path = paths.config_root.join("State.json");
+    if !state_path.exists() {
+        let state = state::State {
+            is_first_launch: false,
+        };
+        state::save(&state_path, &state)
+            .map_err(|e| format!("write {}: {e}", state_path.display()))?;
+        info(&format!("Created state: {}", state_path.display()));
+    }
+    Ok(())
+}
+
+fn cmd_config(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("get") => {
+            let path = args.get(1).ok_or("config get requires a path")?;
+            match config::get(path)? {
+                Some(value) => println!("{value}"),
+                None => println!("(unset)"),
+            }
+            Ok(())
+        }
+        Some("set") => {
+            let path = args.get(1).ok_or("config set requires a path")?;
+            let value = args.get(2).ok_or("config set requires a value")?;
+            config::set(path, value)?;
+            info(&format!("Set {path} = {value}"));
+            Ok(())
+        }
+        Some("remove") => {
+            let path = args.get(1).ok_or("config remove requires a path")?;
+            config::remove(path)?;
+            info(&format!("Removed {path}"));
+            Ok(())
+        }
+        _ => Err("usage: tophat config get|set|remove …".to_string()),
+    }
+}
+
+fn real_main() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--help" | "-h") => {
+            println!("{}", help_text());
+            Ok(())
+        }
+        Some("--version" | "-V") => {
+            println!("tophat {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some("init") => cmd_init(),
+        Some("config") => cmd_config(&args[1..]),
+        Some(other) => Err(format!("Unrecognized argument: {other}")),
+        None => Err("no command given".to_string()),
+    }
 }
 
 fn main() {
@@ -82,18 +145,14 @@ fn main() {
         eprintln!("{msg}");
     }));
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("--help" | "-h") => println!("{}", help_text()),
-        Some("--version" | "-V") => println!("tophat {}", env!("CARGO_PKG_VERSION")),
-        Some(other) => {
-            eprintln!("Unrecognized argument: {other}\n");
+    if let Err(message) = real_main() {
+        if message.starts_with("Unrecognized") || message.starts_with("no command") {
+            eprintln!("{message}\n");
             eprintln!("{}", help_text());
             std::process::exit(USAGE_EXIT_CODE);
         }
-        None => {
-            eprintln!("{}", help_text());
-            std::process::exit(USAGE_EXIT_CODE);
-        }
+        logger::error(&format!("Error: {message}"));
+        eprintln!("Error: {message}");
+        std::process::exit(1);
     }
 }
