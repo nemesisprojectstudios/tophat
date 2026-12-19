@@ -577,8 +577,14 @@ fn add_owner_write(path: &Path) {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::permissions_set_readonly_false)]
 fn add_owner_write(path: &Path) {
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_readonly(false));
+    // Windows uses the readonly flag to remove owner write access.
+    if let Ok(metadata) = std::fs::symlink_metadata(path) {
+        let mut permissions = metadata.permissions();
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
 }
 
 fn collect_dirs(root: &Path, out: &mut Vec<PathBuf>) {
