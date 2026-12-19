@@ -3072,6 +3072,7 @@ dependencies = [
  "sha2",
  "subtle",
  "ureq",
+ "url",
  "x509-parser",
 ]
 

@@ -41,6 +41,8 @@ mod memory;
 mod paths;
 #[allow(dead_code)]
 mod payload;
+
+mod provider;
 #[allow(dead_code)]
 mod progress;
 #[allow(dead_code)]
@@ -69,12 +71,17 @@ Usage:
                                   (runtime port pending, milestone 3)
   tophat payload status           Print the payload store state as JSON
   tophat payload garbage          Delete unreferenced payload trees
+  tophat provider latest          Print the latest APKPure client version
+  tophat provider urls <ver> [code]
+                                  List download URLs for an exact version
+  tophat provider fetch <ver> <dir> [code]
+                                  Download an APK and verify its signature
   tophat version [channel]        Print the latest client version for a
                                   channel (default: production)
   tophat --help                   Show this help
   tophat --version                Show version
 
-Status: milestone 1. See docs/roadmap.md.
+Status: milestone 2 in progress. See docs/roadmap.md.
 Config: <config dir>/Tophat/config.yaml (Nightcap-based schema).",
         env!("CARGO_PKG_VERSION")
     )
@@ -183,6 +190,84 @@ fn cmd_version(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// APKPure provider commands: version discovery and verified downloads.
+/// `fetch` validates every archive with the APK signature scheme verifier
+/// and the pinned Roblox certificate manifest before accepting it.
+fn cmd_provider(args: &[String]) -> Result<(), String> {
+    fn parse_code(value: Option<&String>) -> Result<u64, String> {
+        value
+            .map(|code| {
+                code.parse::<u64>()
+                    .map_err(|_| format!("invalid version code: {code}"))
+            })
+            .transpose()
+            .map(|code| code.unwrap_or(0))
+    }
+
+    match args.first().map(String::as_str) {
+        Some("latest") => {
+            let version = provider::ApkPureProvider::check_latest();
+            if !version.is_valid() {
+                return Err(version.error);
+            }
+            println!("{} (code {})", version.version_name, version.version_code);
+            Ok(())
+        }
+        Some("urls") => {
+            let name = args
+                .get(1)
+                .ok_or("usage: tophat provider urls <version> [code]")?;
+            let urls = provider::resolve_exact_download_urls(name, parse_code(args.get(2))?)?;
+            for url in urls {
+                println!("{url}");
+            }
+            Ok(())
+        }
+        Some("fetch") => {
+            let name = args
+                .get(1)
+                .ok_or("usage: tophat provider fetch <version> <dir> [code]")?;
+            let dir = args
+                .get(2)
+                .ok_or("usage: tophat provider fetch <version> <dir> [code]")?;
+            let version = provider::ProviderVersion {
+                version_name: name.clone(),
+                version_code: parse_code(args.get(3))?,
+                error: String::new(),
+            };
+            let validate = |result: &provider::ProviderDownloadResult| -> String {
+                let Some(archive) = result.archives.first() else {
+                    return "no archive to verify".to_string();
+                };
+                match apksig::verify_apk(archive) {
+                    Ok(hashes) => match apksig::is_trusted(&hashes) {
+                        Ok(true) => String::new(),
+                        Ok(false) => format!(
+                            "APK signer is not a pinned Roblox certificate: {hashes:?}"
+                        ),
+                        Err(error) => error,
+                    },
+                    Err(error) => error,
+                }
+            };
+            let result = provider::ApkPureProvider::download_verified(
+                &version,
+                std::path::Path::new(dir),
+                Some(&validate),
+            );
+            if !result.is_ok() {
+                return Err(result.error);
+            }
+            println!("source: {}", result.source);
+            for archive in &result.archives {
+                println!("{}", archive.display());
+            }
+            Ok(())
+        }
+        _ => Err("usage: tophat provider latest|urls|fetch …".to_string()),
+    }
+}
+
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -203,6 +288,7 @@ fn real_main() -> Result<(), String> {
         Some("config") => cmd_config(&args[1..]),
         Some("launch") => cmd_launch(&args[1..]),
         Some("payload") => cmd_payload(&args[1..]),
+        Some("provider") => cmd_provider(&args[1..]),
         Some("version") => cmd_version(&args[1..]),
         Some(other) => Err(format!("Unrecognized argument: {other}")),
         None => {

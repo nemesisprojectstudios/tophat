@@ -127,6 +127,59 @@ impl Http {
         Ok(())
     }
 
+    /// GETs a byte string with extra headers, refusing bodies over `max_bytes`.
+    /// Used by the APKPure metadata fetch (src/provider.rs).
+    pub fn get_bytes(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, String> {
+        let mut request = self.agent.get(url);
+        for (name, value) in headers {
+            request = request.set(name, value);
+        }
+        let response = request.call().map_err(|e| e.to_string())?;
+        let mut buf = Vec::new();
+        response
+            .into_reader()
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| e.to_string())?;
+        if buf.len() > max_bytes {
+            return Err(format!("response from {url} exceeds {max_bytes} bytes"));
+        }
+        Ok(buf)
+    }
+
+    /// Streams the URL to `dest` with a hard byte cap, removing the partial
+    /// file when the cap is exceeded. Large archives get a single attempt:
+    /// the provider tries the next candidate URL instead of retrying.
+    pub fn download_capped(&self, url: &str, dest: &Path, max_bytes: u64) -> Result<(), String> {
+        let response = self.agent.get(url).call().map_err(|e| e.to_string())?;
+        let mut reader = response.into_reader();
+        let mut file =
+            std::fs::File::create(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+        let mut buf = [0u8; 128 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > max_bytes {
+                drop(file);
+                let _ = std::fs::remove_file(dest);
+                return Err(format!("download from {url} exceeds {max_bytes} bytes"));
+            }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
+        file.flush().ok();
+        logger::info(&format!("Downloaded {url} ({total} bytes)"));
+        Ok(())
+    }
+
     pub fn head_ok(&self, url: &str) -> Result<(), String> {
         let _ = self.agent.head(url).call().map_err(|e| e.to_string())?;
         Ok(())
