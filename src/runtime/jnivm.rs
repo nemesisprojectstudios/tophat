@@ -551,6 +551,17 @@ impl Vm {
         )
     }
 
+    pub fn instance_field_named(&self, raw: u64, name: &str) -> Option<FieldValue> {
+        let ResolvedHandle::Object(object) = self.resolve_handle(raw)? else {
+            return None;
+        };
+        let class_name = self.class_name(self.objects.get(&object)?.class)?;
+        let field = self.fields.iter().find(|(_, descriptor)| {
+            !descriptor.is_static && descriptor.class_name == class_name && descriptor.name == name
+        })?;
+        self.instance_field(raw, *field.0)
+    }
+
     pub fn set_instance_field(
         &mut self,
         raw: u64,
@@ -605,6 +616,17 @@ impl Vm {
                 .copied()
                 .unwrap_or_else(|| FieldValue::for_signature(&descriptor.signature)),
         )
+    }
+
+    pub fn static_field_named(&self, class: u64, name: &str) -> Option<FieldValue> {
+        let ResolvedHandle::Class(class_handle) = self.resolve_handle(class)? else {
+            return None;
+        };
+        let class_name = self.class_name(class_handle)?;
+        let field = self.fields.iter().find(|(_, descriptor)| {
+            descriptor.is_static && descriptor.class_name == class_name && descriptor.name == name
+        })?;
+        self.static_field(class, *field.0)
     }
 
     pub fn set_static_field(

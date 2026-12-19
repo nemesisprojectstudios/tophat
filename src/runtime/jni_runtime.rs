@@ -8,19 +8,21 @@
 //! the lifetime of their owning allocation. Registry entries are weak, so an
 //! active callback keeps its runtime alive without leaking unused VMs.
 
+use std::cell::UnsafeCell;
 use std::collections::HashMap;
-use std::ffi::c_void;
+use std::ffi::{c_void, VaList};
 use std::os::raw::c_char;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::ThreadId;
 
 use super::jni_ffi::{
-    invoke_slot, slot, JavaVm, JavaVmAttachArgs, JniEnv, JniInvokeInterface, JniNativeInterface,
-    JniNativeMethod,
+    invoke_slot, slot, JValue, JavaVm, JavaVmAttachArgs, JniEnv, JniInvokeInterface,
+    JniNativeInterface, JniNativeMethod,
 };
 use super::jnivm::{
-    is_supported_version, Array, FieldValue, JFieldId, JObjectHandle, NativeMethod, ReferenceKind,
-    ResolvedHandle, Vm, JNI_EDETACHED, JNI_EINVAL, JNI_ERR, JNI_EVERSION, JNI_OK, JNI_VERSION_1_6,
+    is_supported_version, Array, FieldValue, JFieldId, JMethodId, JObjectHandle, NativeMethod,
+    ReferenceKind, ResolvedHandle, Vm, JNI_EDETACHED, JNI_EINVAL, JNI_ERR, JNI_EVERSION, JNI_OK,
+    JNI_VERSION_1_6,
 };
 
 const MAX_CLASS_NAME_BYTES: usize = 4096;
@@ -29,12 +31,17 @@ const MAX_STRING_UNITS: usize = 16 * 1024 * 1024;
 const MAX_NATIVE_METHODS: i32 = 4096;
 const MAX_ARRAY_ELEMENTS: usize = 16 * 1024 * 1024;
 
+pub type MethodHandler =
+    unsafe extern "C" fn(env: *mut JniEnv, receiver: *mut c_void, args: *const JValue) -> JValue;
+
 struct JniShared {
     vm: Mutex<Vm>,
     native_table: JniNativeInterface,
     invoke_table: JniInvokeInterface,
-    java_vm: JavaVm,
+    java_vm: UnsafeCell<JavaVm>,
     environments: Mutex<HashMap<ThreadId, Box<JniEnv>>>,
+    method_handlers: Mutex<HashMap<(u64, bool), MethodHandler>>,
+    direct_buffers: Mutex<HashMap<usize, i64>>,
 }
 
 // The allocation is stable after construction; mutexes protect registries and
@@ -96,7 +103,7 @@ fn shared_from_env(env: *mut JniEnv) -> Option<Arc<JniShared>> {
 }
 
 fn java_vm_pointer(shared: &JniShared) -> *mut JavaVm {
-    &shared.java_vm as *const JavaVm as *mut JavaVm
+    shared.java_vm.get()
 }
 
 impl Drop for JniShared {
@@ -127,16 +134,20 @@ impl JniRuntime {
             vm: Mutex::new(Vm::new()),
             native_table,
             invoke_table,
-            java_vm: JavaVm {
+            java_vm: UnsafeCell::new(JavaVm {
                 functions: std::ptr::null(),
-            },
+            }),
             environments: Mutex::new(HashMap::new()),
+            method_handlers: Mutex::new(HashMap::new()),
+            direct_buffers: Mutex::new(HashMap::new()),
         });
         {
             let inner = Arc::get_mut(&mut shared)
                 .ok_or_else(|| "cannot initialize JNI runtime pointers".to_string())?;
             let invoke_pointer = &inner.invoke_table as *const JniInvokeInterface;
-            inner.java_vm.functions = invoke_pointer;
+            unsafe {
+                (*inner.java_vm.get()).functions = invoke_pointer;
+            }
         }
         register_java(&shared);
         Ok(JniRuntime { shared })
@@ -144,6 +155,52 @@ impl JniRuntime {
 
     pub fn java_vm_ptr(&self) -> *mut JavaVm {
         java_vm_pointer(&self.shared)
+    }
+
+    pub fn native_table_ptr(&self) -> *const JniNativeInterface {
+        &self.shared.native_table
+    }
+
+    pub fn invoke_table_ptr(&self) -> *const JniInvokeInterface {
+        &self.shared.invoke_table
+    }
+
+    pub fn current_environment(&self) -> Option<*mut JniEnv> {
+        let thread = std::thread::current().id();
+        let environments = self.shared.environments.lock().ok()?;
+        environments
+            .get(&thread)
+            .map(|env| &**env as *const JniEnv as *mut JniEnv)
+    }
+
+    pub fn attach_current_thread(&self) -> Result<*mut JniEnv, String> {
+        attach_shared(&self.shared)
+    }
+
+    pub fn restore_functions(&self) -> Result<(), String> {
+        restore_shared(&self.shared)
+    }
+
+    pub fn register_method_handler(
+        &self,
+        class_name: &str,
+        name: &str,
+        signature: &str,
+        is_static: bool,
+        handler: MethodHandler,
+    ) -> Result<(), String> {
+        let method = {
+            let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+            vm.class_handle(class_name);
+            vm.get_method_id(class_name, name, signature)
+                .map_err(|code| format!("cannot register JNI method: {code}"))?
+        };
+        self.shared
+            .method_handlers
+            .lock()
+            .map_err(|_| "JNI method handler lock failed")?
+            .insert((method.get(), is_static), handler);
+        Ok(())
     }
 }
 
@@ -185,6 +242,8 @@ fn install_native_callbacks(table: &mut JniNativeInterface) -> Result<(), String
     set_function!(table, slot::THROW_NEW, throw_new_ffi)?;
     set_function!(table, slot::GET_OBJECT_REF_TYPE, get_object_ref_type_ffi)?;
     install_object_callbacks(table)?;
+    install_method_callbacks(table)?;
+    install_misc_callbacks(table)?;
     Ok(())
 }
 
@@ -1586,6 +1645,42 @@ fn install_object_callbacks(table: &mut JniNativeInterface) -> Result<(), String
     Ok(())
 }
 
+fn attach_shared(shared: &Arc<JniShared>) -> Result<*mut JniEnv, String> {
+    let thread = std::thread::current().id();
+    {
+        let mut vm = shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        vm.attach_current_thread(thread);
+    }
+    let env = {
+        let mut environments = shared
+            .environments
+            .lock()
+            .map_err(|_| "JNI environment lock failed")?;
+        let env = environments.entry(thread).or_insert_with(|| {
+            Box::new(JniEnv {
+                functions: &shared.native_table,
+            })
+        });
+        &**env as *const JniEnv as *mut JniEnv
+    };
+    register_env(shared, env);
+    Ok(env)
+}
+
+fn restore_shared(shared: &Arc<JniShared>) -> Result<(), String> {
+    unsafe {
+        (*shared.java_vm.get()).functions = &shared.invoke_table;
+    }
+    let mut environments = shared
+        .environments
+        .lock()
+        .map_err(|_| "JNI environment lock failed")?;
+    for env in environments.values_mut() {
+        env.functions = &shared.native_table;
+    }
+    Ok(())
+}
+
 unsafe extern "C" fn attach_current_thread_ffi(
     vm: *mut JavaVm,
     environment: *mut *mut c_void,
@@ -1601,27 +1696,13 @@ unsafe extern "C" fn attach_current_thread_ffi(
     let Some(shared) = shared_from_java(vm) else {
         return JNI_EINVAL;
     };
-    let thread = std::thread::current().id();
-    {
-        let Ok(mut vm) = shared.vm.lock() else {
-            return JNI_EINVAL;
-        };
-        vm.attach_current_thread(thread);
+    match attach_shared(&shared) {
+        Ok(env) => {
+            *environment = env.cast();
+            JNI_OK
+        }
+        Err(_) => JNI_EINVAL,
     }
-    let env = {
-        let Ok(mut environments) = shared.environments.lock() else {
-            return JNI_EINVAL;
-        };
-        let env = environments.entry(thread).or_insert_with(|| {
-            Box::new(JniEnv {
-                functions: &shared.native_table,
-            })
-        });
-        &**env as *const JniEnv as *mut JniEnv
-    };
-    register_env(&shared, env);
-    *environment = env.cast();
-    JNI_OK
 }
 
 unsafe extern "C" fn detach_current_thread_ffi(vm: *mut JavaVm) -> i32 {
@@ -1666,12 +1747,13 @@ unsafe extern "C" fn get_env_ffi(
             return code;
         }
     }
-    let Ok(environments) = shared.environments.lock() else {
+    let Ok(mut environments) = shared.environments.lock() else {
         return JNI_EINVAL;
     };
-    let Some(env) = environments.get(&thread) else {
+    let Some(env) = environments.get_mut(&thread) else {
         return JNI_EDETACHED;
     };
+    env.functions = &shared.native_table;
     *environment = (&**env as *const JniEnv as *mut JniEnv).cast();
     JNI_OK
 }
@@ -1790,6 +1872,39 @@ mod tests {
             JNI_VERSION_1_6
         );
         assert_eq!(get_env, JNI_EDETACHED);
+    }
+
+    #[test]
+    fn restoration_repairs_vm_and_environment_tables() {
+        let runtime = JniRuntime::new().unwrap();
+        let env = runtime.attach_current_thread().unwrap();
+        unsafe {
+            (*env).functions = std::ptr::null();
+            (*runtime.java_vm_ptr()).functions = std::ptr::null();
+        }
+        runtime.restore_functions().unwrap();
+        unsafe {
+            assert_eq!((*env).functions, runtime.native_table_ptr());
+            assert_eq!(
+                (*runtime.java_vm_ptr()).functions,
+                runtime.invoke_table_ptr()
+            );
+            (*env).functions = std::ptr::null();
+        }
+        let mut current = std::ptr::null_mut();
+        let result = invoke_call!(
+            runtime,
+            GET_ENV,
+            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, i32) -> i32,
+            runtime.java_vm_ptr(),
+            &mut current,
+            JNI_VERSION_1_6
+        );
+        assert_eq!(result, JNI_OK);
+        assert_eq!(current, env.cast());
+        unsafe {
+            assert_eq!((*env).functions, runtime.native_table_ptr());
+        }
     }
 
     #[test]
@@ -2360,4 +2475,1561 @@ mod tests {
         assert!(shared_from_java(vm).is_none());
         assert!(shared_from_env(env.cast()).is_none());
     }
+
+    unsafe extern "C" fn answer_handler(
+        _env: *mut JniEnv,
+        _receiver: *mut c_void,
+        _args: *const JValue,
+    ) -> JValue {
+        JValue { i: 77 }
+    }
+
+    unsafe extern "C" fn sum_handler(
+        _env: *mut JniEnv,
+        _receiver: *mut c_void,
+        args: *const JValue,
+    ) -> JValue {
+        let args = unsafe { std::slice::from_raw_parts(args, 3) };
+        JValue {
+            j: args[0].i as i64 + args[1].f as i64 + args[2].d as i64,
+        }
+    }
+
+    unsafe extern "C" fn many_handler(
+        _env: *mut JniEnv,
+        _receiver: *mut c_void,
+        args: *const JValue,
+    ) -> JValue {
+        let args = unsafe { std::slice::from_raw_parts(args, 8) };
+        let mut sum = 0i64;
+        for arg in args {
+            sum += arg.i as i64;
+        }
+        JValue { j: sum }
+    }
+
+    unsafe extern "C" fn double_sum_handler(
+        _env: *mut JniEnv,
+        _receiver: *mut c_void,
+        args: *const JValue,
+    ) -> JValue {
+        let args = unsafe { std::slice::from_raw_parts(args, 10) };
+        let mut sum = 0.0;
+        for arg in args {
+            sum += arg.d;
+        }
+        JValue { d: sum }
+    }
+
+    unsafe extern "C" fn forward_sum_v(
+        env: *mut JniEnv,
+        receiver: *mut c_void,
+        method: *mut c_void,
+        args: ...
+    ) -> i64 {
+        call_long_method_v_ffi(env, receiver, method, args)
+    }
+
+    #[test]
+    fn method_dispatch_supports_handlers_defaults_and_constructors() {
+        let runtime = JniRuntime::new().unwrap();
+        let env = runtime.attach_current_thread().unwrap();
+        let class_name = c"example/Test";
+        let class = native_call!(
+            runtime,
+            FIND_CLASS,
+            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            env,
+            class_name.as_ptr()
+        );
+        let object = native_call!(
+            runtime,
+            ALLOC_OBJECT,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            class
+        );
+        let field_name = c"count";
+        let int_signature = c"I";
+        let field = native_call!(
+            runtime,
+            GET_FIELD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            field_name.as_ptr(),
+            int_signature.as_ptr()
+        );
+        native_call!(
+            runtime,
+            SET_INT_FIELD,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, i32),
+            env,
+            object,
+            field,
+            42
+        );
+        let getter_name = c"getCount";
+        let void_signature = c"()I";
+        let getter = native_call!(
+            runtime,
+            GET_METHOD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            getter_name.as_ptr(),
+            void_signature.as_ptr()
+        );
+        let fallback = native_call!(
+            runtime,
+            CALL_INT_METHOD_A,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, *const JValue) -> i32,
+            env,
+            object,
+            getter,
+            std::ptr::null()
+        );
+        assert_eq!(fallback, 42);
+
+        runtime
+            .register_method_handler("example/Test", "answer", "()I", false, answer_handler)
+            .unwrap();
+        let answer_name = c"answer";
+        let answer = native_call!(
+            runtime,
+            GET_METHOD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            answer_name.as_ptr(),
+            void_signature.as_ptr()
+        );
+        let address = runtime
+            .shared
+            .native_table
+            .slot(slot::CALL_INT_METHOD)
+            .unwrap();
+        let call: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, ...) -> i32 =
+            unsafe { std::mem::transmute(address) };
+        assert_eq!(unsafe { call(env, object, answer) }, 77);
+
+        let constructor_name = c"<init>";
+        let constructor_signature = c"()V";
+        let constructor = native_call!(
+            runtime,
+            GET_METHOD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            constructor_name.as_ptr(),
+            constructor_signature.as_ptr()
+        );
+        let constructed = native_call!(
+            runtime,
+            NEW_OBJECT_A,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *mut c_void,
+                *const JValue,
+            ) -> *mut c_void,
+            env,
+            class,
+            constructor,
+            std::ptr::null()
+        );
+        assert!(!constructed.is_null());
+        assert_ne!(constructed, object);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn variadic_dispatch_decodes_promoted_arguments() {
+        let runtime = JniRuntime::new().unwrap();
+        let env = runtime.attach_current_thread().unwrap();
+        let class_name = c"example/Test";
+        let class = native_call!(
+            runtime,
+            FIND_CLASS,
+            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            env,
+            class_name.as_ptr()
+        );
+        let object = native_call!(
+            runtime,
+            ALLOC_OBJECT,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            class
+        );
+        runtime
+            .register_method_handler("example/Test", "sum", "(IFD)J", false, sum_handler)
+            .unwrap();
+        let sum_name = c"sum";
+        let signature = c"(IFD)J";
+        let sum = native_call!(
+            runtime,
+            GET_METHOD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            sum_name.as_ptr(),
+            signature.as_ptr()
+        );
+        let address = runtime
+            .shared
+            .native_table
+            .slot(slot::CALL_LONG_METHOD)
+            .unwrap();
+        let call: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, ...) -> i64 =
+            unsafe { std::mem::transmute(address) };
+        assert_eq!(unsafe { call(env, object, sum, 7i32, 1.5f64, 2.5f64) }, 10);
+        assert_eq!(
+            unsafe { forward_sum_v(env, object, sum, 7i32, 1.5f64, 2.5f64) },
+            10
+        );
+
+        runtime
+            .register_method_handler("example/Test", "many", "(IIIIIIII)J", false, many_handler)
+            .unwrap();
+        let many_name = c"many";
+        let many_signature = c"(IIIIIIII)J";
+        let many = native_call!(
+            runtime,
+            GET_METHOD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            many_name.as_ptr(),
+            many_signature.as_ptr()
+        );
+        assert_eq!(
+            unsafe {
+                call(
+                    env, object, many, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32,
+                )
+            },
+            36
+        );
+
+        runtime
+            .register_method_handler(
+                "example/Test",
+                "doubleSum",
+                "(DDDDDDDDDD)D",
+                false,
+                double_sum_handler,
+            )
+            .unwrap();
+        let double_name = c"doubleSum";
+        let double_signature = c"(DDDDDDDDDD)D";
+        let double_sum = native_call!(
+            runtime,
+            GET_METHOD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            double_name.as_ptr(),
+            double_signature.as_ptr()
+        );
+        let double_address = runtime
+            .shared
+            .native_table
+            .slot(slot::CALL_DOUBLE_METHOD)
+            .unwrap();
+        let double_call: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, ...) -> f64 =
+            unsafe { std::mem::transmute(double_address) };
+        assert_eq!(
+            unsafe {
+                double_call(
+                    env, object, double_sum, 1.0f64, 2.0f64, 3.0f64, 4.0f64, 5.0f64, 6.0f64,
+                    7.0f64, 8.0f64, 9.0f64, 10.0f64,
+                )
+            },
+            55.0
+        );
+    }
+
+    #[test]
+    fn miscellaneous_callbacks_cover_buffers_critical_arrays_and_handles() {
+        let runtime = JniRuntime::new().unwrap();
+        let env = runtime.attach_current_thread().unwrap();
+        let bytes = native_call!(
+            runtime,
+            NEW_BYTE_ARRAY,
+            unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+            env,
+            2
+        );
+        let elements = native_call!(
+            runtime,
+            GET_BYTE_ARRAY_ELEMENTS,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut i8,
+            env,
+            bytes,
+            std::ptr::null_mut()
+        );
+        unsafe {
+            *elements = 3;
+            *elements.add(1) = 4;
+        }
+        let critical = native_call!(
+            runtime,
+            GET_PRIMITIVE_ARRAY_CRITICAL,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut c_void,
+            env,
+            bytes,
+            std::ptr::null_mut()
+        );
+        assert_eq!(critical, elements.cast());
+        assert_eq!(unsafe { *critical.cast::<i8>() }, 3);
+
+        let buffer = native_call!(
+            runtime,
+            NEW_DIRECT_BYTE_BUFFER,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i64) -> *mut c_void,
+            env,
+            critical,
+            128
+        );
+        assert_eq!(buffer, critical);
+        let address = native_call!(
+            runtime,
+            GET_DIRECT_BUFFER_ADDRESS,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            buffer
+        );
+        assert_eq!(address, critical);
+        let capacity = native_call!(
+            runtime,
+            GET_DIRECT_BUFFER_CAPACITY,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i64,
+            env,
+            buffer
+        );
+        assert_eq!(capacity, 128);
+        let unknown = native_call!(
+            runtime,
+            GET_DIRECT_BUFFER_CAPACITY,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i64,
+            env,
+            std::ptr::null_mut()
+        );
+        assert_eq!(unknown, -1);
+
+        let class_name = c"example/Test";
+        let class = native_call!(
+            runtime,
+            FIND_CLASS,
+            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            env,
+            class_name.as_ptr()
+        );
+        let superclass = native_call!(
+            runtime,
+            GET_SUPERCLASS,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            class
+        );
+        assert!(!superclass.is_null());
+        let method_name = c"run";
+        let signature = c"()V";
+        let method = native_call!(
+            runtime,
+            GET_METHOD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            method_name.as_ptr(),
+            signature.as_ptr()
+        );
+        let reflected = native_call!(
+            runtime,
+            TO_REFLECTED_METHOD,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, u8) -> *mut c_void,
+            env,
+            class,
+            method,
+            0
+        );
+        assert_eq!(reflected, method);
+        let roundtrip = native_call!(
+            runtime,
+            FROM_REFLECTED_METHOD,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            reflected
+        );
+        assert_eq!(roundtrip, method);
+        let invalid_frame = native_call!(
+            runtime,
+            PUSH_LOCAL_FRAME,
+            unsafe extern "C" fn(*mut JniEnv, i32) -> i32,
+            env,
+            -1
+        );
+        assert_eq!(invalid_frame, JNI_EINVAL);
+        let result = native_call!(
+            runtime,
+            POP_LOCAL_FRAME,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            bytes
+        );
+        assert_eq!(result, bytes);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ParameterKind {
+    Boolean,
+    Byte,
+    Char,
+    Short,
+    Int,
+    Long,
+    Float,
+    Double,
+    Object,
+}
+
+fn signature_parts(signature: &str) -> Option<(&str, &str)> {
+    let open = signature.find('(')?;
+    let close = signature[open + 1..].find(')')? + open + 1;
+    if close + 1 >= signature.len() {
+        return None;
+    }
+    Some((&signature[open + 1..close], &signature[close + 1..]))
+}
+
+fn parameter_kinds(parameters: &str) -> Option<Vec<ParameterKind>> {
+    if parameters.len() > 4096 {
+        return None;
+    }
+    let bytes = parameters.as_bytes();
+    let mut kinds = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index] == b'[' {
+            index += 1;
+        }
+        let kind = match bytes.get(index).copied()? {
+            b'Z' => ParameterKind::Boolean,
+            b'B' => ParameterKind::Byte,
+            b'C' => ParameterKind::Char,
+            b'S' => ParameterKind::Short,
+            b'I' => ParameterKind::Int,
+            b'J' => ParameterKind::Long,
+            b'F' => ParameterKind::Float,
+            b'D' => ParameterKind::Double,
+            b'L' => {
+                let end = bytes[index + 1..].iter().position(|byte| *byte == b';')? + index + 1;
+                index = end + 1;
+                ParameterKind::Object
+            }
+            _ => return None,
+        };
+        if !matches!(kind, ParameterKind::Object) {
+            index += 1;
+        }
+        kinds.push(kind);
+        if kinds.len() > 256 {
+            return None;
+        }
+    }
+    Some(kinds)
+}
+
+fn return_kind(signature: &str) -> Option<ParameterKind> {
+    let (_, result) = signature_parts(signature)?;
+    match result.as_bytes().first().copied()? {
+        b'V' if result == "V" => None,
+        b'Z' => Some(ParameterKind::Boolean),
+        b'B' => Some(ParameterKind::Byte),
+        b'C' => Some(ParameterKind::Char),
+        b'S' => Some(ParameterKind::Short),
+        b'I' => Some(ParameterKind::Int),
+        b'J' => Some(ParameterKind::Long),
+        b'F' => Some(ParameterKind::Float),
+        b'D' => Some(ParameterKind::Double),
+        b'L' | b'[' => Some(ParameterKind::Object),
+        _ => None,
+    }
+}
+
+fn method_info(shared: &JniShared, method: *mut c_void) -> Option<(String, String)> {
+    let vm = shared.vm.lock().ok()?;
+    let descriptor = vm.method_descriptor(JMethodId::from_raw(method as u64))?;
+    Some((descriptor.name.clone(), descriptor.signature.clone()))
+}
+
+fn method_handler(
+    shared: &JniShared,
+    method: *mut c_void,
+    is_static: bool,
+) -> Option<MethodHandler> {
+    shared
+        .method_handlers
+        .lock()
+        .ok()?
+        .get(&(method as u64, is_static))
+        .copied()
+}
+
+fn getter_field_name(name: &str) -> String {
+    let mut field = if name.len() > 3 && name.starts_with("get") {
+        &name[3..]
+    } else if name.len() > 2 && name.starts_with("is") {
+        &name[2..]
+    } else {
+        name
+    }
+    .to_string();
+    if let Some(first) = field.as_bytes().first().copied() {
+        if first.is_ascii() {
+            field.replace_range(0..1, &(first.to_ascii_lowercase() as char).to_string());
+        }
+    }
+    field
+}
+
+fn named_field_value(
+    vm: &Vm,
+    receiver: *mut c_void,
+    is_static: bool,
+    method_name: &str,
+) -> Option<FieldValue> {
+    let direct = if is_static {
+        vm.static_field_named(receiver as u64, method_name)
+    } else {
+        vm.instance_field_named(receiver as u64, method_name)
+    };
+    if direct.is_some() {
+        return direct;
+    }
+    let getter = getter_field_name(method_name);
+    if getter == method_name {
+        return None;
+    }
+    if is_static {
+        vm.static_field_named(receiver as u64, &getter)
+    } else {
+        vm.instance_field_named(receiver as u64, &getter)
+    }
+}
+
+fn field_value(value: FieldValue) -> JValue {
+    match value {
+        FieldValue::Boolean(value) => JValue { z: value as u8 },
+        FieldValue::Byte(value) => JValue { b: value },
+        FieldValue::Char(value) => JValue { c: value },
+        FieldValue::Short(value) => JValue { s: value },
+        FieldValue::Int(value) => JValue { i: value },
+        FieldValue::Long(value) => JValue { j: value },
+        FieldValue::Float(value) => JValue { f: value },
+        FieldValue::Double(value) => JValue { d: value },
+        FieldValue::Object(value) => JValue {
+            l: value as *mut c_void,
+        },
+    }
+}
+
+fn dispatch_method(
+    shared: &Arc<JniShared>,
+    env: *mut JniEnv,
+    receiver: *mut c_void,
+    method: *mut c_void,
+    is_static: bool,
+    args: *const JValue,
+) -> JValue {
+    let Some((name, signature)) = method_info(shared, method) else {
+        return JValue::zero();
+    };
+    if let Some(handler) = method_handler(shared, method, is_static) {
+        return unsafe { handler(env, receiver, args) };
+    }
+    if return_kind(&signature).is_none() {
+        return JValue::zero();
+    }
+    let value = shared
+        .vm
+        .lock()
+        .ok()
+        .and_then(|vm| named_field_value(&vm, receiver, is_static, &name));
+    value.map(field_value).unwrap_or_else(JValue::zero)
+}
+
+fn dispatch_new_object(
+    shared: &Arc<JniShared>,
+    env: *mut JniEnv,
+    class: *mut c_void,
+    method: *mut c_void,
+    args: *const JValue,
+) -> *mut c_void {
+    let object = {
+        let Ok(mut vm) = shared.vm.lock() else {
+            return std::ptr::null_mut();
+        };
+        let Some(class) = class_handle(&vm, class as u64) else {
+            return std::ptr::null_mut();
+        };
+        match vm.allocate_object(class) {
+            Ok(object) => object.get() as *mut c_void,
+            Err(_) => return std::ptr::null_mut(),
+        }
+    };
+    if let Some(handler) = method_handler(shared, method, false) {
+        unsafe {
+            handler(env, object, args);
+        }
+    }
+    object
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[repr(C)]
+struct VaListTag {
+    gp_offset: u32,
+    fp_offset: u32,
+    overflow_arg_area: *mut c_void,
+    reg_save_area: *mut c_void,
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+unsafe fn next_gp(tag: &mut VaListTag, wide: bool) -> Option<u64> {
+    let pointer = if tag.gp_offset <= 40 {
+        if tag.reg_save_area.is_null() {
+            return None;
+        }
+        let pointer = tag.reg_save_area.add(tag.gp_offset as usize);
+        tag.gp_offset += 8;
+        pointer
+    } else {
+        if tag.overflow_arg_area.is_null() {
+            return None;
+        }
+        let pointer = tag.overflow_arg_area;
+        tag.overflow_arg_area = pointer.add(8);
+        pointer
+    };
+    if pointer.is_null() {
+        return None;
+    }
+    if wide {
+        Some(pointer.cast::<u64>().read_unaligned())
+    } else {
+        Some(pointer.cast::<u32>().read_unaligned() as u64)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+unsafe fn next_fp(tag: &mut VaListTag) -> Option<f64> {
+    let pointer = if tag.fp_offset <= 168 {
+        if tag.reg_save_area.is_null() {
+            return None;
+        }
+        let pointer = tag.reg_save_area.add(tag.fp_offset as usize);
+        tag.fp_offset += 16;
+        pointer
+    } else {
+        if tag.overflow_arg_area.is_null() {
+            return None;
+        }
+        let pointer = tag.overflow_arg_area;
+        tag.overflow_arg_area = pointer.add(8);
+        pointer
+    };
+    if pointer.is_null() {
+        return None;
+    }
+    Some(pointer.cast::<f64>().read_unaligned())
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn read_variadic_args(args: VaList, signature: &str) -> Option<Vec<JValue>> {
+    let (parameters, _) = signature_parts(signature)?;
+    let kinds = parameter_kinds(parameters)?;
+    if kinds.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut tag: VaListTag = unsafe { std::mem::transmute(args) };
+    let mut values = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let value = unsafe {
+            match kind {
+                ParameterKind::Boolean => JValue {
+                    z: next_gp(&mut tag, false)? as u8,
+                },
+                ParameterKind::Byte => JValue {
+                    b: next_gp(&mut tag, false)? as u8 as i8,
+                },
+                ParameterKind::Char => JValue {
+                    c: next_gp(&mut tag, false)? as u16,
+                },
+                ParameterKind::Short => JValue {
+                    s: next_gp(&mut tag, false)? as u16 as i16,
+                },
+                ParameterKind::Int => JValue {
+                    i: next_gp(&mut tag, false)? as u32 as i32,
+                },
+                ParameterKind::Long => JValue {
+                    j: next_gp(&mut tag, true)? as i64,
+                },
+                ParameterKind::Float => JValue {
+                    f: next_fp(&mut tag)? as f32,
+                },
+                ParameterKind::Double => JValue {
+                    d: next_fp(&mut tag)?,
+                },
+                ParameterKind::Object => JValue {
+                    l: next_gp(&mut tag, true)? as *mut c_void,
+                },
+            }
+        };
+        values.push(value);
+    }
+    Some(values)
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+fn read_variadic_args(args: VaList, signature: &str) -> Option<Vec<JValue>> {
+    let (parameters, _) = signature_parts(signature)?;
+    if parameter_kinds(parameters)?.is_empty() {
+        return Some(Vec::new());
+    }
+    let _ = args;
+    None
+}
+
+fn decode_variadic(
+    shared: &Arc<JniShared>,
+    method: *mut c_void,
+    args: VaList,
+) -> Option<Vec<JValue>> {
+    let (_, signature) = method_info(shared, method)?;
+    read_variadic_args(args, &signature)
+}
+
+fn args_pointer(args: &[JValue]) -> *const JValue {
+    if args.is_empty() {
+        std::ptr::null()
+    } else {
+        args.as_ptr()
+    }
+}
+
+macro_rules! method_callbacks {
+    ($plain:ident, $vector:ident, $array:ident, $field:ident, $ty:ty, $zero:expr, $is_static:expr) => {
+        unsafe extern "C" fn $plain(
+            env: *mut JniEnv,
+            receiver: *mut c_void,
+            method: *mut c_void,
+            args: ...
+        ) -> $ty {
+            let Some(shared) = shared_from_env(env) else {
+                return $zero;
+            };
+            let Some(values) = decode_variadic(&shared, method, args) else {
+                return $zero;
+            };
+            let value = dispatch_method(
+                &shared,
+                env,
+                receiver,
+                method,
+                $is_static,
+                args_pointer(&values),
+            );
+            unsafe { value.$field as $ty }
+        }
+
+        unsafe extern "C" fn $vector(
+            env: *mut JniEnv,
+            receiver: *mut c_void,
+            method: *mut c_void,
+            args: VaList,
+        ) -> $ty {
+            let Some(shared) = shared_from_env(env) else {
+                return $zero;
+            };
+            let Some(values) = decode_variadic(&shared, method, args) else {
+                return $zero;
+            };
+            let value = dispatch_method(
+                &shared,
+                env,
+                receiver,
+                method,
+                $is_static,
+                args_pointer(&values),
+            );
+            unsafe { value.$field as $ty }
+        }
+
+        unsafe extern "C" fn $array(
+            env: *mut JniEnv,
+            receiver: *mut c_void,
+            method: *mut c_void,
+            args: *const JValue,
+        ) -> $ty {
+            let Some(shared) = shared_from_env(env) else {
+                return $zero;
+            };
+            let value = dispatch_method(&shared, env, receiver, method, $is_static, args);
+            unsafe { value.$field as $ty }
+        }
+    };
+}
+
+macro_rules! void_method_callbacks {
+    ($plain:ident, $vector:ident, $array:ident, $is_static:expr) => {
+        unsafe extern "C" fn $plain(
+            env: *mut JniEnv,
+            receiver: *mut c_void,
+            method: *mut c_void,
+            args: ...
+        ) {
+            let Some(shared) = shared_from_env(env) else {
+                return;
+            };
+            let Some(values) = decode_variadic(&shared, method, args) else {
+                return;
+            };
+            dispatch_method(
+                &shared,
+                env,
+                receiver,
+                method,
+                $is_static,
+                args_pointer(&values),
+            );
+        }
+
+        unsafe extern "C" fn $vector(
+            env: *mut JniEnv,
+            receiver: *mut c_void,
+            method: *mut c_void,
+            args: VaList,
+        ) {
+            let Some(shared) = shared_from_env(env) else {
+                return;
+            };
+            let Some(values) = decode_variadic(&shared, method, args) else {
+                return;
+            };
+            dispatch_method(
+                &shared,
+                env,
+                receiver,
+                method,
+                $is_static,
+                args_pointer(&values),
+            );
+        }
+
+        unsafe extern "C" fn $array(
+            env: *mut JniEnv,
+            receiver: *mut c_void,
+            method: *mut c_void,
+            args: *const JValue,
+        ) {
+            let Some(shared) = shared_from_env(env) else {
+                return;
+            };
+            dispatch_method(&shared, env, receiver, method, $is_static, args);
+        }
+    };
+}
+
+macro_rules! new_object_callbacks {
+    ($plain:ident, $vector:ident, $array:ident) => {
+        unsafe extern "C" fn $plain(
+            env: *mut JniEnv,
+            class: *mut c_void,
+            method: *mut c_void,
+            args: ...
+        ) -> *mut c_void {
+            let Some(shared) = shared_from_env(env) else {
+                return std::ptr::null_mut();
+            };
+            let Some(values) = decode_variadic(&shared, method, args) else {
+                return std::ptr::null_mut();
+            };
+            dispatch_new_object(&shared, env, class, method, args_pointer(&values))
+        }
+
+        unsafe extern "C" fn $vector(
+            env: *mut JniEnv,
+            class: *mut c_void,
+            method: *mut c_void,
+            args: VaList,
+        ) -> *mut c_void {
+            let Some(shared) = shared_from_env(env) else {
+                return std::ptr::null_mut();
+            };
+            let Some(values) = decode_variadic(&shared, method, args) else {
+                return std::ptr::null_mut();
+            };
+            dispatch_new_object(&shared, env, class, method, args_pointer(&values))
+        }
+
+        unsafe extern "C" fn $array(
+            env: *mut JniEnv,
+            class: *mut c_void,
+            method: *mut c_void,
+            args: *const JValue,
+        ) -> *mut c_void {
+            let Some(shared) = shared_from_env(env) else {
+                return std::ptr::null_mut();
+            };
+            dispatch_new_object(&shared, env, class, method, args)
+        }
+    };
+}
+
+method_callbacks!(
+    call_object_method_ffi,
+    call_object_method_v_ffi,
+    call_object_method_a_ffi,
+    l,
+    *mut c_void,
+    std::ptr::null_mut(),
+    false
+);
+method_callbacks!(
+    call_boolean_method_ffi,
+    call_boolean_method_v_ffi,
+    call_boolean_method_a_ffi,
+    z,
+    u8,
+    0,
+    false
+);
+method_callbacks!(
+    call_byte_method_ffi,
+    call_byte_method_v_ffi,
+    call_byte_method_a_ffi,
+    b,
+    i8,
+    0,
+    false
+);
+method_callbacks!(
+    call_char_method_ffi,
+    call_char_method_v_ffi,
+    call_char_method_a_ffi,
+    c,
+    u16,
+    0,
+    false
+);
+method_callbacks!(
+    call_short_method_ffi,
+    call_short_method_v_ffi,
+    call_short_method_a_ffi,
+    s,
+    i16,
+    0,
+    false
+);
+method_callbacks!(
+    call_int_method_ffi,
+    call_int_method_v_ffi,
+    call_int_method_a_ffi,
+    i,
+    i32,
+    0,
+    false
+);
+method_callbacks!(
+    call_long_method_ffi,
+    call_long_method_v_ffi,
+    call_long_method_a_ffi,
+    j,
+    i64,
+    0,
+    false
+);
+method_callbacks!(
+    call_float_method_ffi,
+    call_float_method_v_ffi,
+    call_float_method_a_ffi,
+    f,
+    f32,
+    0.0,
+    false
+);
+method_callbacks!(
+    call_double_method_ffi,
+    call_double_method_v_ffi,
+    call_double_method_a_ffi,
+    d,
+    f64,
+    0.0,
+    false
+);
+void_method_callbacks!(
+    call_void_method_ffi,
+    call_void_method_v_ffi,
+    call_void_method_a_ffi,
+    false
+);
+
+method_callbacks!(
+    call_static_object_method_ffi,
+    call_static_object_method_v_ffi,
+    call_static_object_method_a_ffi,
+    l,
+    *mut c_void,
+    std::ptr::null_mut(),
+    true
+);
+method_callbacks!(
+    call_static_boolean_method_ffi,
+    call_static_boolean_method_v_ffi,
+    call_static_boolean_method_a_ffi,
+    z,
+    u8,
+    0,
+    true
+);
+method_callbacks!(
+    call_static_byte_method_ffi,
+    call_static_byte_method_v_ffi,
+    call_static_byte_method_a_ffi,
+    b,
+    i8,
+    0,
+    true
+);
+method_callbacks!(
+    call_static_char_method_ffi,
+    call_static_char_method_v_ffi,
+    call_static_char_method_a_ffi,
+    c,
+    u16,
+    0,
+    true
+);
+method_callbacks!(
+    call_static_short_method_ffi,
+    call_static_short_method_v_ffi,
+    call_static_short_method_a_ffi,
+    s,
+    i16,
+    0,
+    true
+);
+method_callbacks!(
+    call_static_int_method_ffi,
+    call_static_int_method_v_ffi,
+    call_static_int_method_a_ffi,
+    i,
+    i32,
+    0,
+    true
+);
+method_callbacks!(
+    call_static_long_method_ffi,
+    call_static_long_method_v_ffi,
+    call_static_long_method_a_ffi,
+    j,
+    i64,
+    0,
+    true
+);
+method_callbacks!(
+    call_static_float_method_ffi,
+    call_static_float_method_v_ffi,
+    call_static_float_method_a_ffi,
+    f,
+    f32,
+    0.0,
+    true
+);
+method_callbacks!(
+    call_static_double_method_ffi,
+    call_static_double_method_v_ffi,
+    call_static_double_method_a_ffi,
+    d,
+    f64,
+    0.0,
+    true
+);
+void_method_callbacks!(
+    call_static_void_method_ffi,
+    call_static_void_method_v_ffi,
+    call_static_void_method_a_ffi,
+    true
+);
+new_object_callbacks!(new_object_ffi, new_object_v_ffi, new_object_a_ffi);
+
+fn install_method_callbacks(table: &mut JniNativeInterface) -> Result<(), String> {
+    set_function!(table, slot::NEW_OBJECT, new_object_ffi)?;
+    set_function!(table, slot::NEW_OBJECT_V, new_object_v_ffi)?;
+    set_function!(table, slot::NEW_OBJECT_A, new_object_a_ffi)?;
+    set_function!(table, slot::CALL_OBJECT_METHOD, call_object_method_ffi)?;
+    set_function!(table, slot::CALL_OBJECT_METHOD_V, call_object_method_v_ffi)?;
+    set_function!(table, slot::CALL_OBJECT_METHOD_A, call_object_method_a_ffi)?;
+    set_function!(table, slot::CALL_BOOLEAN_METHOD, call_boolean_method_ffi)?;
+    set_function!(
+        table,
+        slot::CALL_BOOLEAN_METHOD_V,
+        call_boolean_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_BOOLEAN_METHOD_A,
+        call_boolean_method_a_ffi
+    )?;
+    set_function!(table, slot::CALL_BYTE_METHOD, call_byte_method_ffi)?;
+    set_function!(table, slot::CALL_BYTE_METHOD_V, call_byte_method_v_ffi)?;
+    set_function!(table, slot::CALL_BYTE_METHOD_A, call_byte_method_a_ffi)?;
+    set_function!(table, slot::CALL_CHAR_METHOD, call_char_method_ffi)?;
+    set_function!(table, slot::CALL_CHAR_METHOD_V, call_char_method_v_ffi)?;
+    set_function!(table, slot::CALL_CHAR_METHOD_A, call_char_method_a_ffi)?;
+    set_function!(table, slot::CALL_SHORT_METHOD, call_short_method_ffi)?;
+    set_function!(table, slot::CALL_SHORT_METHOD_V, call_short_method_v_ffi)?;
+    set_function!(table, slot::CALL_SHORT_METHOD_A, call_short_method_a_ffi)?;
+    set_function!(table, slot::CALL_INT_METHOD, call_int_method_ffi)?;
+    set_function!(table, slot::CALL_INT_METHOD_V, call_int_method_v_ffi)?;
+    set_function!(table, slot::CALL_INT_METHOD_A, call_int_method_a_ffi)?;
+    set_function!(table, slot::CALL_LONG_METHOD, call_long_method_ffi)?;
+    set_function!(table, slot::CALL_LONG_METHOD_V, call_long_method_v_ffi)?;
+    set_function!(table, slot::CALL_LONG_METHOD_A, call_long_method_a_ffi)?;
+    set_function!(table, slot::CALL_FLOAT_METHOD, call_float_method_ffi)?;
+    set_function!(table, slot::CALL_FLOAT_METHOD_V, call_float_method_v_ffi)?;
+    set_function!(table, slot::CALL_FLOAT_METHOD_A, call_float_method_a_ffi)?;
+    set_function!(table, slot::CALL_DOUBLE_METHOD, call_double_method_ffi)?;
+    set_function!(table, slot::CALL_DOUBLE_METHOD_V, call_double_method_v_ffi)?;
+    set_function!(table, slot::CALL_DOUBLE_METHOD_A, call_double_method_a_ffi)?;
+    set_function!(table, slot::CALL_VOID_METHOD, call_void_method_ffi)?;
+    set_function!(table, slot::CALL_VOID_METHOD_V, call_void_method_v_ffi)?;
+    set_function!(table, slot::CALL_VOID_METHOD_A, call_void_method_a_ffi)?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_OBJECT_METHOD,
+        call_static_object_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_OBJECT_METHOD_V,
+        call_static_object_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_OBJECT_METHOD_A,
+        call_static_object_method_a_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_BOOLEAN_METHOD,
+        call_static_boolean_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_BOOLEAN_METHOD_V,
+        call_static_boolean_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_BOOLEAN_METHOD_A,
+        call_static_boolean_method_a_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_BYTE_METHOD,
+        call_static_byte_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_BYTE_METHOD_V,
+        call_static_byte_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_BYTE_METHOD_A,
+        call_static_byte_method_a_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_CHAR_METHOD,
+        call_static_char_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_CHAR_METHOD_V,
+        call_static_char_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_CHAR_METHOD_A,
+        call_static_char_method_a_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_SHORT_METHOD,
+        call_static_short_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_SHORT_METHOD_V,
+        call_static_short_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_SHORT_METHOD_A,
+        call_static_short_method_a_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_INT_METHOD,
+        call_static_int_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_INT_METHOD_V,
+        call_static_int_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_INT_METHOD_A,
+        call_static_int_method_a_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_LONG_METHOD,
+        call_static_long_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_LONG_METHOD_V,
+        call_static_long_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_LONG_METHOD_A,
+        call_static_long_method_a_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_FLOAT_METHOD,
+        call_static_float_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_FLOAT_METHOD_V,
+        call_static_float_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_FLOAT_METHOD_A,
+        call_static_float_method_a_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_DOUBLE_METHOD,
+        call_static_double_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_DOUBLE_METHOD_V,
+        call_static_double_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_DOUBLE_METHOD_A,
+        call_static_double_method_a_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_VOID_METHOD,
+        call_static_void_method_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_VOID_METHOD_V,
+        call_static_void_method_v_ffi
+    )?;
+    set_function!(
+        table,
+        slot::CALL_STATIC_VOID_METHOD_A,
+        call_static_void_method_a_ffi
+    )?;
+    let aliases = [
+        (
+            slot::CALL_OBJECT_METHOD,
+            slot::CALL_NONVIRTUAL_OBJECT_METHOD,
+        ),
+        (
+            slot::CALL_BOOLEAN_METHOD,
+            slot::CALL_NONVIRTUAL_BOOLEAN_METHOD,
+        ),
+        (slot::CALL_BYTE_METHOD, slot::CALL_NONVIRTUAL_BYTE_METHOD),
+        (slot::CALL_CHAR_METHOD, slot::CALL_NONVIRTUAL_CHAR_METHOD),
+        (slot::CALL_SHORT_METHOD, slot::CALL_NONVIRTUAL_SHORT_METHOD),
+        (slot::CALL_INT_METHOD, slot::CALL_NONVIRTUAL_INT_METHOD),
+        (slot::CALL_LONG_METHOD, slot::CALL_NONVIRTUAL_LONG_METHOD),
+        (slot::CALL_FLOAT_METHOD, slot::CALL_NONVIRTUAL_FLOAT_METHOD),
+        (
+            slot::CALL_DOUBLE_METHOD,
+            slot::CALL_NONVIRTUAL_DOUBLE_METHOD,
+        ),
+        (slot::CALL_VOID_METHOD, slot::CALL_NONVIRTUAL_VOID_METHOD),
+    ];
+    for (instance, nonvirtual) in aliases {
+        for offset in 0..3 {
+            let address = table
+                .slot(instance + offset)
+                .ok_or_else(|| "JNI method slot is unavailable".to_string())?;
+            table.set_slot(nonvirtual + offset, address)?;
+        }
+    }
+    Ok(())
+}
+
+unsafe extern "C" fn fatal_error_ffi(_env: *mut JniEnv, message: *const c_char) {
+    if let Some(message) = read_c_bytes(message, MAX_CLASS_NAME_BYTES) {
+        eprintln!("[JNI] FatalError: {}", String::from_utf8_lossy(&message));
+    }
+    std::process::abort();
+}
+
+unsafe extern "C" fn push_local_frame_ffi(_env: *mut JniEnv, capacity: i32) -> i32 {
+    if capacity < 0 {
+        JNI_EINVAL
+    } else {
+        JNI_OK
+    }
+}
+
+unsafe extern "C" fn pop_local_frame_ffi(_env: *mut JniEnv, result: *mut c_void) -> *mut c_void {
+    result
+}
+
+unsafe extern "C" fn get_superclass_ffi(env: *mut JniEnv, _class: *mut c_void) -> *mut c_void {
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut vm) = shared.vm.lock() else {
+        return std::ptr::null_mut();
+    };
+    vm.class_handle("java/lang/Object").get() as *mut c_void
+}
+
+unsafe extern "C" fn from_reflected_method_ffi(
+    _env: *mut JniEnv,
+    method: *mut c_void,
+) -> *mut c_void {
+    method
+}
+
+unsafe extern "C" fn from_reflected_field_ffi(
+    _env: *mut JniEnv,
+    field: *mut c_void,
+) -> *mut c_void {
+    field
+}
+
+unsafe extern "C" fn to_reflected_method_ffi(
+    _env: *mut JniEnv,
+    _class: *mut c_void,
+    method: *mut c_void,
+    _is_static: u8,
+) -> *mut c_void {
+    method
+}
+
+unsafe extern "C" fn to_reflected_field_ffi(
+    _env: *mut JniEnv,
+    _class: *mut c_void,
+    field: *mut c_void,
+    _is_static: u8,
+) -> *mut c_void {
+    field
+}
+
+unsafe extern "C" fn get_string_critical_ffi(
+    env: *mut JniEnv,
+    string: *mut c_void,
+    is_copy: *mut u8,
+) -> *const u16 {
+    if !is_copy.is_null() {
+        *is_copy = 0;
+    }
+    with_string(env, string, |string| string.utf16().as_ptr()).unwrap_or(std::ptr::null())
+}
+
+unsafe extern "C" fn release_string_critical_ffi(
+    _env: *mut JniEnv,
+    _string: *mut c_void,
+    _chars: *const u16,
+) {
+}
+
+unsafe extern "C" fn get_primitive_array_critical_ffi(
+    env: *mut JniEnv,
+    array: *mut c_void,
+    is_copy: *mut u8,
+) -> *mut c_void {
+    if !is_copy.is_null() {
+        *is_copy = 0;
+    }
+    with_array(env, array as u64, |array| match array {
+        Array::Boolean(values) if !values.is_empty() => values.as_ptr() as *mut c_void,
+        Array::Byte(values) if !values.is_empty() => values.as_ptr() as *mut c_void,
+        Array::Char(values) if !values.is_empty() => values.as_ptr() as *mut c_void,
+        Array::Short(values) if !values.is_empty() => values.as_ptr() as *mut c_void,
+        Array::Int(values) if !values.is_empty() => values.as_ptr() as *mut c_void,
+        Array::Long(values) if !values.is_empty() => values.as_ptr() as *mut c_void,
+        Array::Float(values) if !values.is_empty() => values.as_ptr() as *mut c_void,
+        Array::Double(values) if !values.is_empty() => values.as_ptr() as *mut c_void,
+        Array::Object(values) if !values.is_empty() => values.as_ptr() as *mut c_void,
+        _ => std::ptr::null_mut(),
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+unsafe extern "C" fn release_primitive_array_critical_ffi(
+    _env: *mut JniEnv,
+    _array: *mut c_void,
+    _elements: *mut c_void,
+    _mode: i32,
+) {
+}
+
+unsafe extern "C" fn new_direct_byte_buffer_ffi(
+    env: *mut JniEnv,
+    address: *mut c_void,
+    capacity: i64,
+) -> *mut c_void {
+    if address.is_null() || capacity < 0 {
+        return std::ptr::null_mut();
+    }
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut buffers) = shared.direct_buffers.lock() else {
+        return std::ptr::null_mut();
+    };
+    buffers.insert(address as usize, capacity);
+    address
+}
+
+unsafe extern "C" fn get_direct_buffer_address_ffi(
+    _env: *mut JniEnv,
+    buffer: *mut c_void,
+) -> *mut c_void {
+    buffer
+}
+
+unsafe extern "C" fn get_direct_buffer_capacity_ffi(env: *mut JniEnv, buffer: *mut c_void) -> i64 {
+    let Some(shared) = shared_from_env(env) else {
+        return -1;
+    };
+    shared
+        .direct_buffers
+        .lock()
+        .ok()
+        .and_then(|buffers| buffers.get(&(buffer as usize)).copied())
+        .unwrap_or(-1)
+}
+
+unsafe extern "C" fn monitor_enter_ffi(_env: *mut JniEnv, _object: *mut c_void) -> i32 {
+    JNI_OK
+}
+
+unsafe extern "C" fn monitor_exit_ffi(_env: *mut JniEnv, _object: *mut c_void) -> i32 {
+    JNI_OK
+}
+
+fn install_misc_callbacks(table: &mut JniNativeInterface) -> Result<(), String> {
+    set_function!(table, slot::FATAL_ERROR, fatal_error_ffi)?;
+    set_function!(table, slot::PUSH_LOCAL_FRAME, push_local_frame_ffi)?;
+    set_function!(table, slot::POP_LOCAL_FRAME, pop_local_frame_ffi)?;
+    set_function!(table, slot::GET_SUPERCLASS, get_superclass_ffi)?;
+    set_function!(
+        table,
+        slot::FROM_REFLECTED_METHOD,
+        from_reflected_method_ffi
+    )?;
+    set_function!(table, slot::FROM_REFLECTED_FIELD, from_reflected_field_ffi)?;
+    set_function!(table, slot::TO_REFLECTED_METHOD, to_reflected_method_ffi)?;
+    set_function!(table, slot::TO_REFLECTED_FIELD, to_reflected_field_ffi)?;
+    set_function!(table, slot::GET_STRING_CRITICAL, get_string_critical_ffi)?;
+    set_function!(
+        table,
+        slot::RELEASE_STRING_CRITICAL,
+        release_string_critical_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_PRIMITIVE_ARRAY_CRITICAL,
+        get_primitive_array_critical_ffi
+    )?;
+    set_function!(
+        table,
+        slot::RELEASE_PRIMITIVE_ARRAY_CRITICAL,
+        release_primitive_array_critical_ffi
+    )?;
+    set_function!(
+        table,
+        slot::NEW_DIRECT_BYTE_BUFFER,
+        new_direct_byte_buffer_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_DIRECT_BUFFER_ADDRESS,
+        get_direct_buffer_address_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_DIRECT_BUFFER_CAPACITY,
+        get_direct_buffer_capacity_ffi
+    )?;
+    set_function!(table, slot::MONITOR_ENTER, monitor_enter_ffi)?;
+    set_function!(table, slot::MONITOR_EXIT, monitor_exit_ffi)?;
+    Ok(())
 }

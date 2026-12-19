@@ -615,6 +615,26 @@ pub struct JniNativeMethod {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub union JValue {
+    pub z: u8,
+    pub b: i8,
+    pub c: u16,
+    pub s: i16,
+    pub i: i32,
+    pub j: i64,
+    pub f: f32,
+    pub d: f64,
+    pub l: *mut std::ffi::c_void,
+}
+
+impl JValue {
+    pub fn zero() -> JValue {
+        JValue { j: 0 }
+    }
+}
+
+#[repr(C)]
 pub struct JavaVmAttachArgs {
     pub version: i32,
     pub name: *mut c_char,

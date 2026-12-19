@@ -21,13 +21,17 @@ executable ELF mapping with relocated entry/init metadata, a safe JNI core
 model with class/method registries, thread attachment, object/reference and
 field storage, boxed arrays, modified UTF-8 strings, C-compatible JNI ABI
 layouts, and live host-side callbacks for objects, references, fields, arrays,
-strings and exceptions. Guest startup composition supports Nightcap's default
-constructor skip, explicit replay/finalization and validated `JNI_OnLoad`
-calls; synthetic tests do not execute Roblox code. `tophat runtime load` is an
+strings and exceptions. The JNI layer also supports host-registered
+pseudo-Java method handlers, instance/static/nonvirtual/constructor dispatch,
+plain/`V`/`A` call forms, getter/field fallback, direct buffers and critical
+array access. Guest startup composition attaches the main thread, supports
+Nightcap's default constructor skip, explicit replay/finalization, validated
+`JNI_OnLoad` calls, and restores VM/environment function tables afterward;
+synthetic tests do not execute Roblox code. `tophat runtime load` is an
 inspection-only map/relocate command and never calls `initialize`. The real
 Roblox payload currently passes import resolution, mapping and relocation;
-Android runtime composition and the remaining guest JNI dispatch surface are
-still pending. The roadmap lives in `docs/roadmap.md`.
+Android runtime composition and Roblox-specific JNI host bridges are still
+pending. The roadmap lives in `docs/roadmap.md`.
 
 ## Binding directives
 

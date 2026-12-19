@@ -159,7 +159,9 @@ impl GuestLibrary {
         self.ensure_callable(jni_on_load)?;
         let function: unsafe extern "C" fn(*mut JavaVm, *mut c_void) -> i32 =
             unsafe { std::mem::transmute(jni_on_load) };
+        self.jni.attach_current_thread()?;
         let jni_version = unsafe { function(self.jni.java_vm_ptr(), std::ptr::null_mut()) };
+        self.jni.restore_functions()?;
         if jni_version != JNI_VERSION_1_6 {
             return Err(format!(
                 "JNI_OnLoad returned unsupported JNI version {jni_version:#x}"
@@ -288,15 +290,25 @@ mod tests {
     const DT_INIT: u64 = 12;
     const DT_FINI: u64 = 13;
 
-    fn synthetic_guest() -> Vec<u8> {
+    fn synthetic_guest(mutate_tables: bool) -> Vec<u8> {
         let dynamic_offset = 176u64;
         let dynamic_size = 8 * 16;
         let strings_offset = dynamic_offset + dynamic_size;
         let strings = b"\0JNI_OnLoad\0";
         let hash_offset = strings_offset + strings.len() as u64;
         let symbols_offset = hash_offset + 8;
-        let code_offset = symbols_offset + 48;
-        let finalizer_offset = code_offset + 6;
+        let constructor_offset = symbols_offset + 48;
+        let jni_on_load_offset = constructor_offset + 6;
+        let jni_code: &[u8] = if mutate_tables {
+            &[
+                85, 72, 137, 229, 72, 131, 236, 32, 72, 137, 125, 248, 186, 6, 0, 1, 0, 72, 141,
+                117, 240, 72, 139, 7, 255, 80, 48, 72, 139, 69, 240, 72, 199, 0, 0, 0, 0, 0, 72,
+                139, 125, 248, 72, 199, 7, 0, 0, 0, 0, 184, 6, 0, 1, 0, 201, 195,
+            ]
+        } else {
+            &[0xb8, 0x06, 0x00, 0x01, 0x00, 0xc3]
+        };
+        let finalizer_offset = jni_on_load_offset + jni_code.len() as u64;
         let file_length = finalizer_offset + 1;
         let mut bytes = vec![0u8; file_length as usize];
         bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
@@ -304,7 +316,7 @@ mod tests {
         bytes[5] = 1;
         bytes[16..18].copy_from_slice(&3u16.to_le_bytes());
         bytes[18..20].copy_from_slice(&62u16.to_le_bytes());
-        bytes[0x18..0x20].copy_from_slice(&code_offset.to_le_bytes());
+        bytes[0x18..0x20].copy_from_slice(&constructor_offset.to_le_bytes());
         bytes[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
         bytes[0x34..0x36].copy_from_slice(&64u16.to_le_bytes());
         bytes[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
@@ -330,7 +342,7 @@ mod tests {
             (DT_SYMTAB, symbols_offset),
             (DT_SYMENT, 24),
             (DT_HASH, hash_offset),
-            (DT_INIT, code_offset),
+            (DT_INIT, constructor_offset),
             (DT_FINI, finalizer_offset),
             (DT_NULL, 0),
         ];
@@ -347,10 +359,11 @@ mod tests {
         bytes[symbol..symbol + 4].copy_from_slice(&1u32.to_le_bytes());
         bytes[symbol + 4] = 0x12;
         bytes[symbol + 6..symbol + 8].copy_from_slice(&1u16.to_le_bytes());
-        bytes[symbol + 8..symbol + 16].copy_from_slice(&code_offset.to_le_bytes());
-        bytes[symbol + 16..symbol + 24].copy_from_slice(&6u64.to_le_bytes());
-        bytes[code_offset as usize..finalizer_offset as usize]
+        bytes[symbol + 8..symbol + 16].copy_from_slice(&jni_on_load_offset.to_le_bytes());
+        bytes[symbol + 16..symbol + 24].copy_from_slice(&(jni_code.len() as u64).to_le_bytes());
+        bytes[constructor_offset as usize..jni_on_load_offset as usize]
             .copy_from_slice(&[0xb8, 0x06, 0x00, 0x01, 0x00, 0xc3]);
+        bytes[jni_on_load_offset as usize..finalizer_offset as usize].copy_from_slice(jni_code);
         bytes[finalizer_offset as usize] = 0xc3;
         bytes
     }
@@ -358,7 +371,7 @@ mod tests {
     #[test]
     fn synthetic_guest_initializes_and_finalizes_without_roblox_code() {
         let path = std::env::temp_dir().join(format!("tophat-guest-{}.so", std::process::id()));
-        std::fs::write(&path, synthetic_guest()).unwrap();
+        std::fs::write(&path, synthetic_guest(false)).unwrap();
         let elf = ElfFile::open(&path).unwrap();
         let registry = super::super::linker::LinkerRegistry::new();
         let mut guest = GuestLibrary::load_with_registry(&elf, &registry, true, |_| {
@@ -380,6 +393,33 @@ mod tests {
         assert_eq!(report.jni_version, JNI_VERSION_1_6);
         assert_eq!(guest.finalize().unwrap(), 1);
         assert!(guest.initialize().is_ok());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn initialization_restores_tables_replaced_by_the_guest() {
+        let path = std::env::temp_dir().join(format!(
+            "tophat-guest-table-restore-{}.so",
+            std::process::id()
+        ));
+        std::fs::write(&path, synthetic_guest(true)).unwrap();
+        let elf = ElfFile::open(&path).unwrap();
+        let registry = super::super::linker::LinkerRegistry::new();
+        let mut guest = GuestLibrary::load_with_registry(&elf, &registry, true, |_| {
+            panic!("synthetic guest has no external imports")
+        })
+        .unwrap();
+        let report = guest.initialize().unwrap();
+        assert_eq!(report.jni_version, JNI_VERSION_1_6);
+        let env = guest.jni().current_environment().unwrap();
+        unsafe {
+            assert_eq!((*env).functions, guest.jni().native_table_ptr());
+            assert_eq!(
+                (*guest.jni().java_vm_ptr()).functions,
+                guest.jni().invoke_table_ptr()
+            );
+        }
+        drop(guest);
         let _ = std::fs::remove_file(path);
     }
 }

@@ -8,8 +8,9 @@ on an external launcher.
 **Status: milestone 2 payload pipeline implemented; milestone 3 runtime
 foundations underway.** The crate includes verified APK/payload handling,
 runtime paths and activation, launch parsing, command-line parsing, linker
-policy, initial Bionic adapters, and ELF dynamic/relocation inspection.
-Android runtime composition remains pending; see
+policy, Bionic adapters, ELF dynamic/relocation inspection, and a headless
+JNI/pseudo-Java runtime with synthetic dispatch tests. Android runtime
+composition and Roblox-specific host bridges remain pending; see
 [docs/roadmap.md](docs/roadmap.md).
 
 Sibling project: [Ruststrap](https://github.com/nemesisprojectstudios/Ruststrap),

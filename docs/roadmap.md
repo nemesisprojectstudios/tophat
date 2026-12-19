@@ -129,9 +129,10 @@ Ruststrap wherever possible.
 - [x] Guest startup composition (`src/runtime/guest.rs`, `src/elfid.rs`):
   bounded named dynamic-symbol lookup, executable-address and host-CPU
   validation, Nightcap's default constructor skip, explicit constructor replay,
-  `JNI_OnLoad` invocation with JNI-version validation, and reverse finalization.
-  A synthetic x86-64 guest verified the calls; real Roblox code remains
-  unexecuted pending live testing.
+  main-thread attachment, `JNI_OnLoad` invocation with JNI-version validation,
+  VM/environment table restoration afterward, and reverse finalization. A
+  synthetic x86-64 guest verified the calls and deliberate table replacement;
+  real Roblox code remains unexecuted pending live testing.
 - [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
   opaque VM/environment/object/method/string handles, class and method
   interning, stable class/string storage, native-method registration,
@@ -143,14 +144,19 @@ Ruststrap wherever possible.
   attachment, class/method lookup, native registration, object allocation,
   local/global/weak references, primitive and object fields, primitive and
   object arrays with stable element pointers and bounded region copies, string
-  access and regions, pending exceptions, `GetJavaVM`, and explicit
-  argument/version validation. Unsupported slots retain inspection stubs; no
-  Android guest code is executed yet.
+  access and regions, pending exceptions, `GetJavaVM`, direct buffers,
+  critical arrays, reflected handles, and explicit argument/version
+  validation. Host-registered pseudo-Java handlers support instance, static,
+  nonvirtual and constructor dispatch in plain/`V`/`A` forms, with getter and
+  field fallback. Unsupported slots retain inspection stubs; no Android guest
+  code is executed yet.
 - [x] JNI C ABI layouts and inspection stubs (`src/runtime/jni_ffi.rs`): exact
-  234-slot native and 8-slot invocation tables, C handle/record layouts,
+  234-slot native and 8-slot invocation tables, C handle/record/value layouts,
   bounds-checked slot access, and 64-bit zero-return fallback stubs with JNI
   1.6 `GetVersion`. Byte offsets were checked against a C `offsetof` probe.
-  Guest calls and the remaining dispatch surface are still pending.
+  Plain, `V` and `A` dispatch is implemented; x86-64 Linux variadic decoding
+  is tested with register and stack arguments, while unsupported targets and
+  malformed signatures fail closed.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without
@@ -166,8 +172,9 @@ Incremental ports, each behind tests and benchmarks:
 2. [x] libc/Bionic shim pieces needed by the inspected payload (sysconf,
    large-file, stdio, errno, fortify, locale, path, pthread, signal and
    host-libc adapters plus filtered registry resolution are implemented)
-3. [ ] JNI dispatch surface the client touches (safe model, ABI layouts and
-   initial host callbacks are implemented; guest dispatch remains)
+3. [ ] JNI dispatch surface the client touches (generic safe model, ABI
+   layouts, host callbacks and dispatch are implemented; Roblox-specific
+   pseudo-Java handlers and remaining host bridges are pending)
 4. [ ] ELF entry-point and initialization composition for `libroblox.so`
    (guest startup and synthetic calls are implemented; real payload validation
    and the remaining runtime bridges are pending)
