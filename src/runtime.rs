@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Headless runtime foundations (port of Nightcap's runtime/ modules).
+//!
+//! The first usable state is a headless run: resolve the active payload from
+//! the store, publish it under the guest's rbx_bin paths and load
+//! libroblox.so. UI, audio and webview stay deferred.
+//!
+//! Tophat uses its own XDG roots and store layout (see src/paths.rs) instead
+//! of Nightcap's mocktail names; Sober-compatible paths are kept for the
+//! sober-aware fallbacks.
+
+pub mod paths;
+
+#[cfg(test)]
+use std::collections::HashMap;
+
+/// Read-only environment abstraction (Nightcap's runtime/environment.h).
+/// Production uses the process environment; tests use a map.
+pub trait Environment {
+    fn get(&self, name: &str) -> Option<String>;
+
+    fn has_non_empty(&self, name: &str) -> bool {
+        self.get(name).is_some_and(|value| !value.is_empty())
+    }
+
+    fn get_or(&self, name: &str, default_value: &str) -> String {
+        match self.get(name) {
+            Some(value) if !value.is_empty() => value,
+            _ => default_value.to_string(),
+        }
+    }
+}
+
+pub struct ProcessEnvironment;
+
+impl Environment for ProcessEnvironment {
+    fn get(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+}
+
+/// Deterministic map-backed environment for tests.
+#[cfg(test)]
+#[derive(Default)]
+pub struct MapEnvironment {
+    pub values: HashMap<String, String>,
+}
+
+#[cfg(test)]
+impl Environment for MapEnvironment {
+    fn get(&self, name: &str) -> Option<String> {
+        self.values.get(name).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_environment_defaults() {
+        let mut environment = MapEnvironment::default();
+        environment
+            .values
+            .insert("PRESENT".to_string(), "value".to_string());
+        environment
+            .values
+            .insert("EMPTY".to_string(), String::new());
+        assert!(environment.has_non_empty("PRESENT"));
+        assert!(!environment.has_non_empty("EMPTY"));
+        assert!(!environment.has_non_empty("MISSING"));
+        assert_eq!(environment.get_or("PRESENT", "fallback"), "value");
+        assert_eq!(environment.get_or("EMPTY", "fallback"), "fallback");
+        assert_eq!(environment.get_or("MISSING", "fallback"), "fallback");
+    }
+}

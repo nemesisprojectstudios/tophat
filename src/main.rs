@@ -57,6 +57,8 @@ mod payload;
 mod provider;
 #[allow(dead_code)]
 mod progress;
+
+mod runtime;
 #[allow(dead_code)]
 mod state;
 mod ui;
@@ -119,6 +121,8 @@ Usage:
                                   Find a supported profile
   tophat catalog references <catalog.json> [sidecar-dir]
                                   List host-ABI sidecar references, optionally writing them
+  tophat runtime paths            Print resolved runtime paths and active payload
+  tophat runtime activate         Publish the active payload for the guest
   tophat version [channel]        Print the latest client version for a
                                   channel (default: production)
   tophat --help                   Show this help
@@ -662,6 +666,77 @@ fn cmd_catalog(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Headless runtime commands: resolve paths and activate the active payload
+/// for the guest (rbx_bin bindings + environment).
+fn cmd_runtime(args: &[String]) -> Result<(), String> {
+    let environment = runtime::ProcessEnvironment;
+    let paths = runtime::paths::RuntimePaths::from_environment(&environment, None);
+    match args.first().map(String::as_str) {
+        Some("paths") => {
+            println!("home: {}", paths.home.display());
+            println!("working directory: {}", paths.working_directory.display());
+            println!("config: {}", paths.config_root.display());
+            println!("config file: {}", paths.config_file.display());
+            println!("data: {}", paths.data_root.display());
+            println!("cache: {}", paths.cache_root.display());
+            println!("state: {}", paths.state_root.display());
+            println!("logs: {}", paths.logs_root.display());
+            println!("auth: {}", paths.auth_root.display());
+            println!("cookie: {}", paths.cookie_file.display());
+            println!("store: {}", paths.store_root.display());
+            println!("payloads: {}", paths.payloads_root.display());
+            println!("manifest: {}", paths.active_payload_manifest.display());
+            println!("downloads: {}", paths.downloads_root.display());
+            println!("android runtime: {}", paths.android_runtime_root.display());
+            println!("android data: {}", paths.android_data_root.display());
+            println!("android cache: {}", paths.android_cache_root.display());
+            println!("sober data: {}", paths.sober_data_root.display());
+            println!("sober cache: {}", paths.sober_cache_root.display());
+            println!("vulkan shader cache: {}", paths.vulkan_shader_cache_file.display());
+            println!("asset overlay: {}", paths.asset_overlay_dir.display());
+            println!("texture override: {}", paths.texture_override_dir.display());
+            println!("custom font: {}", paths.custom_font_dir().display());
+            println!("custom font overlay: {}", paths.custom_font_overlay_dir().display());
+            println!("default assets: {}", paths.default_asset_path().display());
+            let active = paths.resolve_active_payload();
+            if !active.is_ok() {
+                return Err(active.error);
+            }
+            if active.active {
+                println!("active payload: {}", active.root.display());
+                println!("library: {}", active.roblox_library.display());
+                println!("assets: {}", active.assets_content.display());
+            } else {
+                println!("active payload: (none)");
+            }
+            Ok(())
+        }
+        Some("activate") => {
+            let active = paths.resolve_active_payload();
+            if !active.is_ok() {
+                return Err(active.error);
+            }
+            if !active.active {
+                return Err("no active payload to activate".to_string());
+            }
+            runtime::paths::export_runtime_path_environment(&paths)?;
+            runtime::paths::prepare_managed_payload_working_directory(&paths, &active)?;
+            println!("activated payload at {}", active.root.display());
+            println!("library: {}", active.roblox_library.display());
+            println!(
+                "adjacent assets: {}",
+                runtime::paths::resolve_adjacent_roblox_asset_path(
+                    &active.roblox_library,
+                    &paths.working_directory,
+                )
+                .display()
+            );
+            Ok(())
+        }
+        _ => Err("usage: tophat runtime paths|activate".to_string()),
+    }
+}
+
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -687,6 +762,7 @@ fn real_main() -> Result<(), String> {
         Some("zip") => cmd_zip(&args[1..]),
         Some("apk") => cmd_apk(&args[1..]),
         Some("catalog") => cmd_catalog(&args[1..]),
+        Some("runtime") => cmd_runtime(&args[1..]),
         Some("version") => cmd_version(&args[1..]),
         Some(other) => Err(format!("Unrecognized argument: {other}")),
         None => {
