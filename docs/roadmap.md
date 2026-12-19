@@ -5,7 +5,7 @@ Android client on Linux without an external launcher. Built minimal and
 light on resources (see [memory.md](memory.md)). Foundations are reused from
 Ruststrap wherever possible.
 
-## Milestone 1 — Launcher shell + config (current)
+## Milestone 1 — Launcher shell + config
 
 - [x] Crate skeleton, CI (check/test on main, PRs, dispatch), release
   workflow (all platforms on `v*` tags, `-experimental` tags are
@@ -24,7 +24,7 @@ Ruststrap wherever possible.
 - [x] Minimal headless run mode: `tophat launch [uri]` parses a launch URI
   and logs the join data.
 
-## Milestone 2 — Payload management
+## Milestone 2 — Payload management (current)
 
 - [x] Payload store (`src/payload.rs`, ported from Nightcap's
   `payload_store.cc`/`state_file.cc`): hardened manifest reads, atomic
@@ -69,19 +69,27 @@ Ruststrap wherever possible.
   (`PayloadStore::promote`/`import` in `src/payload.rs`). CLI
   `tophat payload promote|import`. The full pipeline — download, signature
   verify, prepare, stage, promote — is validated on the real Roblox APK.
-- [ ] Runtime composition: spawning the Android runtime against a staged
-  payload (Nightcap's runtime composition + the Sober runtime port;
-  `src/runtime/` alone is ~50k lines, so this proceeds incrementally:
-  runtime paths, command line, then the custom ELF linker).
+- [x] Runtime paths and active-payload confinement (`src/runtime/paths.rs`):
+  resolve the active payload, export runtime paths and publish the
+  `rbx_bin` asset/library links. CLI `tophat runtime paths|activate`.
+  Validated with the real Roblox payload.
+- [x] Launch contract and URI parsing (`src/runtime/launch.rs`,
+  `src/runtime/launch_uri.rs`): parse modern, direct, classic and WebView
+  `launchGame` requests, enforce origin policy and inject user resolvers.
+  CLI `tophat runtime launch-uri|launch-game`.
+- [ ] Runtime composition: spawn the Android runtime against a staged
+  payload. This proceeds incrementally through linker/Bionic shims, JNI,
+  ELF loading and the remaining host bridges.
 
 ## Milestone 3 — Android runtime (the hard part)
 
 Incremental ports, each behind tests and benchmarks:
 
-1. libc/Bionic shim pieces needed at start-up
-2. JNI surface the client touches
-3. ELF loading of `libroblox.so`
-4. Graphics presentation (Vulkan/OpenGL), audio, input, webview
+1. [x] Runtime paths, active-payload activation and launch URI parsing
+2. [ ] libc/Bionic shim pieces needed at start-up
+3. [ ] JNI surface the client touches
+4. [ ] ELF loading of `libroblox.so`
+5. [ ] Graphics presentation (Vulkan/OpenGL), audio, input, webview
 
 Mocktail is ~3,600 C/C++ files plus ~400 assembly (`.S`) files; expect this
 milestone to take the longest. Do not start it before milestones 1–2 are
