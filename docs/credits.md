@@ -16,7 +16,7 @@ dependencies.
   and registry, the Bionic sysconf and large-file adapters, and runtime
   command-line parsing, ELF program-header and dynamic-table inspection,
   Android packed relocations, sparse ELF loading/relocation, and the safe JNI
-  class/method/thread and string contracts.
+  class/method/thread, string contracts, and JNI ABI layouts.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep
@@ -71,6 +71,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## JNI ABI reference
+
+`src/runtime/jni_ffi.rs` contains original Rust declarations of the standard
+JNI native/invocation slot ordering and C layouts. Nightcap's bundled Oracle
+`jni.h` and `jni_md.h` were used as the ABI reference; no Oracle implementation
+code is linked or redistributed here. That header is distributed under GPL-2.0
+with Oracle's Classpath exception (see Nightcap's `third_party/jni/LICENSE`).
 
 ## Bionic ELF loading reference
 

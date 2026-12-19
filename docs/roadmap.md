@@ -112,7 +112,12 @@ Ruststrap wherever possible.
   opaque VM/environment/method/string handles, class and method
   interning, native-method registration, per-thread attach/detach state, JNI
   status/version constants, and Nightcap-compatible modified UTF-8/UTF-16
-  conversion. C-compatible function tables and guest calls remain pending.
+  conversion. Real function dispatch and guest calls remain pending.
+- [x] JNI C ABI layouts and inspection stubs (`src/runtime/jni_ffi.rs`): exact
+  234-slot native and 8-slot invocation tables, C handle/record layouts,
+  bounds-checked slot access, and 64-bit zero-return stubs with JNI 1.6
+  `GetVersion`. Byte offsets were checked against a C `offsetof` probe.
+  Real dispatch and guest calls remain pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. This proceeds incrementally through linker/Bionic shims, JNI,
   ELF loading and the remaining host bridges.
@@ -123,7 +128,8 @@ Incremental ports, each behind tests and benchmarks:
 
 1. [x] Runtime paths, active-payload activation and launch URI parsing
 2. [ ] libc/Bionic shim pieces needed at start-up
-3. [ ] JNI FFI surface the client touches (the safe core model is implemented)
+3. [ ] JNI dispatch surface the client touches (safe model and ABI layouts
+   are implemented)
 4. [ ] Executable ELF loading and entry-point composition for `libroblox.so`
    (the sparse image and relocation engine are implemented)
 5. [ ] Graphics presentation (Vulkan/OpenGL), audio, input, webview
