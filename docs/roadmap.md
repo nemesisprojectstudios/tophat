@@ -30,9 +30,12 @@ Ruststrap wherever possible.
   `payload_store.cc`/`state_file.cc`): hardened manifest reads, atomic
   writes, crash-safe publish with recovery markers, rollback, garbage
   collection, store lock. CLI: `tophat payload status|garbage`.
-- [ ] APK download with signature and ABI checks (Nightcap's
-  `apk_provider`/`apk_signature`; Ruststrap's streaming download from
-  `src/http.rs` reusable).
+- [x] APK download with signature and ABI checks: `src/apksig.rs` ports
+  Nightcap's `apk_signature.cc` (v2/v3 verification, pure-Rust crypto,
+  pinned Roblox certificates); `src/provider.rs` ports
+  `apkpure_provider.cc` (metadata parsing, trusted-URL policy, verified
+  downloads). CLI: `tophat provider latest|urls|fetch`. Live-verified
+  against api.pureapk.com.
 - [ ] Payload integrity verification and canary probation
   (Nightcap's `payload_integrity`/`candidate_approval`/`readiness_canary`).
 - [x] Roblox version/channel resolution (ported from Ruststrap's
