@@ -107,7 +107,14 @@ Ruststrap wherever possible.
   `tophat elf load <library.so> [load-bias]` inspects the non-executable
   image. The real payload loaded as three segments (135,839,464 bytes); a
   validation probe applied all 591,816 dynamic relocations with stubbed
-  external addresses. Executable mapping and entry-point calls remain pending.
+  external addresses. Entry-point calls remain pending.
+- [x] Unix executable ELF mapping (`src/runtime/elf_mapper.rs`): reserve a
+  private span, relocate against the actual load bias, drop the sparse image,
+  map file-backed segments, apply bounded logged writes, zero BSS/partial
+  pages, reject shared or writable-executable pages, and unmap on drop.
+  Windows returns an explicit unsupported error. The real payload mapped
+  successfully and every mapped segment matched the relocated sparse-image
+  hashes. No entry point is called.
 - [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
   opaque VM/environment/method/string handles, class and method
   interning, native-method registration, per-thread attach/detach state, JNI
@@ -130,8 +137,8 @@ Incremental ports, each behind tests and benchmarks:
 2. [ ] libc/Bionic shim pieces needed at start-up
 3. [ ] JNI dispatch surface the client touches (safe model and ABI layouts
    are implemented)
-4. [ ] Executable ELF loading and entry-point composition for `libroblox.so`
-   (the sparse image and relocation engine are implemented)
+4. [ ] ELF entry-point and initialization composition for `libroblox.so`
+   (Unix executable mapping is implemented; calls are not yet made)
 5. [ ] Graphics presentation (Vulkan/OpenGL), audio, input, webview
 
 Mocktail is ~3,600 C/C++ files plus ~400 assembly (`.S`) files; expect this

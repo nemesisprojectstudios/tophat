@@ -82,10 +82,11 @@ with Oracle's Classpath exception (see Nightcap's `third_party/jni/LICENSE`).
 
 ## Bionic ELF loading reference
 
-`src/runtime/elf_loader.rs` is a Rust implementation of the PT_LOAD mapping,
-BSS zero-fill and dynamic-relocation algorithms in Nightcap's bundled Bionic
-linker (`linker_phdr.cpp` and `linker_relocate.cpp`). It does not link or
-execute the C++ linker. The reference files carry this notice:
+`src/runtime/elf_loader.rs` and `src/runtime/elf_mapper.rs` are Rust
+implementations of the PT_LOAD mapping, BSS zero-fill and dynamic-relocation
+algorithms in Nightcap's bundled Bionic linker (`linker_phdr.cpp` and
+`linker_relocate.cpp`). They do not link or execute the C++ linker. The
+reference files carry this notice:
 
 ```text
 Copyright (C) 2012, 2019 The Android Open Source Project

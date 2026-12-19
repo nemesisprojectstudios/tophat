@@ -13,11 +13,11 @@ Current state: the milestone 2 payload pipeline is implemented. Milestone 3
 has runtime paths, activation, launch parsing, linker symbol policy and
 registry, the Bionic sysconf and large-file adapters, runtime command-line
 parsing, ELF program-header inspection, dynamic/relocation parsing, and
-sparse non-executable ELF memory images with dynamic relocation, and a safe
-JNI core model with class/method registries, thread attachment, modified
-UTF-8 strings, and C-compatible JNI ABI layouts. Android runtime composition,
-executable mapping and real JNI dispatch calls are still pending. The roadmap
-lives in `docs/roadmap.md`.
+sparse non-executable ELF memory images with dynamic relocation, Unix
+executable ELF mapping, and a safe JNI core model with class/method registries,
+thread attachment, modified UTF-8 strings, and C-compatible JNI ABI layouts.
+Android runtime composition, entry-point calls and real JNI dispatch are still
+pending. The roadmap lives in `docs/roadmap.md`.
 
 ## Binding directives
 

@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Executable ELF mapping on Unix.
+//!
+//! The mapper reserves a private span, computes the real load bias, records
+//! relocations in a sparse image, drops that image, and maps file-backed
+//! segments at the same addresses. It then applies only the recorded writes,
+//! zeroes BSS and partial pages, and applies final permissions. No ELF entry
+//! point is called.
+
+use super::elf_loader::{LoadedElf, LoggedWrite};
+use crate::elfid::{DynamicSymbol, ElfFile, ProgramHeader, PT_LOAD};
+
+#[cfg(unix)]
+use std::ptr::NonNull;
+
+#[cfg(unix)]
+const MAX_MAPPING_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(unix)]
+const PF_X: u32 = 1;
+#[cfg(unix)]
+const PF_W: u32 = 2;
+#[cfg(unix)]
+const PF_R: u32 = 4;
+
+#[cfg(unix)]
+struct Reservation {
+    base: NonNull<u8>,
+    span: usize,
+    page_size: usize,
+    min_virtual_address: u64,
+    load_bias: u64,
+}
+
+#[cfg(unix)]
+impl Reservation {
+    fn reserve(elf: &ElfFile) -> Result<Reservation, String> {
+        let headers = elf.program_headers()?;
+        let loads: Vec<ProgramHeader> = headers
+            .into_iter()
+            .filter(|header| header.segment_type == PT_LOAD)
+            .collect();
+        if loads.is_empty() {
+            return Err("ELF has no PT_LOAD segments".to_string());
+        }
+        let min_virtual_address = loads
+            .iter()
+            .map(|header| header.virtual_address)
+            .min()
+            .ok_or_else(|| "ELF has no load address".to_string())?;
+        let max_virtual_address = loads
+            .iter()
+            .map(|header| {
+                header
+                    .virtual_address
+                    .checked_add(header.memory_size)
+                    .ok_or_else(|| "ELF segment memory range is invalid".to_string())
+            })
+            .collect::<Result<Vec<u64>, String>>()?
+            .into_iter()
+            .max()
+            .ok_or_else(|| "ELF has no load address".to_string())?;
+        let span_bytes = max_virtual_address
+            .checked_sub(min_virtual_address)
+            .ok_or_else(|| "ELF load span is invalid".to_string())?;
+        if span_bytes == 0 || span_bytes > MAX_MAPPING_BYTES {
+            return Err("ELF load span exceeds the mapping limit".to_string());
+        }
+        let page_size = host_page_size()?;
+        let span = usize::try_from(span_bytes)
+            .ok()
+            .and_then(|size| size.checked_add(page_size - 1))
+            .map(|size| size / page_size * page_size)
+            .ok_or_else(|| "ELF load span is too large for this host".to_string())?;
+        if span == 0 || span as u64 > MAX_MAPPING_BYTES {
+            return Err("ELF load span exceeds the mapping limit".to_string());
+        }
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                span,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return Err(format!(
+                "cannot reserve ELF address span: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let base = NonNull::new(base.cast::<u8>())
+            .ok_or_else(|| "cannot reserve ELF address span".to_string())?;
+        let mut reservation = Reservation {
+            base,
+            span,
+            page_size,
+            min_virtual_address,
+            load_bias: 0,
+        };
+        reservation.load_bias = reservation.compute_load_bias()?;
+        Ok(reservation)
+    }
+
+    fn compute_load_bias(&self) -> Result<u64, String> {
+        let base = self.base.as_ptr() as u128;
+        let bias = base
+            .checked_sub(self.min_virtual_address as u128)
+            .ok_or_else(|| "ELF load bias is negative for this mapping".to_string())?;
+        u64::try_from(bias).map_err(|_| "ELF load bias does not fit in 64 bits".to_string())
+    }
+
+    fn base_address(&self) -> u64 {
+        self.base.as_ptr() as u64
+    }
+
+    fn checked_range(&self, address: u64, length: u64) -> Result<usize, String> {
+        let offset = address
+            .checked_sub(self.base_address())
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| "ELF address is outside the reservation".to_string())?;
+        let length = usize::try_from(length)
+            .map_err(|_| "ELF mapping range is too large for this host".to_string())?;
+        if offset > self.span || length > self.span - offset {
+            return Err("ELF mapping range exceeds the reservation".to_string());
+        }
+        Ok(offset)
+    }
+
+    fn map_fixed(
+        &self,
+        address: u64,
+        length: u64,
+        protection: i32,
+        flags: i32,
+        fd: i32,
+        file_offset: u64,
+    ) -> Result<(), String> {
+        let offset = self.checked_range(address, length)?;
+        let length_usize = usize::try_from(length)
+            .map_err(|_| "ELF mapping is too large for this host".to_string())?;
+        let file_offset = libc::off_t::try_from(file_offset)
+            .map_err(|_| "ELF file offset is not supported on this host".to_string())?;
+        let mapped = unsafe {
+            libc::mmap(
+                self.base.as_ptr().add(offset).cast(),
+                length_usize,
+                protection,
+                flags,
+                fd,
+                file_offset,
+            )
+        };
+        if mapped == libc::MAP_FAILED {
+            return Err(format!(
+                "cannot map ELF segment at {address:#x}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if mapped as u64 != address {
+            return Err("ELF fixed mapping returned an unexpected address".to_string());
+        }
+        Ok(())
+    }
+
+    fn validate_pages(&self, headers: &[ProgramHeader]) -> Result<(), String> {
+        let page = self.page_size as u64;
+        let loads: Vec<ProgramHeader> = headers
+            .iter()
+            .copied()
+            .filter(|header| header.segment_type == PT_LOAD && header.memory_size != 0)
+            .collect();
+        for header in &loads {
+            if header.flags & PF_W != 0 && header.flags & PF_X != 0 {
+                return Err("ELF has a writable-executable segment".to_string());
+            }
+        }
+        for (index, first) in loads.iter().enumerate() {
+            let first_start = self.load_bias + first.virtual_address;
+            let first_end = first_start + first.memory_size;
+            let first_page_start = align_down(first_start, page);
+            let first_page_end = align_up(first_end, page)?;
+            for second in &loads[index + 1..] {
+                let second_start = self.load_bias + second.virtual_address;
+                let second_end = second_start + second.memory_size;
+                let second_page_start = align_down(second_start, page);
+                let second_page_end = align_up(second_end, page)?;
+                if first_page_start < second_page_end && second_page_start < first_page_end {
+                    let flags = first.flags | second.flags;
+                    if flags & PF_W != 0 && flags & PF_X != 0 {
+                        return Err("ELF segments require a writable-executable page".to_string());
+                    }
+                    return Err(
+                        "ELF segments share a page; direct mapping is unsupported".to_string()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn map_segments(&self, elf: &ElfFile) -> Result<(), String> {
+        let page = self.page_size as u64;
+        let fd = elf.as_raw_fd();
+        for header in elf
+            .program_headers()?
+            .into_iter()
+            .filter(|header| header.segment_type == PT_LOAD && header.memory_size != 0)
+        {
+            let segment_start = self
+                .load_bias
+                .checked_add(header.virtual_address)
+                .ok_or_else(|| "ELF segment address is invalid".to_string())?;
+            let segment_end = segment_start
+                .checked_add(header.memory_size)
+                .ok_or_else(|| "ELF segment memory range is invalid".to_string())?;
+            self.checked_range(segment_start, header.memory_size)?;
+            let file_end = header
+                .offset
+                .checked_add(header.file_size)
+                .ok_or_else(|| "ELF segment file range is invalid".to_string())?;
+            if file_end > elf.file_len()? {
+                return Err("ELF segment extends past end of file".to_string());
+            }
+            if header.file_size != 0 {
+                let file_page_start = align_down(header.offset, page);
+                let file_page_end = align_up(file_end, page)?;
+                let delta = header.offset - file_page_start;
+                let destination = segment_start
+                    .checked_sub(delta)
+                    .ok_or_else(|| "ELF file mapping address is invalid".to_string())?;
+                self.map_fixed(
+                    destination,
+                    file_page_end - file_page_start,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_FIXED,
+                    fd,
+                    file_page_start,
+                )?;
+            }
+
+            let virtual_file_end = segment_start
+                .checked_add(header.file_size)
+                .ok_or_else(|| "ELF segment file address is invalid".to_string())?;
+            let virtual_file_page_end = align_up(virtual_file_end, page)?;
+            let zero_offset =
+                self.checked_range(virtual_file_end, virtual_file_page_end - virtual_file_end)?;
+            unsafe {
+                std::ptr::write_bytes(
+                    self.base.as_ptr().add(zero_offset),
+                    0,
+                    (virtual_file_page_end - virtual_file_end) as usize,
+                );
+            }
+
+            if header.file_size < header.memory_size {
+                let anonymous_end = align_up(segment_end, page)?;
+                if virtual_file_page_end < anonymous_end {
+                    self.map_fixed(
+                        virtual_file_page_end,
+                        anonymous_end - virtual_file_page_end,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_PRIVATE | libc::MAP_FIXED | libc::MAP_ANONYMOUS,
+                        -1,
+                        0,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_writes(&self, elf: &ElfFile, writes: &[LoggedWrite]) -> Result<(), String> {
+        for write in writes {
+            if !matches!(write.width, 1 | 2 | 4 | 8) {
+                return Err("invalid logged ELF write width".to_string());
+            }
+            let offset = self.checked_range(write.address, write.width as u64)?;
+            let little = write.value.to_le_bytes();
+            let big = write.value.to_be_bytes();
+            let bytes = if elf.little_endian() {
+                &little[..write.width]
+            } else {
+                &big[8 - write.width..]
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    self.base.as_ptr().add(offset),
+                    write.width,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn protect(&self, headers: &[ProgramHeader]) -> Result<(), String> {
+        let page = self.page_size as u64;
+        for page_index in 0..self.span / self.page_size {
+            let page_offset = page_index * self.page_size;
+            let page_address = self.base_address() + page_offset as u64;
+            let page_end = page_address + page;
+            let mut flags = 0u32;
+            for header in headers
+                .iter()
+                .filter(|header| header.segment_type == PT_LOAD && header.memory_size != 0)
+            {
+                let start = self.load_bias + header.virtual_address;
+                let end = start + header.memory_size;
+                if start < page_end && end > page_address {
+                    flags |= header.flags;
+                }
+            }
+            if flags & PF_W != 0 && flags & PF_X != 0 {
+                return Err(format!(
+                    "ELF requires a writable-executable page at {page_address:#x}"
+                ));
+            }
+            let mut protection = 0;
+            if flags & PF_R != 0 {
+                protection |= libc::PROT_READ;
+            }
+            if flags & PF_W != 0 {
+                protection |= libc::PROT_WRITE;
+            }
+            if flags & PF_X != 0 {
+                protection |= libc::PROT_EXEC;
+            }
+            if unsafe {
+                libc::mprotect(
+                    self.base.as_ptr().add(page_offset).cast(),
+                    self.page_size,
+                    protection,
+                )
+            } != 0
+            {
+                return Err(format!(
+                    "cannot protect ELF page {page_address:#x}: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn commit(
+        self,
+        elf: &ElfFile,
+        writes: Vec<LoggedWrite>,
+        segment_count: usize,
+        memory_size: usize,
+    ) -> Result<ExecutableElf, String> {
+        let headers = elf.program_headers()?;
+        self.validate_pages(&headers)?;
+        self.map_segments(elf)?;
+        self.apply_writes(elf, &writes)?;
+        self.protect(&headers)?;
+        Ok(ExecutableElf {
+            reservation: self,
+            segment_count,
+            memory_size,
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.base.as_ptr().cast(), self.span);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn host_page_size() -> Result<usize, String> {
+    let value = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if value <= 0 {
+        return Err("cannot determine host page size".to_string());
+    }
+    Ok(value as usize)
+}
+
+#[cfg(unix)]
+fn align_down(value: u64, page: u64) -> u64 {
+    value / page * page
+}
+
+#[cfg(unix)]
+fn align_up(value: u64, page: u64) -> Result<u64, String> {
+    value
+        .checked_add(page - 1)
+        .map(|value| value / page * page)
+        .ok_or_else(|| "ELF page range is invalid".to_string())
+}
+
+pub struct ExecutableElf {
+    #[cfg(unix)]
+    reservation: Reservation,
+    #[cfg(unix)]
+    segment_count: usize,
+    #[cfg(unix)]
+    memory_size: usize,
+}
+
+impl ExecutableElf {
+    #[cfg(unix)]
+    pub fn map<F>(elf: &ElfFile, mut resolver: F) -> Result<ExecutableElf, String>
+    where
+        F: FnMut(&str, &DynamicSymbol) -> Result<Option<u64>, String>,
+    {
+        let reservation = Reservation::reserve(elf)?;
+        let mut image = LoadedElf::load(elf, reservation.load_bias)?;
+        let segment_count = image.segment_count();
+        let memory_size = image.memory_size();
+        let writes = image.relocate_recording(elf, &mut resolver)?;
+        drop(image);
+        reservation.commit(elf, writes, segment_count, memory_size)
+    }
+
+    #[cfg(not(unix))]
+    pub fn map<F>(_elf: &ElfFile, _resolver: F) -> Result<ExecutableElf, String>
+    where
+        F: FnMut(&str, &DynamicSymbol) -> Result<Option<u64>, String>,
+    {
+        Err("executable ELF mapping is currently supported only on Unix".to_string())
+    }
+
+    pub fn base_address(&self) -> u64 {
+        #[cfg(unix)]
+        {
+            self.reservation.base_address()
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+
+    pub fn load_bias(&self) -> u64 {
+        #[cfg(unix)]
+        {
+            self.reservation.load_bias
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+
+    pub fn span(&self) -> usize {
+        #[cfg(unix)]
+        {
+            self.reservation.span
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+
+    pub fn segment_count(&self) -> usize {
+        #[cfg(unix)]
+        {
+            self.segment_count
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+
+    pub fn memory_size(&self) -> usize {
+        #[cfg(unix)]
+        {
+            self.memory_size
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::elfid::synthetic_dynamic_symbols_elf;
+
+    #[test]
+    fn maps_relocated_bytes_and_applies_segment_permissions() {
+        let mut bytes = synthetic_dynamic_symbols_elf();
+        bytes[68..72].copy_from_slice(&5u32.to_le_bytes());
+        bytes[104..112].copy_from_slice(&512u64.to_le_bytes());
+        let path = std::env::temp_dir().join(format!("tophat-map-{}.elf", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let elf = ElfFile::open(&path).unwrap();
+        let executable = ExecutableElf::map(&elf, |_, _| Ok(None)).unwrap();
+        assert_ne!(executable.base_address(), 0);
+        assert_eq!(executable.load_bias(), executable.base_address());
+        assert_eq!(executable.segment_count(), 1);
+        assert_eq!(executable.memory_size(), 512);
+        assert!(executable.span() >= 512);
+        let mapped =
+            unsafe { std::slice::from_raw_parts(executable.base_address() as *const u8, 512) };
+        assert_eq!(&mapped[..4], b"\x7fELF");
+        assert!(mapped[400..].iter().all(|byte| *byte == 0));
+        drop(executable);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rejects_writable_executable_shared_pages() {
+        let mut bytes = synthetic_dynamic_symbols_elf();
+        bytes[68..72].copy_from_slice(&5u32.to_le_bytes());
+        bytes[104..112].copy_from_slice(&512u64.to_le_bytes());
+        bytes[120..124].copy_from_slice(&PT_LOAD.to_le_bytes());
+        bytes[124..128].copy_from_slice(&2u32.to_le_bytes());
+        bytes[128..136].copy_from_slice(&0u64.to_le_bytes());
+        bytes[136..144].copy_from_slice(&512u64.to_le_bytes());
+        bytes[144..152].copy_from_slice(&512u64.to_le_bytes());
+        bytes[152..160].copy_from_slice(&16u64.to_le_bytes());
+        bytes[160..168].copy_from_slice(&16u64.to_le_bytes());
+        let path = std::env::temp_dir().join(format!("tophat-map-wx-{}.elf", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let elf = ElfFile::open(&path).unwrap();
+        let reservation = Reservation::reserve(&elf).unwrap();
+        let image = LoadedElf::load(&elf, reservation.load_bias).unwrap();
+        let (segment_count, memory_size) = (image.segment_count(), image.memory_size());
+        drop(image);
+        let error = reservation
+            .commit(&elf, Vec::new(), segment_count, memory_size)
+            .err()
+            .unwrap();
+        assert!(error.contains("writable-executable"));
+        let _ = std::fs::remove_file(path);
+    }
+}

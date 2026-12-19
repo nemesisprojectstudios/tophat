@@ -16,6 +16,7 @@ use crate::elfid::{
 };
 
 const MAX_LOAD_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_LOGGED_WRITES: usize = 2 * 1024 * 1024;
 const STB_WEAK: u8 = 2;
 
 #[derive(Clone, Debug)]
@@ -47,11 +48,20 @@ pub struct RelocationStats {
     pub none: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LoggedWrite {
+    pub address: u64,
+    pub value: u64,
+    pub width: usize,
+}
+
 pub struct LoadedElf {
     load_bias: u64,
     little_endian: bool,
     is_64: bool,
     segments: Vec<LoadedSegment>,
+    write_log: Vec<LoggedWrite>,
+    record_writes: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,6 +161,8 @@ impl LoadedElf {
             little_endian: elf.little_endian(),
             is_64: elf.is_64(),
             segments,
+            write_log: Vec::new(),
+            record_writes: false,
         })
     }
 
@@ -252,7 +264,18 @@ impl LoadedElf {
             (8, false) => value.to_be_bytes(),
             _ => return Err("invalid ELF integer width".to_string()),
         };
-        self.write(address, &raw[..width])
+        self.write(address, &raw[..width])?;
+        if self.record_writes {
+            if self.write_log.len() >= MAX_LOGGED_WRITES {
+                return Err("too many relocations to record".to_string());
+            }
+            self.write_log.push(LoggedWrite {
+                address,
+                value,
+                width,
+            });
+        }
+        Ok(())
     }
 
     fn implicit_addend(&self, target: u64) -> Result<i64, String> {
@@ -434,6 +457,22 @@ impl LoadedElf {
         })?;
         Ok(stats)
     }
+
+    /// Relocate and return writes in application order for another memory backend.
+    pub fn relocate_recording<F>(
+        &mut self,
+        elf: &ElfFile,
+        resolver: F,
+    ) -> Result<Vec<LoggedWrite>, String>
+    where
+        F: FnMut(&str, &DynamicSymbol) -> Result<Option<u64>, String>,
+    {
+        self.record_writes = true;
+        let result = self.relocate(elf, resolver);
+        self.record_writes = false;
+        result?;
+        Ok(std::mem::take(&mut self.write_log))
+    }
 }
 
 fn classify_relocation(
@@ -531,6 +570,7 @@ mod tests {
     fn applies_relative_and_local_symbol_relocations() {
         let (path, elf) = open_fixture("relative", &synthetic_dynamic_symbols_elf());
         let mut image = LoadedElf::load(&elf, 0x1000).unwrap();
+        image.record_writes = true;
         let mut cache = HashMap::new();
         let mut stats = RelocationStats::default();
         let mut resolver = no_external_symbols;
@@ -570,6 +610,7 @@ mod tests {
         assert_eq!(stats.applied, 2);
         assert_eq!(stats.relative, 1);
         assert_eq!(stats.symbols, 1);
+        assert_eq!(image.write_log.len(), 2);
         let _ = std::fs::remove_file(path);
     }
 

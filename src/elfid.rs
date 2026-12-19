@@ -272,6 +272,12 @@ impl ElfFile {
             .map_err(|error| format!("{}: {error}", self.display))
     }
 
+    #[cfg(unix)]
+    pub(crate) fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.file.as_raw_fd()
+    }
+
     pub fn program_headers(&self) -> Result<Vec<ProgramHeader>, String> {
         if self.program_count == 0 {
             return Ok(Vec::new());

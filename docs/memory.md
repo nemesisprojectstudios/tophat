@@ -45,7 +45,10 @@ The realistic levers are 2 and 3. All of them are implemented in
    wgpu; reactive repaints only (`request_repaint_after` tied to real work,
    never a continuous loop).
 7. **Stream, don't buffer**: downloads to disk in fixed chunks with a
-   running hasher; never `read_to_end` a payload into memory.
+   running hasher; never `read_to_end` a payload into memory. ELF execution
+   mapping uses file-backed segments and bounded relocation writes; release
+   the sparse image before creating the final mapping rather than keeping
+   two full payload copies alive.
 8. **Release profile** (already in `Cargo.toml`): `opt-level = "s"`, `lto`,
    one codegen unit, `strip`. Do **not** set `panic = "abort"` — worker
    threads use `catch_unwind` for crash reporting.

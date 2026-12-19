@@ -21,6 +21,8 @@ pub mod command_line;
 #[allow(dead_code)]
 pub mod elf_loader;
 #[allow(dead_code)]
+pub mod elf_mapper;
+#[allow(dead_code)]
 pub mod jni_ffi;
 #[allow(dead_code)]
 pub mod jni_string;
