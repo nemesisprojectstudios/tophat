@@ -130,10 +130,11 @@ Ruststrap wherever possible.
 - [x] Live host-side JNI callbacks (`src/runtime/jni_runtime.rs`): stable
   C-compatible VM/environment tables, weak pointer registries, per-thread
   attachment, class/method lookup, native registration, object allocation,
-  local/global/weak references, primitive and object fields, string access
-  and regions, pending exceptions, `GetJavaVM`, and explicit argument/version
-  validation. Unsupported slots retain inspection stubs; no Android guest
-  code is executed yet.
+  local/global/weak references, primitive and object fields, primitive and
+  object arrays with stable element pointers and bounded region copies, string
+  access and regions, pending exceptions, `GetJavaVM`, and explicit
+  argument/version validation. Unsupported slots retain inspection stubs; no
+  Android guest code is executed yet.
 - [x] JNI C ABI layouts and inspection stubs (`src/runtime/jni_ffi.rs`): exact
   234-slot native and 8-slot invocation tables, C handle/record layouts,
   bounds-checked slot access, and 64-bit zero-return fallback stubs with JNI

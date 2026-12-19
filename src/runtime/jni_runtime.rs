@@ -19,7 +19,7 @@ use super::jni_ffi::{
     JniNativeMethod,
 };
 use super::jnivm::{
-    is_supported_version, FieldValue, JFieldId, JObjectHandle, NativeMethod, ReferenceKind,
+    is_supported_version, Array, FieldValue, JFieldId, JObjectHandle, NativeMethod, ReferenceKind,
     ResolvedHandle, Vm, JNI_EDETACHED, JNI_EINVAL, JNI_ERR, JNI_EVERSION, JNI_OK, JNI_VERSION_1_6,
 };
 
@@ -27,6 +27,7 @@ const MAX_CLASS_NAME_BYTES: usize = 4096;
 const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STRING_UNITS: usize = 16 * 1024 * 1024;
 const MAX_NATIVE_METHODS: i32 = 4096;
+const MAX_ARRAY_ELEMENTS: usize = 16 * 1024 * 1024;
 
 struct JniShared {
     vm: Mutex<Vm>,
@@ -1022,6 +1023,436 @@ unsafe extern "C" fn get_string_utf_region_ffi(
     });
 }
 
+fn checked_array_length(length: i32) -> Option<usize> {
+    if length < 0 || length as usize > MAX_ARRAY_ELEMENTS {
+        None
+    } else {
+        Some(length as usize)
+    }
+}
+
+fn with_array<R>(env: *mut JniEnv, raw: u64, callback: impl FnOnce(&Array) -> R) -> Option<R> {
+    let shared = shared_from_env(env)?;
+    let vm = shared.vm.lock().ok()?;
+    Some(callback(vm.array(raw)?))
+}
+
+fn with_array_mut<R>(
+    env: *mut JniEnv,
+    raw: u64,
+    callback: impl FnOnce(&mut Array) -> R,
+) -> Option<R> {
+    let shared = shared_from_env(env)?;
+    let mut vm = shared.vm.lock().ok()?;
+    Some(callback(vm.array_mut(raw)?))
+}
+
+macro_rules! array_constructors {
+    ($name:ident, $variant:ident) => {
+        unsafe extern "C" fn $name(env: *mut JniEnv, length: i32) -> *mut c_void {
+            let Some(length) = checked_array_length(length) else {
+                return std::ptr::null_mut();
+            };
+            let Some(shared) = shared_from_env(env) else {
+                return std::ptr::null_mut();
+            };
+            let Ok(mut vm) = shared.vm.lock() else {
+                return std::ptr::null_mut();
+            };
+            vm.new_array(Array::$variant(vec![Default::default(); length]))
+                .get() as *mut c_void
+        }
+    };
+}
+
+array_constructors!(new_boolean_array_ffi, Boolean);
+array_constructors!(new_byte_array_ffi, Byte);
+array_constructors!(new_char_array_ffi, Char);
+array_constructors!(new_short_array_ffi, Short);
+array_constructors!(new_int_array_ffi, Int);
+array_constructors!(new_long_array_ffi, Long);
+array_constructors!(new_float_array_ffi, Float);
+array_constructors!(new_double_array_ffi, Double);
+
+unsafe extern "C" fn new_object_array_ffi(
+    env: *mut JniEnv,
+    length: i32,
+    class: *mut c_void,
+    initial: *mut c_void,
+) -> *mut c_void {
+    let Some(length) = checked_array_length(length) else {
+        return std::ptr::null_mut();
+    };
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut vm) = shared.vm.lock() else {
+        return std::ptr::null_mut();
+    };
+    if class_handle(&vm, class as u64).is_none()
+        || (initial as u64 != 0 && vm.resolve_handle(initial as u64).is_none())
+    {
+        return std::ptr::null_mut();
+    }
+    vm.new_array(Array::Object(vec![initial as u64; length]))
+        .get() as *mut c_void
+}
+
+unsafe extern "C" fn get_array_length_ffi(env: *mut JniEnv, array: *mut c_void) -> i32 {
+    with_array(env, array as u64, |array| array.len() as i32).unwrap_or(0)
+}
+
+unsafe extern "C" fn get_object_array_element_ffi(
+    env: *mut JniEnv,
+    array: *mut c_void,
+    index: i32,
+) -> *mut c_void {
+    if index < 0 {
+        return std::ptr::null_mut();
+    }
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return std::ptr::null_mut();
+    };
+    vm.object_array_element(array as u64, index as usize)
+        .map(|value| value as *mut c_void)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+unsafe extern "C" fn set_object_array_element_ffi(
+    env: *mut JniEnv,
+    array: *mut c_void,
+    index: i32,
+    value: *mut c_void,
+) {
+    if index < 0 {
+        return;
+    }
+    if let Some(shared) = shared_from_env(env) {
+        if let Ok(mut vm) = shared.vm.lock() {
+            let _ = vm.set_object_array_element(array as u64, index as usize, value as u64);
+        }
+    }
+}
+
+macro_rules! primitive_arrays {
+    ($get:ident, $release:ident, $get_region:ident, $set_region:ident, $variant:ident, $ty:ty) => {
+        unsafe extern "C" fn $get(
+            env: *mut JniEnv,
+            array: *mut c_void,
+            is_copy: *mut u8,
+        ) -> *mut $ty {
+            if !is_copy.is_null() {
+                *is_copy = 0;
+            }
+            with_array(env, array as u64, |array| match array {
+                Array::$variant(values) => values.as_ptr() as *mut $ty,
+                _ => std::ptr::null_mut(),
+            })
+            .unwrap_or(std::ptr::null_mut())
+        }
+
+        unsafe extern "C" fn $release(
+            _env: *mut JniEnv,
+            _array: *mut c_void,
+            _elements: *mut $ty,
+            _mode: i32,
+        ) {
+        }
+
+        unsafe extern "C" fn $get_region(
+            env: *mut JniEnv,
+            array: *mut c_void,
+            start: i32,
+            length: i32,
+            buffer: *mut $ty,
+        ) {
+            if start < 0 || length < 0 || buffer.is_null() {
+                return;
+            }
+            let _ = with_array(env, array as u64, |array| {
+                if let Array::$variant(values) = array {
+                    let start = start as usize;
+                    if start > values.len() {
+                        return;
+                    }
+                    let count = (length as usize).min(values.len() - start);
+                    if count != 0 {
+                        std::ptr::copy_nonoverlapping(values[start..].as_ptr(), buffer, count);
+                    }
+                }
+            });
+        }
+
+        unsafe extern "C" fn $set_region(
+            env: *mut JniEnv,
+            array: *mut c_void,
+            start: i32,
+            length: i32,
+            buffer: *const $ty,
+        ) {
+            if start < 0 || length < 0 || buffer.is_null() {
+                return;
+            }
+            let _ = with_array_mut(env, array as u64, |array| {
+                if let Array::$variant(values) = array {
+                    let start = start as usize;
+                    if start > values.len() {
+                        return;
+                    }
+                    let count = (length as usize).min(values.len() - start);
+                    if count != 0 {
+                        std::ptr::copy_nonoverlapping(buffer, values[start..].as_mut_ptr(), count);
+                    }
+                }
+            });
+        }
+    };
+}
+
+primitive_arrays!(
+    get_boolean_array_elements_ffi,
+    release_boolean_array_elements_ffi,
+    get_boolean_array_region_ffi,
+    set_boolean_array_region_ffi,
+    Boolean,
+    u8
+);
+primitive_arrays!(
+    get_byte_array_elements_ffi,
+    release_byte_array_elements_ffi,
+    get_byte_array_region_ffi,
+    set_byte_array_region_ffi,
+    Byte,
+    i8
+);
+primitive_arrays!(
+    get_char_array_elements_ffi,
+    release_char_array_elements_ffi,
+    get_char_array_region_ffi,
+    set_char_array_region_ffi,
+    Char,
+    u16
+);
+primitive_arrays!(
+    get_short_array_elements_ffi,
+    release_short_array_elements_ffi,
+    get_short_array_region_ffi,
+    set_short_array_region_ffi,
+    Short,
+    i16
+);
+primitive_arrays!(
+    get_int_array_elements_ffi,
+    release_int_array_elements_ffi,
+    get_int_array_region_ffi,
+    set_int_array_region_ffi,
+    Int,
+    i32
+);
+primitive_arrays!(
+    get_long_array_elements_ffi,
+    release_long_array_elements_ffi,
+    get_long_array_region_ffi,
+    set_long_array_region_ffi,
+    Long,
+    i64
+);
+primitive_arrays!(
+    get_float_array_elements_ffi,
+    release_float_array_elements_ffi,
+    get_float_array_region_ffi,
+    set_float_array_region_ffi,
+    Float,
+    f32
+);
+primitive_arrays!(
+    get_double_array_elements_ffi,
+    release_double_array_elements_ffi,
+    get_double_array_region_ffi,
+    set_double_array_region_ffi,
+    Double,
+    f64
+);
+
+fn install_array_callbacks(table: &mut JniNativeInterface) -> Result<(), String> {
+    set_function!(table, slot::GET_ARRAY_LENGTH, get_array_length_ffi)?;
+    set_function!(table, slot::NEW_OBJECT_ARRAY, new_object_array_ffi)?;
+    set_function!(
+        table,
+        slot::GET_OBJECT_ARRAY_ELEMENT,
+        get_object_array_element_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_OBJECT_ARRAY_ELEMENT,
+        set_object_array_element_ffi
+    )?;
+    set_function!(table, slot::NEW_BOOLEAN_ARRAY, new_boolean_array_ffi)?;
+    set_function!(table, slot::NEW_BYTE_ARRAY, new_byte_array_ffi)?;
+    set_function!(table, slot::NEW_CHAR_ARRAY, new_char_array_ffi)?;
+    set_function!(table, slot::NEW_SHORT_ARRAY, new_short_array_ffi)?;
+    set_function!(table, slot::NEW_INT_ARRAY, new_int_array_ffi)?;
+    set_function!(table, slot::NEW_LONG_ARRAY, new_long_array_ffi)?;
+    set_function!(table, slot::NEW_FLOAT_ARRAY, new_float_array_ffi)?;
+    set_function!(table, slot::NEW_DOUBLE_ARRAY, new_double_array_ffi)?;
+    set_function!(
+        table,
+        slot::GET_BOOLEAN_ARRAY_ELEMENTS,
+        get_boolean_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::RELEASE_BOOLEAN_ARRAY_ELEMENTS,
+        release_boolean_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_BOOLEAN_ARRAY_REGION,
+        get_boolean_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_BOOLEAN_ARRAY_REGION,
+        set_boolean_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_BYTE_ARRAY_ELEMENTS,
+        get_byte_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::RELEASE_BYTE_ARRAY_ELEMENTS,
+        release_byte_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_BYTE_ARRAY_REGION,
+        get_byte_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_BYTE_ARRAY_REGION,
+        set_byte_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_CHAR_ARRAY_ELEMENTS,
+        get_char_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::RELEASE_CHAR_ARRAY_ELEMENTS,
+        release_char_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_CHAR_ARRAY_REGION,
+        get_char_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_CHAR_ARRAY_REGION,
+        set_char_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_SHORT_ARRAY_ELEMENTS,
+        get_short_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::RELEASE_SHORT_ARRAY_ELEMENTS,
+        release_short_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_SHORT_ARRAY_REGION,
+        get_short_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_SHORT_ARRAY_REGION,
+        set_short_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_INT_ARRAY_ELEMENTS,
+        get_int_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::RELEASE_INT_ARRAY_ELEMENTS,
+        release_int_array_elements_ffi
+    )?;
+    set_function!(table, slot::GET_INT_ARRAY_REGION, get_int_array_region_ffi)?;
+    set_function!(table, slot::SET_INT_ARRAY_REGION, set_int_array_region_ffi)?;
+    set_function!(
+        table,
+        slot::GET_LONG_ARRAY_ELEMENTS,
+        get_long_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::RELEASE_LONG_ARRAY_ELEMENTS,
+        release_long_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_LONG_ARRAY_REGION,
+        get_long_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_LONG_ARRAY_REGION,
+        set_long_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_FLOAT_ARRAY_ELEMENTS,
+        get_float_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::RELEASE_FLOAT_ARRAY_ELEMENTS,
+        release_float_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_FLOAT_ARRAY_REGION,
+        get_float_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_FLOAT_ARRAY_REGION,
+        set_float_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_DOUBLE_ARRAY_ELEMENTS,
+        get_double_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::RELEASE_DOUBLE_ARRAY_ELEMENTS,
+        release_double_array_elements_ffi
+    )?;
+    set_function!(
+        table,
+        slot::GET_DOUBLE_ARRAY_REGION,
+        get_double_array_region_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_DOUBLE_ARRAY_REGION,
+        set_double_array_region_ffi
+    )?;
+    Ok(())
+}
+
 fn install_object_callbacks(table: &mut JniNativeInterface) -> Result<(), String> {
     set_function!(table, slot::IS_ASSIGNABLE_FROM, is_assignable_from_ffi)?;
     set_function!(table, slot::NEW_GLOBAL_REF, new_global_ref_ffi)?;
@@ -1151,6 +1582,7 @@ fn install_object_callbacks(table: &mut JniNativeInterface) -> Result<(), String
         slot::GET_STRING_UTF_REGION,
         get_string_utf_region_ffi
     )?;
+    install_array_callbacks(table)?;
     Ok(())
 }
 
@@ -1728,6 +2160,187 @@ mod tests {
             env
         );
         assert_eq!(cleared, 0);
+    }
+
+    #[test]
+    fn array_callbacks_preserve_elements_and_copy_regions() {
+        let runtime = JniRuntime::new().unwrap();
+        let mut env = std::ptr::null_mut();
+        invoke_call!(
+            runtime,
+            ATTACH_CURRENT_THREAD,
+            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
+            runtime.java_vm_ptr(),
+            &mut env,
+            std::ptr::null_mut()
+        );
+        let env = env.cast::<JniEnv>();
+        let class_name = c"example/Test";
+        let class = native_call!(
+            runtime,
+            FIND_CLASS,
+            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            env,
+            class_name.as_ptr()
+        );
+        let object = native_call!(
+            runtime,
+            ALLOC_OBJECT,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            class
+        );
+
+        let bytes = native_call!(
+            runtime,
+            NEW_BYTE_ARRAY,
+            unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+            env,
+            3
+        );
+        assert!(!bytes.is_null());
+        let length = native_call!(
+            runtime,
+            GET_ARRAY_LENGTH,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i32,
+            env,
+            bytes
+        );
+        assert_eq!(length, 3);
+        let mut is_copy = 1;
+        let elements = native_call!(
+            runtime,
+            GET_BYTE_ARRAY_ELEMENTS,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut i8,
+            env,
+            bytes,
+            &mut is_copy
+        );
+        assert!(!elements.is_null());
+        assert_eq!(is_copy, 0);
+        unsafe {
+            std::ptr::write(elements, 1);
+            std::ptr::write(elements.add(1), 2);
+            std::ptr::write(elements.add(2), 3);
+        }
+        let mut region = [0i8; 2];
+        native_call!(
+            runtime,
+            GET_BYTE_ARRAY_REGION,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *mut i8),
+            env,
+            bytes,
+            1,
+            2,
+            region.as_mut_ptr()
+        );
+        assert_eq!(region, [2, 3]);
+        let replacement = [9i8, 8];
+        native_call!(
+            runtime,
+            SET_BYTE_ARRAY_REGION,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *const i8),
+            env,
+            bytes,
+            0,
+            2,
+            replacement.as_ptr()
+        );
+        for _ in 0..128 {
+            native_call!(
+                runtime,
+                NEW_BYTE_ARRAY,
+                unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+                env,
+                1
+            );
+        }
+        let current = unsafe { std::slice::from_raw_parts(elements, 3) };
+        assert_eq!(current, &[9, 8, 3]);
+        native_call!(
+            runtime,
+            RELEASE_BYTE_ARRAY_ELEMENTS,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut i8, i32),
+            env,
+            bytes,
+            elements,
+            0
+        );
+
+        let objects = native_call!(
+            runtime,
+            NEW_OBJECT_ARRAY,
+            unsafe extern "C" fn(*mut JniEnv, i32, *mut c_void, *mut c_void) -> *mut c_void,
+            env,
+            2,
+            class,
+            std::ptr::null_mut()
+        );
+        native_call!(
+            runtime,
+            SET_OBJECT_ARRAY_ELEMENT,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, *mut c_void),
+            env,
+            objects,
+            0,
+            object
+        );
+        let local_objects = native_call!(
+            runtime,
+            NEW_LOCAL_REF,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            objects
+        );
+        let element = native_call!(
+            runtime,
+            GET_OBJECT_ARRAY_ELEMENT,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32) -> *mut c_void,
+            env,
+            local_objects,
+            0
+        );
+        assert_eq!(element, object);
+
+        let floats = native_call!(
+            runtime,
+            NEW_FLOAT_ARRAY,
+            unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+            env,
+            2
+        );
+        let float_elements = native_call!(
+            runtime,
+            GET_FLOAT_ARRAY_ELEMENTS,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut f32,
+            env,
+            floats,
+            std::ptr::null_mut()
+        );
+        unsafe {
+            std::ptr::write(float_elements, 1.5);
+            std::ptr::write(float_elements.add(1), 2.5);
+        }
+        let mut float_region = [0.0f32; 1];
+        native_call!(
+            runtime,
+            GET_FLOAT_ARRAY_REGION,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *mut f32),
+            env,
+            floats,
+            1,
+            1,
+            float_region.as_mut_ptr()
+        );
+        assert_eq!(float_region, [2.5]);
+        let invalid = native_call!(
+            runtime,
+            NEW_BYTE_ARRAY,
+            unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+            env,
+            -1
+        );
+        assert!(invalid.is_null());
     }
 
     #[test]
