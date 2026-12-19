@@ -77,10 +77,10 @@ Ruststrap wherever possible.
   `src/runtime/launch_uri.rs`): parse modern, direct, classic and WebView
   `launchGame` requests, enforce origin policy and inject user resolvers.
   CLI `tophat runtime launch-uri|launch-game`.
-- [x] Linker symbol policy (`src/runtime/linker.rs`): keep host-incompatible
-  Bionic exports out of other SONAMEs and block Roblox Crashpad JNI entry
-  points. Dynamic ELF loading and synthetic-library registration remain
-  pending.
+- [x] Linker symbol policy and registry (`src/runtime/linker.rs`): keep
+  host-incompatible Bionic exports out of other SONAMEs, block Roblox
+  Crashpad JNI entry points, and merge per-SONAME exports. Dynamic ELF
+  loading and synthetic-library handles remain pending.
 - [x] Bionic sysconf adapter (`src/runtime/bionic_sysconf.rs`): translate the
   observed Android names to host values, keep Android's 100 Hz clock ticks,
   and reject unknown names without calling the host.

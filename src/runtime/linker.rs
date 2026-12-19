@@ -3,8 +3,8 @@
 //! Linker symbol policy ported from Nightcap's src/linker/linker.cc.
 //!
 //! Addresses stay opaque integers until the Android ELF loader lands. This
-//! module owns only the pure export policy and its tests; it does not dlopen
-//! host libraries or register process-global symbols.
+//! module owns only the pure export policy, symbol registry and tests; it does
+//! not dlopen host libraries or register process-global symbols.
 
 use std::collections::HashMap;
 
@@ -146,6 +146,53 @@ pub fn legacy_exports_for_synthetic_library(
         .collect()
 }
 
+#[derive(Default)]
+pub struct LinkerRegistry {
+    legacy_symbols: SymbolMap,
+    synthetic_symbols: HashMap<String, SymbolMap>,
+}
+
+impl LinkerRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_symbol(&mut self, name: &str, address: usize) {
+        self.legacy_symbols.insert(name.to_string(), address);
+    }
+
+    pub fn register_synthetic_symbol(&mut self, soname: &str, name: &str, address: usize) {
+        self.synthetic_symbols
+            .entry(soname.to_string())
+            .or_default()
+            .insert(name.to_string(), address);
+    }
+
+    pub fn legacy_symbols(&self) -> &SymbolMap {
+        &self.legacy_symbols
+    }
+
+    pub fn synthetic_symbols(&self, soname: &str) -> SymbolMap {
+        self.synthetic_symbols.get(soname).cloned().unwrap_or_default()
+    }
+
+    pub fn exports_for_synthetic_library(
+        &self,
+        soname: &str,
+        host_atoi_matches_bionic: bool,
+    ) -> SymbolMap {
+        let mut exports = legacy_exports_for_synthetic_library(
+            soname,
+            &self.legacy_symbols,
+            host_atoi_matches_bionic,
+        );
+        if let Some(specific) = self.synthetic_symbols.get(soname) {
+            exports.extend(specific.clone());
+        }
+        exports
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +264,45 @@ mod tests {
                 ("atoi".to_string(), 0x4),
             ])
         );
+    }
+
+    #[test]
+    fn keeps_synthetic_exports_owned_by_soname() {
+        let mut registry = LinkerRegistry::new();
+        registry.register_synthetic_symbol("libandroid.so", "sharedName", 0x1);
+        registry.register_synthetic_symbol("liblog.so", "sharedName", 0x2);
+
+        let android = registry.synthetic_symbols("libandroid.so");
+        let log = registry.synthetic_symbols("liblog.so");
+        assert_eq!(android.get("sharedName"), Some(&0x1));
+        assert_eq!(log.get("sharedName"), Some(&0x2));
+
+        registry.register_synthetic_symbol("libandroid.so", "sharedName", 0x3);
+        assert_eq!(android.get("sharedName"), Some(&0x1));
+        assert_eq!(
+            registry.synthetic_symbols("libandroid.so").get("sharedName"),
+            Some(&0x3)
+        );
+        assert_eq!(
+            registry.synthetic_symbols("liblog.so").get("sharedName"),
+            Some(&0x2)
+        );
+    }
+
+    #[test]
+    fn overlays_specific_exports_after_legacy_filtering() {
+        let mut registry = LinkerRegistry::new();
+        registry.register_symbol("malloc", 0x1);
+        registry.register_symbol("pthread_mutex_lock", 0x2);
+        registry.register_symbol("sharedName", 0x3);
+        registry.register_synthetic_symbol("libandroid.so", "sharedName", 0x4);
+        registry.register_synthetic_symbol("libandroid.so", "pthread_key_create", 0x5);
+
+        let exports = registry.exports_for_synthetic_library("libandroid.so", true);
+        assert_eq!(exports.get("malloc"), Some(&0x1));
+        assert_eq!(exports.get("pthread_mutex_lock"), None);
+        assert_eq!(exports.get("sharedName"), Some(&0x4));
+        assert_eq!(exports.get("pthread_key_create"), Some(&0x5));
+        assert_eq!(registry.legacy_symbols().get("sharedName"), Some(&0x3));
     }
 }
