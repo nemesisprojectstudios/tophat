@@ -108,6 +108,11 @@ Ruststrap wherever possible.
   image. The real payload loaded as three segments (135,839,464 bytes); a
   validation probe applied all 591,816 dynamic relocations with stubbed
   external addresses. Executable mapping and entry-point calls remain pending.
+- [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
+  opaque VM/environment/method/string handles, class and method
+  interning, native-method registration, per-thread attach/detach state, JNI
+  status/version constants, and Nightcap-compatible modified UTF-8/UTF-16
+  conversion. C-compatible function tables and guest calls remain pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. This proceeds incrementally through linker/Bionic shims, JNI,
   ELF loading and the remaining host bridges.
@@ -118,7 +123,7 @@ Incremental ports, each behind tests and benchmarks:
 
 1. [x] Runtime paths, active-payload activation and launch URI parsing
 2. [ ] libc/Bionic shim pieces needed at start-up
-3. [ ] JNI surface the client touches
+3. [ ] JNI FFI surface the client touches (the safe core model is implemented)
 4. [ ] Executable ELF loading and entry-point composition for `libroblox.so`
    (the sparse image and relocation engine are implemented)
 5. [ ] Graphics presentation (Vulkan/OpenGL), audio, input, webview

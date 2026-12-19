@@ -20,6 +20,10 @@ pub mod bionic_sysconf;
 pub mod command_line;
 #[allow(dead_code)]
 pub mod elf_loader;
+#[allow(dead_code)]
+pub mod jni_string;
+#[allow(dead_code)]
+pub mod jnivm;
 pub mod launch;
 pub mod launch_uri;
 #[allow(dead_code)]

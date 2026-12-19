@@ -15,7 +15,8 @@ dependencies.
   launch URI parsing, the experience launch contract, linker symbol policy
   and registry, the Bionic sysconf and large-file adapters, and runtime
   command-line parsing, ELF program-header and dynamic-table inspection,
-  Android packed relocations, and sparse ELF loading/relocation.
+  Android packed relocations, sparse ELF loading/relocation, and the safe JNI
+  class/method/thread and string contracts.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep
