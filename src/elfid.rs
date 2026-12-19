@@ -16,11 +16,12 @@ use crate::android_reloc::Relocation;
 const SHT_NOTE: u32 = 7;
 const SHT_DYNSYM: u32 = 11;
 const NT_GNU_BUILD_ID: u64 = 3;
-const SHN_UNDEF: u16 = 0;
+pub const SHN_UNDEF: u16 = 0;
+pub const SHN_ABS: u16 = 0xfff1;
+pub const PT_LOAD: u32 = 1;
 pub const PT_GNU_EH_FRAME: u32 = 0x6474e550;
 const MAX_PROGRAM_HEADERS: usize = 1024;
 const MAX_PROGRAM_HEADER_SIZE: usize = 4096;
-const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const DT_NULL: u64 = 0;
 const DT_PLTRELSZ: u64 = 2;
@@ -258,6 +259,17 @@ impl ElfFile {
 
     pub fn is_64(&self) -> bool {
         self.is_64
+    }
+
+    pub fn little_endian(&self) -> bool {
+        self.little_endian
+    }
+
+    pub(crate) fn file_len(&self) -> Result<u64, String> {
+        self.file
+            .metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|error| format!("{}: {error}", self.display))
     }
 
     pub fn program_headers(&self) -> Result<Vec<ProgramHeader>, String> {
@@ -545,7 +557,7 @@ impl ElfFile {
         value
     }
 
-    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), String> {
+    pub(crate) fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), String> {
         let mut file = &self.file;
         file.seek(SeekFrom::Start(offset))
             .and_then(|_| file.read_exact(buffer))
@@ -910,6 +922,9 @@ pub(crate) fn synthetic_elf64_for_tests(build_id: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::synthetic_dynamic_symbols_elf;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -999,7 +1014,7 @@ mod tests {
         bytes
     }
 
-    fn synthetic_dynamic_symbols_elf() -> Vec<u8> {
+    pub(crate) fn synthetic_dynamic_symbols_elf() -> Vec<u8> {
         let mut bytes = vec![0u8; 336];
         bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
         bytes[4] = 2;

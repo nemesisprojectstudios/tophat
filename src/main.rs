@@ -121,6 +121,8 @@ Usage:
   tophat elf validate <library.so> Validate ELF program headers and unwind metadata
   tophat elf relocations <library.so>
                                   Inspect dynamic and packed relocation tables
+  tophat elf load <library.so> [load-bias]
+                                  Load a sparse, non-executable ELF image
   tophat catalog list <catalog.json>
                                   List default-supported payload profiles
   tophat catalog find <catalog.json> <version> [code]
@@ -636,7 +638,41 @@ fn cmd_elf(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err("usage: tophat elf validate|relocations <library.so>".to_string()),
+        Some("load") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: tophat elf load <library.so> [load-bias]")?;
+            let load_bias = args
+                .get(2)
+                .map(|value| {
+                    if let Some(hex) = value.strip_prefix("0x") {
+                        u64::from_str_radix(hex, 16)
+                    } else {
+                        value.parse()
+                    }
+                })
+                .transpose()
+                .map_err(|_| "load bias must be an integer or 0x-prefixed hex".to_string())?
+                .unwrap_or(0);
+            let elf = elfid::ElfFile::open(std::path::Path::new(path))?;
+            let image = runtime::elf_loader::LoadedElf::load(&elf, load_bias)?;
+            println!(
+                "load bias: {:#x}; segments: {}; memory: {} bytes",
+                image.load_bias(),
+                image.segment_count(),
+                image.memory_size()
+            );
+            for (index, segment) in image.segments().iter().enumerate() {
+                println!(
+                    "  segment {index}: address={:#x} memory={} flags={:#x}",
+                    segment.virtual_address,
+                    segment.memory_size(),
+                    segment.flags
+                );
+            }
+            Ok(())
+        }
+        _ => Err("usage: tophat elf validate|relocations|load <library.so>".to_string()),
     }
 }
 

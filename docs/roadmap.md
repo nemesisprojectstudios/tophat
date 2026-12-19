@@ -99,7 +99,15 @@ Ruststrap wherever possible.
   symbol lookups, and callback-based packed decoding. CLI
   `tophat elf relocations <library.so>` resolves symbol names; validated on the
   real Roblox library (591,255 packed relocations and `__cxa_finalize` as the
-  first PLT symbol). Memory loading remains pending.
+  first PLT symbol). Executable memory mapping remains pending.
+- [x] Sparse ELF memory images and dynamic relocation
+  (`src/runtime/elf_loader.rs`): copy PT_LOAD data, zero-fill BSS, enforce a
+  512 MiB image cap and checked virtual addresses, cache symbol resolution,
+  and apply common x86, x86-64 and AArch64 relocations. CLI
+  `tophat elf load <library.so> [load-bias]` inspects the non-executable
+  image. The real payload loaded as three segments (135,839,464 bytes); a
+  validation probe applied all 591,816 dynamic relocations with stubbed
+  external addresses. Executable mapping and entry-point calls remain pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. This proceeds incrementally through linker/Bionic shims, JNI,
   ELF loading and the remaining host bridges.
@@ -111,7 +119,8 @@ Incremental ports, each behind tests and benchmarks:
 1. [x] Runtime paths, active-payload activation and launch URI parsing
 2. [ ] libc/Bionic shim pieces needed at start-up
 3. [ ] JNI surface the client touches
-4. [ ] ELF loading of `libroblox.so`
+4. [ ] Executable ELF loading and entry-point composition for `libroblox.so`
+   (the sparse image and relocation engine are implemented)
 5. [ ] Graphics presentation (Vulkan/OpenGL), audio, input, webview
 
 Mocktail is ~3,600 C/C++ files plus ~400 assembly (`.S`) files; expect this

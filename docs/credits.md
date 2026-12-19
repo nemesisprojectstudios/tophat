@@ -14,9 +14,10 @@ dependencies.
   approval, ZIP archive handling, Android manifest parsing, runtime paths,
   launch URI parsing, the experience launch contract, linker symbol policy
   and registry, the Bionic sysconf and large-file adapters, and runtime
-  command-line parsing, ELF program-header and dynamic-table inspection, and
-  Android packed relocations. Nightcap-specific patches (e.g.
-  RequestFollowUser) are ported as injected resolvers.
+  command-line parsing, ELF program-header and dynamic-table inspection,
+  Android packed relocations, and sparse ELF loading/relocation.
+  Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
+  resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep
   their original MPL-2.0 SPDX headers: logger, memory, lock, progress, http,
   gamejoin, yamlcfg, paths, state. New Tophat code is Apache-2.0, matching
@@ -68,4 +69,39 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## Bionic ELF loading reference
+
+`src/runtime/elf_loader.rs` is a Rust implementation of the PT_LOAD mapping,
+BSS zero-fill and dynamic-relocation algorithms in Nightcap's bundled Bionic
+linker (`linker_phdr.cpp` and `linker_relocate.cpp`). It does not link or
+execute the C++ linker. The reference files carry this notice:
+
+```text
+Copyright (C) 2012, 2019 The Android Open Source Project
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
 ```

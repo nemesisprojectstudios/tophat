@@ -18,6 +18,8 @@ pub mod bionic_large_file;
 pub mod bionic_sysconf;
 #[allow(dead_code)]
 pub mod command_line;
+#[allow(dead_code)]
+pub mod elf_loader;
 pub mod launch;
 pub mod launch_uri;
 #[allow(dead_code)]
