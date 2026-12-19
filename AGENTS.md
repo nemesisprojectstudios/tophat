@@ -1,0 +1,91 @@
+# AGENTS.md — instructions for AI coding agents
+
+## Project
+
+Tophat is a Rust port of the Mocktail/Nightcap Roblox launcher for Linux
+(<https://github.com/komaruworld/mocktail>, <https://github.com/CoderDayton/nightcap>).
+It aims to run Roblox's Android client on Linux without depending on an
+external launcher. It is a sibling project of Ruststrap
+(<https://github.com/nemesisprojectstudios/Ruststrap>), which drives those
+launchers from the outside.
+
+Current state: milestone 1 skeleton (foundations only). The roadmap lives in
+`docs/roadmap.md`.
+
+## Mental model (binding)
+
+- Minimal, functional, light on resources. One small binary; no daemons, no
+  tray, no auto-updater unless a milestone explicitly adds one.
+- Reuse before writing. Prefer code already in this repo or in Ruststrap
+  over new code. Standard library over dependencies. No dependency without
+  a concrete reason.
+- Smallest complete change. Finish every part a change touches (callers,
+  tests). No speculative abstractions, options, or "for later" code.
+- New non-trivial logic (a branch, a parser, a download path) ships with one
+  small unit test. Trivial changes need none.
+- No code comments except the why the code cannot show, in one line.
+
+## Code reuse (binding)
+
+Foundations reused from Ruststrap (keep their MPL-2.0 SPDX headers, do not
+relicense them):
+
+| Tophat file | Ruststrap origin | Notes |
+|---|---|---|
+| `src/logger.rs` | `src/logger.rs` | rolling log file + in-memory ring |
+| `src/memory.rs` | `src/memory.rs` | allocator tuning, idle release, trims |
+| `src/paths.rs` | adapted | Tophat directory layout |
+| `src/state.rs` | adapted | JSON state stores (atomic writes) |
+| `src/lock.rs` | `src/lock.rs` | stale-tolerant single-instance lock |
+| `src/progress.rs` | `src/progress.rs` | shared progress slot |
+| `src/http.rs` | `src/http.rs` | one shared agent + streaming MD5 |
+| `src/gamejoin.rs` | `src/gamejoin.rs` | launch-URI parsing/translation |
+| `src/yamlcfg.rs` | from `src/mocktail.rs` | comment-preserving YAML scalar editor |
+
+When a milestone needs a capability Ruststrap already has (fast flags,
+packages, deployment channels, GBS editor, Sober/Mocktail flatpak flows),
+port it from the Ruststrap repo instead of redesigning it. Ruststrap lives
+at `/workspace/github__nemesisprojectstudios__Ruststrap` in the development
+sandbox; clone it elsewhere if absent.
+
+## Memory hygiene (binding)
+
+Read `docs/memory.md` before touching allocation, threading, HTTP, logging,
+or the release profile. The rules there are verified measurements, not
+opinions: allocator tuning before anything allocates, idle release from a
+background thread, one HTTP agent, small worker stacks, streaming downloads,
+capped logs, the `opt-level = "s"` release profile. Do not use mimalloc on
+glibc Linux, do not use wgpu for UI, do not set `panic = "abort"`.
+
+## CI and releases (binding)
+
+- `.github/workflows/ci.yml`: format, clippy (`-D warnings`), tests, release
+  build on pushes to `main`, pull requests, and `workflow_dispatch`. All
+  must pass before pushing.
+- `.github/workflows/release.yml`: on `v*` tag pushes, builds release
+  archives for all target platforms and attaches them to a GitHub release.
+  Tags ending in `-experimental` create a **pre-release** (titled
+  `Tophat <tag> (experimental)`, never marked latest). The first tag is
+  `v0.0.1-beta-experimental`.
+- Bump `Cargo.toml` version when tagging; keep `Cargo.lock` in sync
+  (CI builds with `--locked`).
+
+## Delivery (binding)
+
+- Work straight on `main`. No branches, no pull requests, no drafts.
+- Commit focused changes with descriptive messages; push to `main`.
+- Tag releases only on purpose: version bump + `v*` tag + push.
+
+## Documentation (binding)
+
+- `docs/` holds human-readable documentation (roadmap, memory guidelines,
+  design notes). Keep it accurate as milestones land.
+- This file is the AI/LLM-readable instruction set. Keep instructions here
+  atomic and imperative; put rationale in `docs/`.
+
+## Licensing (binding)
+
+- New Tophat code: Apache-2.0 (matches upstream Mocktail; see `LICENSE`).
+- Files reused from Ruststrap keep their MPL-2.0 SPDX headers and remain
+  MPL-2.0. Do not strip or change those headers. New files carry an
+  Apache-2.0 SPDX header.

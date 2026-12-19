@@ -1,0 +1,36 @@
+[package]
+name = "tophat"
+version = "0.0.1"
+edition = "2021"
+description = "A Rust port of the Mocktail/Nightcap Roblox launcher for Linux"
+license = "Apache-2.0"
+repository = "https://github.com/nemesisprojectstudios/tophat"
+
+# Note: foundations reused from Ruststrap (src/logger.rs, src/lock.rs,
+# src/progress.rs, src/http.rs, src/memory.rs, src/gamejoin.rs, src/yamlcfg.rs,
+# src/state.rs) keep their original MPL-2.0 SPDX headers. New Tophat code is
+# Apache-2.0, matching upstream Mocktail. See README.md "Licensing".
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+md-5 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+# mimalloc measured lower resident memory on Windows; on glibc it reserved more
+# than it saved, so Linux keeps the system allocator. The "extended" feature
+# exposes mi_collect/mi_option_set for src/memory.rs (see docs/memory.md).
+mimalloc = "0.1"
+libmimalloc-sys = { version = "0.1", features = ["extended"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+# malloc_trim/mallopt/prctl, so C-library allocations are handed back too;
+# see src/memory.rs and docs/memory.md
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
