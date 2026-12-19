@@ -19,6 +19,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Match the repository object format (SHA-256)
+        run: git config --global init.defaultObjectFormat sha256
       - uses: actions/checkout@v4
         with:
           # fetch refs, not the raw SHA: fetch-by-SHA is refused for this
