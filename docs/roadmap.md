@@ -58,8 +58,12 @@ Ruststrap wherever possible.
   from Nightcap's `zip_archive.cc`; flate2 + crc32fast, no minizip).
   CLI `tophat zip list|read|extract|extract-prefix`. Validated on the real
   Roblox APK.
-- [ ] Android manifest parsing (`android_manifest.cc`) and APK bundle
-  assembly (`apk_bundle.cc`).
+- [x] Android manifest parsing (`src/androidmanifest.rs`) and APK bundle
+  assembly (`src/bundle.rs` + libelf-free ELF inspection in `src/elfid.rs`).
+  CLI `tophat apk identity`, `tophat payload prepare`. Validated end-to-end
+  on the real Roblox APK: payload 24086-b058394e… prepared and re-verified.
+- [ ] Payload store staging (Nightcap's `payload_store.cc` Stage) and the
+  runtime composition itself.
 
 ## Milestone 3 — Android runtime (the hard part)
 
