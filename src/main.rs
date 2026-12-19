@@ -61,6 +61,8 @@ mod progress;
 mod runtime;
 #[allow(dead_code)]
 mod state;
+
+mod status;
 mod ui;
 #[allow(dead_code)]
 mod yamlcfg;
@@ -123,6 +125,7 @@ Usage:
                                   List host-ABI sidecar references, optionally writing them
   tophat runtime paths            Print resolved runtime paths and active payload
   tophat runtime activate         Publish the active payload for the guest
+  tophat runtime launch-uri <uri> Parse a Roblox launch URI
   tophat version [channel]        Print the latest client version for a
                                   channel (default: production)
   tophat --help                   Show this help
@@ -733,7 +736,22 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err("usage: tophat runtime paths|activate".to_string()),
+        Some("launch-uri") => {
+            let uri = args
+                .get(1)
+                .ok_or("usage: tophat runtime launch-uri <uri>")?;
+            let mut request = runtime::launch::RobloxExperienceLaunchRequest::default();
+            let status = runtime::launch_uri::parse_roblox_launch_uri(uri, None, &mut request);
+            if !status.is_ok() {
+                return Err(status.message().to_string());
+            }
+            println!("placeId: {}", request.place_id);
+            println!("canonical: {}", request.canonical_json);
+            let join = runtime::launch::make_game_join_request(0, &request);
+            println!("join placeId: {}", join.place_id);
+            Ok(())
+        }
+        _ => Err("usage: tophat runtime paths|activate|launch-uri".to_string()),
     }
 }
 

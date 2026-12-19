@@ -10,6 +10,8 @@
 //! of Nightcap's mocktail names; Sober-compatible paths are kept for the
 //! sober-aware fallbacks.
 
+pub mod launch;
+pub mod launch_uri;
 pub mod paths;
 
 #[cfg(test)]
