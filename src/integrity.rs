@@ -471,6 +471,39 @@ fn split_apk_path() -> String {
     format!("sober_apk/{GUEST_SPLIT_APK_FILE}")
 }
 
+
+/// Builds a verifiable prepared-payload tree for tests (port of the
+/// fixture in Nightcap's native_update_test.cc).
+#[cfg(test)]
+pub(crate) fn make_test_payload(root: &Path) {
+    fn write(path: &Path, contents: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+    write(&root.join("libroblox.so"), b"library");
+    write(&root.join("sober_apk/base.apk"), b"base");
+    write(&root.join(format!("sober_apk/{GUEST_SPLIT_APK_FILE}")), b"split");
+    write(&root.join("assets/content/fixture"), b"asset");
+    let (count, tree) = hash_asset_tree(&root.join("assets")).unwrap();
+    let metadata = serde_json::json!({
+        "schema_version": 1,
+        "package": "com.roblox.client",
+        "version_name": "2.749.0",
+        "version_code": 749,
+        "elf_build_id": "c".repeat(40),
+        "sha256": {
+            "libroblox": hash_regular_file(&root.join("libroblox.so")).unwrap(),
+            "base_apk": hash_regular_file(&root.join("sober_apk/base.apk")).unwrap(),
+            (GUEST_SPLIT_APK_HASH_KEY): hash_regular_file(&root.join(format!("sober_apk/{GUEST_SPLIT_APK_FILE}"))).unwrap(),
+        },
+        "assets": { "file_count": count, "sha256_tree": tree },
+    });
+    write(
+        &root.join("roblox_payload.json"),
+        metadata.to_string().as_bytes(),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,28 +536,7 @@ mod tests {
     /// Port of the prepared-payload fixture in Nightcap's
     /// native_update_test.cc.
     fn write_fixture(root: &Path) {
-        write(&root.join("libroblox.so"), b"library");
-        write(&root.join("sober_apk/base.apk"), b"base");
-        write(&root.join(split_apk_path()), b"split");
-        write(&root.join("assets/content/fixture"), b"asset");
-        let (count, tree) = hash_asset_tree(&root.join("assets")).unwrap();
-        let metadata = serde_json::json!({
-            "schema_version": 1,
-            "package": "com.roblox.client",
-            "version_name": "2.749.0",
-            "version_code": 749,
-            "elf_build_id": "c".repeat(40),
-            "sha256": {
-                "libroblox": hash_regular_file(&root.join("libroblox.so")).unwrap(),
-                "base_apk": hash_regular_file(&root.join("sober_apk/base.apk")).unwrap(),
-                (GUEST_SPLIT_APK_HASH_KEY): hash_regular_file(&root.join(split_apk_path())).unwrap(),
-            },
-            "assets": { "file_count": count, "sha256_tree": tree },
-        });
-        write(
-            &root.join("roblox_payload.json"),
-            metadata.to_string().as_bytes(),
-        );
+        make_test_payload(root);
     }
 
     #[test]

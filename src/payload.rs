@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::integrity::{self, PayloadMetadata};
 use crate::lock::FileLock;
 use crate::paths;
 
@@ -331,6 +332,76 @@ impl PayloadStore {
     /// current, not previous-good, plus leftover `.stage-*` workspaces and
     /// the quarantine directory. Refuses while a recovery is pending or the
     /// manifests cannot be read. Returns (removed names, freed bytes).
+    /// Nightcap's PayloadStore::Stage: copies a prepared payload tree into
+    /// the immutable store after re-verifying the copied bytes. Restaging
+    /// identical content is a no-op; a conflicting tree is quarantined.
+    pub fn stage(&self, prepared_payload: &Path) -> StageResult {
+        let mut result = StageResult::default();
+        let _lock = match self.lock() {
+            Ok(lock) => lock,
+            Err(error) => {
+                result.error = error;
+                return result;
+            }
+        };
+        if std::fs::create_dir_all(self.root.join("payloads")).is_err() {
+            result.error = "cannot create payload store".to_string();
+            return result;
+        }
+        let verified = integrity::inspect_prepared_payload(prepared_payload);
+        if !verified.is_ok() {
+            result.error = verified.error;
+            return result;
+        }
+        result.payload_id = verified.payload_id.clone();
+        result.payload_directory = self.root.join("payloads").join(&result.payload_id);
+        result.version_name = verified.metadata.version_name.clone();
+        result.version_code = verified.metadata.version_code;
+        result.build_id = verified.metadata.build_id.clone();
+        if std::fs::symlink_metadata(&result.payload_directory).is_ok() {
+            let existing = integrity::verify_prepared_payload(&result.payload_directory);
+            if existing.is_ok()
+                && existing.payload_id == result.payload_id
+                && same_payload_content(&existing.metadata, &verified.metadata)
+            {
+                return result;
+            }
+            if let Err(error) = quarantine_payload_collision(
+                &self.root,
+                &result.payload_directory,
+                &result.payload_id,
+            ) {
+                result.error = error;
+                return result;
+            }
+        }
+        let staging = self.root.join("payloads").join(format!(
+            ".stage-{}-{}",
+            result.payload_id,
+            std::process::id()
+        ));
+        remove_payload_tree(&staging);
+        if let Err(error) = copy_tree(prepared_payload, &staging) {
+            remove_payload_tree(&staging);
+            result.error = error;
+            return result;
+        }
+        let staged = integrity::verify_prepared_payload(&staging);
+        if !staged.is_ok() || staged.payload_id != result.payload_id {
+            remove_payload_tree(&staging);
+            result.error = if staged.is_ok() {
+                "staged payload identity changed".to_string()
+            } else {
+                staged.error
+            };
+            return result;
+        }
+        if std::fs::rename(&staging, &result.payload_directory).is_err() {
+            result.error = "cannot publish immutable payload".to_string();
+        }
+        result
+    }
+
     pub fn collect_garbage(&self, keep: &[String]) -> Result<(Vec<String>, u64), String> {
         let _lock = self.lock()?;
         no_pending_recovery(&self.root)?;
@@ -385,6 +456,207 @@ impl PayloadStore {
         text.push('\n');
         Ok(text)
     }
+}
+
+
+/// Result of staging a prepared payload into the store.
+#[derive(Default, Debug)]
+pub struct StageResult {
+    pub payload_id: String,
+    pub payload_directory: PathBuf,
+    pub version_name: String,
+    pub version_code: u64,
+    pub build_id: String,
+    pub error: String,
+}
+
+impl StageResult {
+    pub fn is_ok(&self) -> bool {
+        self.error.is_empty()
+    }
+}
+
+#[cfg(unix)]
+fn add_owner_write(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(metadata) = std::fs::symlink_metadata(path) {
+        let mut permissions = metadata.permissions();
+        permissions.set_mode(permissions.mode() | 0o200);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+}
+
+#[cfg(not(unix))]
+fn add_owner_write(path: &Path) {
+    if let Ok(metadata) = std::fs::symlink_metadata(path) {
+        let mut permissions = metadata.permissions();
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+}
+
+fn collect_dirs(root: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if std::fs::symlink_metadata(&path)
+                .map(|metadata| metadata.is_dir())
+                .unwrap_or(false)
+            {
+                out.push(path.clone());
+                collect_dirs(&path, out);
+            }
+        }
+    }
+}
+
+/// Nightcap's RemovePayloadTree: store trees are read-only, so owner write
+/// is restored before removal.
+fn remove_payload_tree(path: &Path) -> bool {
+    if std::fs::symlink_metadata(path).is_err() {
+        return true;
+    }
+    add_owner_write(path);
+    let mut dirs = Vec::new();
+    collect_dirs(path, &mut dirs);
+    for dir in dirs {
+        add_owner_write(&dir);
+    }
+    std::fs::remove_dir_all(path).is_ok()
+}
+
+#[cfg(unix)]
+fn make_tree_read_only(root: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut dirs = vec![root.to_path_buf()];
+    collect_dirs(root, &mut dirs);
+    for dir in dirs {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+            .map_err(|_| "cannot make staged payload immutable".to_string())?;
+    }
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    for file in files {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444))
+            .map_err(|_| "cannot make staged payload immutable".to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_tree_read_only(root: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    for file in files {
+        let mut permissions = std::fs::metadata(&file)
+            .map_err(|_| "cannot make staged payload immutable".to_string())?
+            .permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions)
+            .map_err(|_| "cannot make staged payload immutable".to_string())?;
+    }
+    Ok(())
+}
+
+fn collect_files(root: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if std::fs::symlink_metadata(&path)
+                .map(|metadata| metadata.is_file())
+                .unwrap_or(false)
+            {
+                out.push(path);
+            }
+        }
+    }
+}
+
+fn copy_tree_inner(source: &Path, destination: &Path) -> Result<(), String> {
+    let cannot_copy = || "cannot copy payload into immutable store".to_string();
+    for entry in std::fs::read_dir(source).map_err(|_| cannot_copy())? {
+        let entry = entry.map_err(|_| cannot_copy())?;
+        let path = entry.path();
+        let status = std::fs::symlink_metadata(&path).map_err(|_| cannot_copy())?;
+        let file_type = status.file_type();
+        if file_type.is_symlink() || (!file_type.is_dir() && !file_type.is_file()) {
+            return Err("payload tree contains an unsafe entry".to_string());
+        }
+        let output = destination.join(entry.file_name());
+        if file_type.is_dir() {
+            std::fs::create_dir(&output).map_err(|_| cannot_copy())?;
+            copy_tree_inner(&path, &output)?;
+        } else {
+            std::fs::copy(&path, &output).map_err(|_| cannot_copy())?;
+        }
+    }
+    Ok(())
+}
+
+/// Nightcap's CopyTree: recursive copy rejecting symlinks and special files,
+/// then the published tree is made read-only.
+fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
+    std::fs::create_dir(destination)
+        .map_err(|_| "cannot create immutable payload staging directory".to_string())?;
+    copy_tree_inner(source, destination)?;
+    make_tree_read_only(destination)
+}
+
+/// Nightcap's SamePayloadContent: identity by content hashes, not by the
+/// metadata file's bytes (which record preparation time).
+fn same_payload_content(left: &PayloadMetadata, right: &PayloadMetadata) -> bool {
+    left.library_sha256 == right.library_sha256
+        && left.base_apk_sha256 == right.base_apk_sha256
+        && left.split_apk_sha256 == right.split_apk_sha256
+        && left.webrtc_library_sha256 == right.webrtc_library_sha256
+        && left.asset_tree_sha256 == right.asset_tree_sha256
+        && left.asset_file_count == right.asset_file_count
+}
+
+/// Nightcap's QuarantinePayloadCollision: moves a conflicting payload tree
+/// aside instead of deleting it.
+fn quarantine_payload_collision(
+    root: &Path,
+    payload: &Path,
+    payload_id: &str,
+) -> Result<(), String> {
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let quarantine = root
+        .join("quarantine")
+        .join(format!("{payload_id}-{suffix}"));
+    if let Some(parent) = quarantine.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create corrupt payload quarantine: {e}"))?;
+    }
+    let read_only_directory = std::fs::symlink_metadata(payload)
+        .map(|metadata| {
+            metadata.is_dir()
+                && {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        metadata.permissions().mode() & 0o200 == 0
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        metadata.permissions().readonly()
+                    }
+                }
+        })
+        .unwrap_or(false);
+    if read_only_directory {
+        add_owner_write(payload);
+    }
+    std::fs::rename(payload, &quarantine).map_err(|e| {
+        if read_only_directory {
+            add_owner_write(payload);
+        }
+        format!("cannot quarantine corrupt payload collision: {e}")
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -488,6 +760,80 @@ mod tests {
         assert!(freed > 0);
         assert!(payloads.join(id("123", HEX_A)).is_dir());
         assert!(!payloads.join(id("789", HEX_C)).exists());
+    }
+
+    #[test]
+    fn stage_copies_and_verifies_payload() {
+        let temp = TempStore::new("stage");
+        let prepared = temp.0.join("prepared");
+        std::fs::create_dir_all(&prepared).unwrap();
+        crate::integrity::make_test_payload(&prepared);
+        let store = PayloadStore::new(temp.0.join("store"));
+        let result = store.stage(&prepared);
+        assert!(result.is_ok(), "{}", result.error);
+        assert_eq!(result.payload_id, format!("749-{HEX_C}"));
+        assert!(result.payload_directory.is_dir());
+        let verified = crate::integrity::verify_prepared_payload(&result.payload_directory);
+        assert!(verified.is_ok(), "{}", verified.error);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(result.payload_directory.join("libroblox.so"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o444);
+        }
+        // restaging identical content is a no-op
+        let again = store.stage(&prepared);
+        assert!(again.is_ok(), "{}", again.error);
+        assert!(!temp.0.join("store/quarantine").exists());
+    }
+
+    #[test]
+    fn stage_quarantines_conflicting_payload() {
+        let temp = TempStore::new("quarantine");
+        let prepared = temp.0.join("prepared");
+        std::fs::create_dir_all(&prepared).unwrap();
+        crate::integrity::make_test_payload(&prepared);
+        let store = PayloadStore::new(temp.0.join("store"));
+        let first = store.stage(&prepared);
+        assert!(first.is_ok(), "{}", first.error);
+        // tamper with the staged tree so it no longer matches the prepared one
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let library = first.payload_directory.join("libroblox.so");
+            let mut permissions = std::fs::metadata(&library).unwrap().permissions();
+            permissions.set_mode(0o644);
+            std::fs::set_permissions(&library, permissions).unwrap();
+        }
+        std::fs::write(first.payload_directory.join("libroblox.so"), b"tampered").unwrap();
+        let second = store.stage(&prepared);
+        assert!(second.is_ok(), "{}", second.error);
+        let quarantine = temp.0.join("store/quarantine");
+        assert!(std::fs::read_dir(&quarantine).unwrap().count() == 1);
+        let verified = crate::integrity::verify_prepared_payload(&second.payload_directory);
+        assert!(verified.is_ok(), "{}", verified.error);
+    }
+
+    #[test]
+    fn stage_rejects_unsafe_trees() {
+        let temp = TempStore::new("unsafe-stage");
+        let prepared = temp.0.join("prepared");
+        std::fs::create_dir_all(&prepared).unwrap();
+        crate::integrity::make_test_payload(&prepared);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                prepared.join("libroblox.so"),
+                prepared.join("assets/content/link"),
+            )
+            .unwrap();
+            let store = PayloadStore::new(temp.0.join("store"));
+            let result = store.stage(&prepared);
+            assert_eq!(result.error, "payload tree contains an unsafe entry");
+        }
     }
 
     #[test]

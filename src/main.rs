@@ -89,6 +89,8 @@ Usage:
                                   roblox_payload.json hashes
   tophat payload prepare <apk> <workspace> <version> <code> [trust.json]
                                   Prepare a payload tree from APK archives
+  tophat payload stage <prepared-dir> [store-root]
+                                  Stage a prepared payload into the store
   tophat provider latest          Print the latest APKPure client version
   tophat provider urls <ver> [code]
                                   List download URLs for an exact version
@@ -202,6 +204,25 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             ));
             Ok(())
         }
+        Some("stage") => {
+            let prepared = args
+                .get(1)
+                .ok_or("usage: tophat payload stage <prepared-dir> [store-root]")?;
+            let store = match args.get(2) {
+                Some(root) => payload::PayloadStore::new(std::path::PathBuf::from(root)),
+                None => payload::PayloadStore::new(payload::default_root()),
+            };
+            let result = store.stage(std::path::Path::new(prepared));
+            if !result.is_ok() {
+                return Err(result.error);
+            }
+            println!(
+                "staged payload {} at {}",
+                result.payload_id,
+                result.payload_directory.display()
+            );
+            Ok(())
+        }
         Some("prepare") => {
             const USAGE: &str = "usage: tophat payload prepare <archive.apk> <workspace> <version_name> <version_code> [trust-manifest.json]";
             let archive = args.get(1).ok_or(USAGE)?;
@@ -250,7 +271,7 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err("usage: tophat payload status|garbage|verify|prepare".to_string()),
+        _ => Err("usage: tophat payload status|garbage|verify|prepare|stage".to_string()),
     }
 }
 
