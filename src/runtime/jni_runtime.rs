@@ -19,8 +19,8 @@ use super::jni_ffi::{
     JniNativeMethod,
 };
 use super::jnivm::{
-    is_supported_version, JObjectHandle, JStringHandle, NativeMethod, Vm, JNI_EDETACHED,
-    JNI_EINVAL, JNI_ERR, JNI_EVERSION, JNI_OK, JNI_VERSION_1_6,
+    is_supported_version, FieldValue, JFieldId, JObjectHandle, NativeMethod, ReferenceKind,
+    ResolvedHandle, Vm, JNI_EDETACHED, JNI_EINVAL, JNI_ERR, JNI_EVERSION, JNI_OK, JNI_VERSION_1_6,
 };
 
 const MAX_CLASS_NAME_BYTES: usize = 4096;
@@ -183,6 +183,7 @@ fn install_native_callbacks(table: &mut JniNativeInterface) -> Result<(), String
     set_function!(table, slot::THROW, throw_ffi)?;
     set_function!(table, slot::THROW_NEW, throw_new_ffi)?;
     set_function!(table, slot::GET_OBJECT_REF_TYPE, get_object_ref_type_ffi)?;
+    install_object_callbacks(table)?;
     Ok(())
 }
 
@@ -228,6 +229,13 @@ unsafe fn read_c_string(pointer: *const c_char, maximum: usize) -> Option<String
     Some(String::from_utf16_lossy(&units))
 }
 
+fn class_handle(vm: &Vm, raw: u64) -> Option<JObjectHandle> {
+    match vm.resolve_handle(raw)? {
+        ResolvedHandle::Class(class) => Some(class),
+        _ => None,
+    }
+}
+
 unsafe extern "C" fn get_version_ffi(_env: *mut JniEnv) -> i32 {
     JNI_VERSION_1_6
 }
@@ -254,8 +262,8 @@ unsafe fn resolve_method(
     let shared = shared_from_env(env)?;
     let class_name = {
         let vm = shared.vm.lock().ok()?;
-        vm.class_name(JObjectHandle::from_raw(class as u64))?
-            .to_string()
+        let class = class_handle(&vm, class as u64)?;
+        vm.class_name(class)?.to_string()
     };
     let name = read_c_string(name, MAX_CLASS_NAME_BYTES)?;
     let signature = read_c_string(signature, MAX_CLASS_NAME_BYTES)?;
@@ -304,7 +312,10 @@ unsafe extern "C" fn register_natives_ffi(
         let Ok(vm) = shared.vm.lock() else {
             return JNI_EINVAL;
         };
-        let Some(name) = vm.class_name(JObjectHandle::from_raw(class as u64)) else {
+        let Some(class) = class_handle(&vm, class as u64) else {
+            return JNI_EINVAL;
+        };
+        let Some(name) = vm.class_name(class) else {
             return JNI_EINVAL;
         };
         name.to_string()
@@ -340,7 +351,10 @@ unsafe extern "C" fn unregister_natives_ffi(env: *mut JniEnv, class: *mut c_void
         let Ok(vm) = shared.vm.lock() else {
             return JNI_EINVAL;
         };
-        let Some(name) = vm.class_name(JObjectHandle::from_raw(class as u64)) else {
+        let Some(class) = class_handle(&vm, class as u64) else {
+            return JNI_EINVAL;
+        };
+        let Some(name) = vm.class_name(class) else {
             return JNI_EINVAL;
         };
         name.to_string()
@@ -396,7 +410,10 @@ unsafe fn with_string<R>(
 ) -> Option<R> {
     let shared = shared_from_env(env)?;
     let vm = shared.vm.lock().ok()?;
-    let string = vm.string(JStringHandle::from_raw(string as u64))?;
+    let ResolvedHandle::String(handle) = vm.resolve_handle(string as u64)? else {
+        return None;
+    };
+    let string = vm.string(handle)?;
     Some(callback(string))
 }
 
@@ -456,36 +473,685 @@ unsafe extern "C" fn get_java_vm_ffi(env: *mut JniEnv, vm_out: *mut *mut JavaVm)
     JNI_OK
 }
 
-unsafe extern "C" fn exception_occurred_ffi(_env: *mut JniEnv) -> *mut c_void {
-    std::ptr::null_mut()
+unsafe extern "C" fn exception_occurred_ffi(env: *mut JniEnv) -> *mut c_void {
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return std::ptr::null_mut();
+    };
+    vm.exception_occurred()
+        .map(|handle| handle.get() as *mut c_void)
+        .unwrap_or(std::ptr::null_mut())
 }
 
 unsafe extern "C" fn exception_describe_ffi(_env: *mut JniEnv) {}
 
-unsafe extern "C" fn exception_clear_ffi(_env: *mut JniEnv) {}
-
-unsafe extern "C" fn exception_check_ffi(_env: *mut JniEnv) -> u8 {
-    0
+unsafe extern "C" fn exception_clear_ffi(env: *mut JniEnv) {
+    if let Some(shared) = shared_from_env(env) {
+        if let Ok(mut vm) = shared.vm.lock() {
+            vm.clear_exception();
+        }
+    }
 }
 
-unsafe extern "C" fn throw_ffi(_env: *mut JniEnv, _object: *mut c_void) -> i32 {
-    JNI_ERR
+unsafe extern "C" fn exception_check_ffi(env: *mut JniEnv) -> u8 {
+    let Some(shared) = shared_from_env(env) else {
+        return 0;
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return 0;
+    };
+    u8::from(vm.has_exception())
+}
+
+unsafe extern "C" fn throw_ffi(env: *mut JniEnv, object: *mut c_void) -> i32 {
+    let Some(shared) = shared_from_env(env) else {
+        return JNI_EINVAL;
+    };
+    let Ok(mut vm) = shared.vm.lock() else {
+        return JNI_EINVAL;
+    };
+    match vm.throw(object as u64) {
+        Ok(()) => JNI_OK,
+        Err(_) => JNI_ERR,
+    }
 }
 
 unsafe extern "C" fn throw_new_ffi(
-    _env: *mut JniEnv,
-    _class: *mut c_void,
+    env: *mut JniEnv,
+    class: *mut c_void,
     _message: *const c_char,
 ) -> i32 {
-    JNI_ERR
+    let Some(shared) = shared_from_env(env) else {
+        return JNI_EINVAL;
+    };
+    let Ok(mut vm) = shared.vm.lock() else {
+        return JNI_EINVAL;
+    };
+    vm.throw_new(class as u64)
+        .map(|_| JNI_OK)
+        .unwrap_or(JNI_ERR)
 }
 
-unsafe extern "C" fn get_object_ref_type_ffi(_env: *mut JniEnv, object: *mut c_void) -> i32 {
+unsafe extern "C" fn get_object_ref_type_ffi(env: *mut JniEnv, object: *mut c_void) -> i32 {
     if object.is_null() {
-        0
-    } else {
-        1
+        return 0;
     }
+    let Some(shared) = shared_from_env(env) else {
+        return 0;
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return 0;
+    };
+    match vm.reference_kind(object as u64) {
+        Some(ReferenceKind::Local) => 1,
+        Some(ReferenceKind::Global) => 2,
+        Some(ReferenceKind::WeakGlobal) => 3,
+        None => 0,
+    }
+}
+
+fn make_reference_ffi(env: *mut JniEnv, object: *mut c_void, kind: ReferenceKind) -> *mut c_void {
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut vm) = shared.vm.lock() else {
+        return std::ptr::null_mut();
+    };
+    vm.make_reference(object as u64, kind)
+        .map(|handle| handle.get() as *mut c_void)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn delete_reference_ffi(env: *mut JniEnv, reference: *mut c_void, kind: ReferenceKind) {
+    if let Some(shared) = shared_from_env(env) {
+        if let Ok(mut vm) = shared.vm.lock() {
+            vm.delete_reference(reference as u64, kind);
+        }
+    }
+}
+
+unsafe extern "C" fn new_global_ref_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
+    make_reference_ffi(env, object, ReferenceKind::Global)
+}
+
+unsafe extern "C" fn new_local_ref_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
+    make_reference_ffi(env, object, ReferenceKind::Local)
+}
+
+unsafe extern "C" fn new_weak_global_ref_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
+    make_reference_ffi(env, object, ReferenceKind::WeakGlobal)
+}
+
+unsafe extern "C" fn delete_global_ref_ffi(env: *mut JniEnv, reference: *mut c_void) {
+    delete_reference_ffi(env, reference, ReferenceKind::Global);
+}
+
+unsafe extern "C" fn delete_local_ref_ffi(env: *mut JniEnv, reference: *mut c_void) {
+    delete_reference_ffi(env, reference, ReferenceKind::Local);
+}
+
+unsafe extern "C" fn delete_weak_global_ref_ffi(env: *mut JniEnv, reference: *mut c_void) {
+    delete_reference_ffi(env, reference, ReferenceKind::WeakGlobal);
+}
+
+unsafe extern "C" fn is_same_object_ffi(
+    env: *mut JniEnv,
+    first: *mut c_void,
+    second: *mut c_void,
+) -> u8 {
+    let Some(shared) = shared_from_env(env) else {
+        return 0;
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return 0;
+    };
+    u8::from(vm.is_same_object(first as u64, second as u64))
+}
+
+unsafe extern "C" fn ensure_local_capacity_ffi(_env: *mut JniEnv, capacity: i32) -> i32 {
+    if capacity < 0 {
+        JNI_EINVAL
+    } else {
+        JNI_OK
+    }
+}
+
+unsafe extern "C" fn alloc_object_ffi(env: *mut JniEnv, class: *mut c_void) -> *mut c_void {
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut vm) = shared.vm.lock() else {
+        return std::ptr::null_mut();
+    };
+    let Some(class) = class_handle(&vm, class as u64) else {
+        return std::ptr::null_mut();
+    };
+    vm.allocate_object(class)
+        .map(|handle| handle.get() as *mut c_void)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+unsafe extern "C" fn get_object_class_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return std::ptr::null_mut();
+    };
+    vm.object_class(object as u64)
+        .map(|handle| handle.get() as *mut c_void)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+unsafe extern "C" fn is_instance_of_ffi(
+    env: *mut JniEnv,
+    object: *mut c_void,
+    class: *mut c_void,
+) -> u8 {
+    let Some(shared) = shared_from_env(env) else {
+        return 0;
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return 0;
+    };
+    let Some(class) = class_handle(&vm, class as u64) else {
+        return 0;
+    };
+    u8::from(vm.is_instance_of(object as u64, class))
+}
+
+unsafe extern "C" fn is_assignable_from_ffi(
+    env: *mut JniEnv,
+    sub: *mut c_void,
+    sup: *mut c_void,
+) -> u8 {
+    let Some(shared) = shared_from_env(env) else {
+        return 0;
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return 0;
+    };
+    let (Some(sub), Some(sup)) = (class_handle(&vm, sub as u64), class_handle(&vm, sup as u64))
+    else {
+        return 0;
+    };
+    u8::from(vm.is_assignable_from(sub, sup))
+}
+
+unsafe fn field_id_ffi(
+    env: *mut JniEnv,
+    class: *mut c_void,
+    name: *const c_char,
+    signature: *const c_char,
+    is_static: bool,
+) -> Option<*mut c_void> {
+    let shared = shared_from_env(env)?;
+    let class_name = {
+        let vm = shared.vm.lock().ok()?;
+        let class = class_handle(&vm, class as u64)?;
+        vm.class_name(class)?.to_string()
+    };
+    let name = read_c_string(name, MAX_CLASS_NAME_BYTES)?;
+    let signature = read_c_string(signature, MAX_CLASS_NAME_BYTES)?;
+    let mut vm = shared.vm.lock().ok()?;
+    vm.field_id(&class_name, &name, &signature, is_static)
+        .ok()
+        .map(|handle| handle.get() as *mut c_void)
+}
+
+unsafe extern "C" fn get_field_id_ffi(
+    env: *mut JniEnv,
+    class: *mut c_void,
+    name: *const c_char,
+    signature: *const c_char,
+) -> *mut c_void {
+    field_id_ffi(env, class, name, signature, false).unwrap_or(std::ptr::null_mut())
+}
+
+unsafe extern "C" fn get_static_field_id_ffi(
+    env: *mut JniEnv,
+    class: *mut c_void,
+    name: *const c_char,
+    signature: *const c_char,
+) -> *mut c_void {
+    field_id_ffi(env, class, name, signature, true).unwrap_or(std::ptr::null_mut())
+}
+
+macro_rules! primitive_fields {
+    ($get:ident, $set:ident, $get_static:ident, $set_static:ident, $variant:ident, $ty:ty) => {
+        unsafe extern "C" fn $get(
+            env: *mut JniEnv,
+            object: *mut c_void,
+            field: *mut c_void,
+        ) -> $ty {
+            let Some(shared) = shared_from_env(env) else {
+                return Default::default();
+            };
+            let Ok(vm) = shared.vm.lock() else {
+                return Default::default();
+            };
+            match vm.instance_field(object as u64, JFieldId::from_raw(field as u64)) {
+                Some(FieldValue::$variant(value)) => value,
+                _ => Default::default(),
+            }
+        }
+
+        unsafe extern "C" fn $set(
+            env: *mut JniEnv,
+            object: *mut c_void,
+            field: *mut c_void,
+            value: $ty,
+        ) {
+            if let Some(shared) = shared_from_env(env) {
+                if let Ok(mut vm) = shared.vm.lock() {
+                    let _ = vm.set_instance_field(
+                        object as u64,
+                        JFieldId::from_raw(field as u64),
+                        FieldValue::$variant(value),
+                    );
+                }
+            }
+        }
+
+        unsafe extern "C" fn $get_static(
+            env: *mut JniEnv,
+            class: *mut c_void,
+            field: *mut c_void,
+        ) -> $ty {
+            let Some(shared) = shared_from_env(env) else {
+                return Default::default();
+            };
+            let Ok(vm) = shared.vm.lock() else {
+                return Default::default();
+            };
+            match vm.static_field(class as u64, JFieldId::from_raw(field as u64)) {
+                Some(FieldValue::$variant(value)) => value,
+                _ => Default::default(),
+            }
+        }
+
+        unsafe extern "C" fn $set_static(
+            env: *mut JniEnv,
+            class: *mut c_void,
+            field: *mut c_void,
+            value: $ty,
+        ) {
+            if let Some(shared) = shared_from_env(env) {
+                if let Ok(mut vm) = shared.vm.lock() {
+                    let _ = vm.set_static_field(
+                        class as u64,
+                        JFieldId::from_raw(field as u64),
+                        FieldValue::$variant(value),
+                    );
+                }
+            }
+        }
+    };
+}
+
+primitive_fields!(
+    get_byte_field_ffi,
+    set_byte_field_ffi,
+    get_static_byte_field_ffi,
+    set_static_byte_field_ffi,
+    Byte,
+    i8
+);
+primitive_fields!(
+    get_char_field_ffi,
+    set_char_field_ffi,
+    get_static_char_field_ffi,
+    set_static_char_field_ffi,
+    Char,
+    u16
+);
+primitive_fields!(
+    get_short_field_ffi,
+    set_short_field_ffi,
+    get_static_short_field_ffi,
+    set_static_short_field_ffi,
+    Short,
+    i16
+);
+primitive_fields!(
+    get_int_field_ffi,
+    set_int_field_ffi,
+    get_static_int_field_ffi,
+    set_static_int_field_ffi,
+    Int,
+    i32
+);
+primitive_fields!(
+    get_long_field_ffi,
+    set_long_field_ffi,
+    get_static_long_field_ffi,
+    set_static_long_field_ffi,
+    Long,
+    i64
+);
+primitive_fields!(
+    get_float_field_ffi,
+    set_float_field_ffi,
+    get_static_float_field_ffi,
+    set_static_float_field_ffi,
+    Float,
+    f32
+);
+primitive_fields!(
+    get_double_field_ffi,
+    set_double_field_ffi,
+    get_static_double_field_ffi,
+    set_static_double_field_ffi,
+    Double,
+    f64
+);
+
+unsafe extern "C" fn get_boolean_field_ffi(
+    env: *mut JniEnv,
+    object: *mut c_void,
+    field: *mut c_void,
+) -> u8 {
+    let Some(shared) = shared_from_env(env) else {
+        return 0;
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return 0;
+    };
+    match vm.instance_field(object as u64, JFieldId::from_raw(field as u64)) {
+        Some(FieldValue::Boolean(value)) => u8::from(value),
+        _ => 0,
+    }
+}
+
+unsafe extern "C" fn set_boolean_field_ffi(
+    env: *mut JniEnv,
+    object: *mut c_void,
+    field: *mut c_void,
+    value: u8,
+) {
+    if let Some(shared) = shared_from_env(env) {
+        if let Ok(mut vm) = shared.vm.lock() {
+            let _ = vm.set_instance_field(
+                object as u64,
+                JFieldId::from_raw(field as u64),
+                FieldValue::Boolean(value != 0),
+            );
+        }
+    }
+}
+
+unsafe extern "C" fn get_static_boolean_field_ffi(
+    env: *mut JniEnv,
+    class: *mut c_void,
+    field: *mut c_void,
+) -> u8 {
+    let Some(shared) = shared_from_env(env) else {
+        return 0;
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return 0;
+    };
+    match vm.static_field(class as u64, JFieldId::from_raw(field as u64)) {
+        Some(FieldValue::Boolean(value)) => u8::from(value),
+        _ => 0,
+    }
+}
+
+unsafe extern "C" fn set_static_boolean_field_ffi(
+    env: *mut JniEnv,
+    class: *mut c_void,
+    field: *mut c_void,
+    value: u8,
+) {
+    if let Some(shared) = shared_from_env(env) {
+        if let Ok(mut vm) = shared.vm.lock() {
+            let _ = vm.set_static_field(
+                class as u64,
+                JFieldId::from_raw(field as u64),
+                FieldValue::Boolean(value != 0),
+            );
+        }
+    }
+}
+
+unsafe extern "C" fn get_object_field_ffi(
+    env: *mut JniEnv,
+    object: *mut c_void,
+    field: *mut c_void,
+) -> *mut c_void {
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return std::ptr::null_mut();
+    };
+    match vm.instance_field(object as u64, JFieldId::from_raw(field as u64)) {
+        Some(FieldValue::Object(value)) => value as *mut c_void,
+        _ => std::ptr::null_mut(),
+    }
+}
+
+unsafe extern "C" fn set_object_field_ffi(
+    env: *mut JniEnv,
+    object: *mut c_void,
+    field: *mut c_void,
+    value: *mut c_void,
+) {
+    if let Some(shared) = shared_from_env(env) {
+        if let Ok(mut vm) = shared.vm.lock() {
+            let _ = vm.set_instance_field(
+                object as u64,
+                JFieldId::from_raw(field as u64),
+                FieldValue::Object(value as u64),
+            );
+        }
+    }
+}
+
+unsafe extern "C" fn get_static_object_field_ffi(
+    env: *mut JniEnv,
+    class: *mut c_void,
+    field: *mut c_void,
+) -> *mut c_void {
+    let Some(shared) = shared_from_env(env) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(vm) = shared.vm.lock() else {
+        return std::ptr::null_mut();
+    };
+    match vm.static_field(class as u64, JFieldId::from_raw(field as u64)) {
+        Some(FieldValue::Object(value)) => value as *mut c_void,
+        _ => std::ptr::null_mut(),
+    }
+}
+
+unsafe extern "C" fn set_static_object_field_ffi(
+    env: *mut JniEnv,
+    class: *mut c_void,
+    field: *mut c_void,
+    value: *mut c_void,
+) {
+    if let Some(shared) = shared_from_env(env) {
+        if let Ok(mut vm) = shared.vm.lock() {
+            let _ = vm.set_static_field(
+                class as u64,
+                JFieldId::from_raw(field as u64),
+                FieldValue::Object(value as u64),
+            );
+        }
+    }
+}
+
+unsafe extern "C" fn get_string_region_ffi(
+    env: *mut JniEnv,
+    string: *mut c_void,
+    start: i32,
+    length: i32,
+    buffer: *mut u16,
+) {
+    if start < 0 || length < 0 || buffer.is_null() {
+        return;
+    }
+    let _ = with_string(env, string, |string| {
+        let region = string.utf16_region(start as usize, length as usize);
+        if !region.is_empty() {
+            unsafe {
+                std::ptr::copy_nonoverlapping(region.as_ptr(), buffer, region.len());
+            }
+        }
+    });
+}
+
+unsafe extern "C" fn get_string_utf_region_ffi(
+    env: *mut JniEnv,
+    string: *mut c_void,
+    start: i32,
+    length: i32,
+    buffer: *mut c_char,
+) {
+    if start < 0 || length < 0 || buffer.is_null() {
+        return;
+    }
+    let _ = with_string(env, string, |string| {
+        let region = string.modified_utf8_region(start as usize, length as usize);
+        unsafe {
+            std::ptr::copy_nonoverlapping(region.as_ptr(), buffer.cast(), region.len());
+        }
+    });
+}
+
+fn install_object_callbacks(table: &mut JniNativeInterface) -> Result<(), String> {
+    set_function!(table, slot::IS_ASSIGNABLE_FROM, is_assignable_from_ffi)?;
+    set_function!(table, slot::NEW_GLOBAL_REF, new_global_ref_ffi)?;
+    set_function!(table, slot::DELETE_GLOBAL_REF, delete_global_ref_ffi)?;
+    set_function!(table, slot::DELETE_LOCAL_REF, delete_local_ref_ffi)?;
+    set_function!(table, slot::IS_SAME_OBJECT, is_same_object_ffi)?;
+    set_function!(table, slot::NEW_LOCAL_REF, new_local_ref_ffi)?;
+    set_function!(
+        table,
+        slot::ENSURE_LOCAL_CAPACITY,
+        ensure_local_capacity_ffi
+    )?;
+    set_function!(table, slot::ALLOC_OBJECT, alloc_object_ffi)?;
+    set_function!(table, slot::GET_OBJECT_CLASS, get_object_class_ffi)?;
+    set_function!(table, slot::IS_INSTANCE_OF, is_instance_of_ffi)?;
+    set_function!(table, slot::GET_FIELD_ID, get_field_id_ffi)?;
+    set_function!(table, slot::GET_STATIC_FIELD_ID, get_static_field_id_ffi)?;
+    set_function!(table, slot::GET_OBJECT_FIELD, get_object_field_ffi)?;
+    set_function!(table, slot::SET_OBJECT_FIELD, set_object_field_ffi)?;
+    set_function!(
+        table,
+        slot::GET_STATIC_OBJECT_FIELD,
+        get_static_object_field_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_STATIC_OBJECT_FIELD,
+        set_static_object_field_ffi
+    )?;
+    set_function!(table, slot::GET_BOOLEAN_FIELD, get_boolean_field_ffi)?;
+    set_function!(table, slot::SET_BOOLEAN_FIELD, set_boolean_field_ffi)?;
+    set_function!(
+        table,
+        slot::GET_STATIC_BOOLEAN_FIELD,
+        get_static_boolean_field_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_STATIC_BOOLEAN_FIELD,
+        set_static_boolean_field_ffi
+    )?;
+    set_function!(table, slot::GET_BYTE_FIELD, get_byte_field_ffi)?;
+    set_function!(table, slot::SET_BYTE_FIELD, set_byte_field_ffi)?;
+    set_function!(
+        table,
+        slot::GET_STATIC_BYTE_FIELD,
+        get_static_byte_field_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_STATIC_BYTE_FIELD,
+        set_static_byte_field_ffi
+    )?;
+    set_function!(table, slot::GET_CHAR_FIELD, get_char_field_ffi)?;
+    set_function!(table, slot::SET_CHAR_FIELD, set_char_field_ffi)?;
+    set_function!(
+        table,
+        slot::GET_STATIC_CHAR_FIELD,
+        get_static_char_field_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_STATIC_CHAR_FIELD,
+        set_static_char_field_ffi
+    )?;
+    set_function!(table, slot::GET_SHORT_FIELD, get_short_field_ffi)?;
+    set_function!(table, slot::SET_SHORT_FIELD, set_short_field_ffi)?;
+    set_function!(
+        table,
+        slot::GET_STATIC_SHORT_FIELD,
+        get_static_short_field_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_STATIC_SHORT_FIELD,
+        set_static_short_field_ffi
+    )?;
+    set_function!(table, slot::GET_INT_FIELD, get_int_field_ffi)?;
+    set_function!(table, slot::SET_INT_FIELD, set_int_field_ffi)?;
+    set_function!(table, slot::GET_STATIC_INT_FIELD, get_static_int_field_ffi)?;
+    set_function!(table, slot::SET_STATIC_INT_FIELD, set_static_int_field_ffi)?;
+    set_function!(table, slot::GET_LONG_FIELD, get_long_field_ffi)?;
+    set_function!(table, slot::SET_LONG_FIELD, set_long_field_ffi)?;
+    set_function!(
+        table,
+        slot::GET_STATIC_LONG_FIELD,
+        get_static_long_field_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_STATIC_LONG_FIELD,
+        set_static_long_field_ffi
+    )?;
+    set_function!(table, slot::GET_FLOAT_FIELD, get_float_field_ffi)?;
+    set_function!(table, slot::SET_FLOAT_FIELD, set_float_field_ffi)?;
+    set_function!(
+        table,
+        slot::GET_STATIC_FLOAT_FIELD,
+        get_static_float_field_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_STATIC_FLOAT_FIELD,
+        set_static_float_field_ffi
+    )?;
+    set_function!(table, slot::GET_DOUBLE_FIELD, get_double_field_ffi)?;
+    set_function!(table, slot::SET_DOUBLE_FIELD, set_double_field_ffi)?;
+    set_function!(
+        table,
+        slot::GET_STATIC_DOUBLE_FIELD,
+        get_static_double_field_ffi
+    )?;
+    set_function!(
+        table,
+        slot::SET_STATIC_DOUBLE_FIELD,
+        set_static_double_field_ffi
+    )?;
+    set_function!(table, slot::NEW_WEAK_GLOBAL_REF, new_weak_global_ref_ffi)?;
+    set_function!(
+        table,
+        slot::DELETE_WEAK_GLOBAL_REF,
+        delete_weak_global_ref_ffi
+    )?;
+    set_function!(table, slot::GET_STRING_REGION, get_string_region_ffi)?;
+    set_function!(
+        table,
+        slot::GET_STRING_UTF_REGION,
+        get_string_utf_region_ffi
+    )?;
+    Ok(())
 }
 
 unsafe extern "C" fn attach_current_thread_ffi(
@@ -824,6 +1490,244 @@ mod tests {
         );
         assert_eq!(get_env, JNI_EVERSION);
         assert!(after_error.is_null());
+    }
+
+    #[test]
+    fn object_field_reference_and_exception_callbacks_roundtrip() {
+        let runtime = JniRuntime::new().unwrap();
+        let mut env = std::ptr::null_mut();
+        invoke_call!(
+            runtime,
+            ATTACH_CURRENT_THREAD,
+            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
+            runtime.java_vm_ptr(),
+            &mut env,
+            std::ptr::null_mut()
+        );
+        let env = env.cast::<JniEnv>();
+        let class_name = c"example/Test";
+        let class = native_call!(
+            runtime,
+            FIND_CLASS,
+            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            env,
+            class_name.as_ptr()
+        );
+        let object = native_call!(
+            runtime,
+            ALLOC_OBJECT,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            class
+        );
+        assert!(!object.is_null());
+        let object_class = native_call!(
+            runtime,
+            GET_OBJECT_CLASS,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            object
+        );
+        assert_eq!(object_class, class);
+        let instance = native_call!(
+            runtime,
+            IS_INSTANCE_OF,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> u8,
+            env,
+            object,
+            class
+        );
+        assert_eq!(instance, 1);
+
+        let field_name = c"count";
+        let int_signature = c"I";
+        let field = native_call!(
+            runtime,
+            GET_FIELD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            field_name.as_ptr(),
+            int_signature.as_ptr()
+        );
+        assert!(!field.is_null());
+        let initial = native_call!(
+            runtime,
+            GET_INT_FIELD,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> i32,
+            env,
+            object,
+            field
+        );
+        assert_eq!(initial, 0);
+        native_call!(
+            runtime,
+            SET_INT_FIELD,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, i32),
+            env,
+            object,
+            field,
+            42
+        );
+        let updated = native_call!(
+            runtime,
+            GET_INT_FIELD,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> i32,
+            env,
+            object,
+            field
+        );
+        assert_eq!(updated, 42);
+
+        let static_name = c"answer";
+        let static_field = native_call!(
+            runtime,
+            GET_STATIC_FIELD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            static_name.as_ptr(),
+            int_signature.as_ptr()
+        );
+        native_call!(
+            runtime,
+            SET_STATIC_INT_FIELD,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, i32),
+            env,
+            class,
+            static_field,
+            7
+        );
+        let static_value = native_call!(
+            runtime,
+            GET_STATIC_INT_FIELD,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> i32,
+            env,
+            class,
+            static_field
+        );
+        assert_eq!(static_value, 7);
+
+        let global = native_call!(
+            runtime,
+            NEW_GLOBAL_REF,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            object
+        );
+        assert!(!global.is_null());
+        let same = native_call!(
+            runtime,
+            IS_SAME_OBJECT,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> u8,
+            env,
+            global,
+            object
+        );
+        assert_eq!(same, 1);
+        let reference_type = native_call!(
+            runtime,
+            GET_OBJECT_REF_TYPE,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i32,
+            env,
+            global
+        );
+        assert_eq!(reference_type, 2);
+        native_call!(
+            runtime,
+            DELETE_GLOBAL_REF,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void),
+            env,
+            global
+        );
+        let deleted_type = native_call!(
+            runtime,
+            GET_OBJECT_REF_TYPE,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i32,
+            env,
+            global
+        );
+        assert_eq!(deleted_type, 0);
+
+        let utf = c"hello";
+        let string = native_call!(
+            runtime,
+            NEW_STRING_UTF,
+            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            env,
+            utf.as_ptr()
+        );
+        let local_string = native_call!(
+            runtime,
+            NEW_LOCAL_REF,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            string
+        );
+        let mut utf16 = [0u16; 3];
+        native_call!(
+            runtime,
+            GET_STRING_REGION,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *mut u16),
+            env,
+            local_string,
+            1,
+            3,
+            utf16.as_mut_ptr()
+        );
+        assert_eq!(&utf16, &[b'e' as u16, b'l' as u16, b'l' as u16]);
+        let mut utf8 = [0 as c_char; 4];
+        native_call!(
+            runtime,
+            GET_STRING_UTF_REGION,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *mut c_char),
+            env,
+            local_string,
+            1,
+            3,
+            utf8.as_mut_ptr()
+        );
+        assert_eq!(unsafe { CStr::from_ptr(utf8.as_ptr()) }.to_bytes(), b"ell");
+
+        let thrown = native_call!(
+            runtime,
+            THROW_NEW,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *const c_char) -> i32,
+            env,
+            class,
+            utf.as_ptr()
+        );
+        assert_eq!(thrown, JNI_OK);
+        let pending = native_call!(
+            runtime,
+            EXCEPTION_CHECK,
+            unsafe extern "C" fn(*mut JniEnv) -> u8,
+            env
+        );
+        assert_eq!(pending, 1);
+        native_call!(
+            runtime,
+            EXCEPTION_CLEAR,
+            unsafe extern "C" fn(*mut JniEnv),
+            env
+        );
+        let cleared = native_call!(
+            runtime,
+            EXCEPTION_CHECK,
+            unsafe extern "C" fn(*mut JniEnv) -> u8,
+            env
+        );
+        assert_eq!(cleared, 0);
     }
 
     #[test]

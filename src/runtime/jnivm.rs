@@ -59,6 +59,105 @@ opaque_handle!(JniEnvHandle);
 opaque_handle!(JObjectHandle);
 opaque_handle!(JMethodId);
 opaque_handle!(JStringHandle);
+opaque_handle!(JArrayHandle);
+opaque_handle!(JFieldId);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReferenceKind {
+    Local,
+    Global,
+    WeakGlobal,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResolvedHandle {
+    Class(JObjectHandle),
+    String(JStringHandle),
+    Array(JArrayHandle),
+    Object(JObjectHandle),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FieldValue {
+    Boolean(bool),
+    Byte(i8),
+    Char(u16),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    Object(u64),
+}
+
+impl FieldValue {
+    pub fn for_signature(signature: &str) -> FieldValue {
+        match signature.as_bytes().first().copied() {
+            Some(b'Z') => FieldValue::Boolean(false),
+            Some(b'B') => FieldValue::Byte(0),
+            Some(b'C') => FieldValue::Char(0),
+            Some(b'S') => FieldValue::Short(0),
+            Some(b'I') => FieldValue::Int(0),
+            Some(b'J') => FieldValue::Long(0),
+            Some(b'F') => FieldValue::Float(0.0),
+            Some(b'D') => FieldValue::Double(0.0),
+            _ => FieldValue::Object(0),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FieldDescriptor {
+    pub class_name: String,
+    pub name: String,
+    pub signature: String,
+    pub is_static: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Object {
+    pub class: JObjectHandle,
+    pub fields: HashMap<JFieldId, FieldValue>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Array {
+    Boolean(Vec<u8>),
+    Byte(Vec<i8>),
+    Char(Vec<u16>),
+    Short(Vec<i16>),
+    Int(Vec<i32>),
+    Long(Vec<i64>),
+    Float(Vec<f32>),
+    Double(Vec<f64>),
+    Object(Vec<u64>),
+}
+
+impl Array {
+    pub fn len(&self) -> usize {
+        match self {
+            Array::Boolean(values) => values.len(),
+            Array::Byte(values) => values.len(),
+            Array::Char(values) => values.len(),
+            Array::Short(values) => values.len(),
+            Array::Int(values) => values.len(),
+            Array::Long(values) => values.len(),
+            Array::Float(values) => values.len(),
+            Array::Double(values) => values.len(),
+            Array::Object(values) => values.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Reference {
+    target: u64,
+    kind: ReferenceKind,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MethodDescriptor {
@@ -109,6 +208,13 @@ pub struct Vm {
     methods: HashMap<JMethodId, MethodDescriptor>,
     method_keys: HashMap<(String, String), JMethodId>,
     strings: HashMap<JStringHandle, Box<JString>>,
+    objects: HashMap<JObjectHandle, Object>,
+    arrays: HashMap<JArrayHandle, Box<Array>>,
+    references: HashMap<JObjectHandle, Reference>,
+    fields: HashMap<JFieldId, FieldDescriptor>,
+    field_keys: HashMap<(String, String, String, bool), JFieldId>,
+    static_fields: HashMap<JFieldId, FieldValue>,
+    pending_exception: Option<JObjectHandle>,
     attachments: HashMap<ThreadId, JniEnvHandle>,
 }
 
@@ -122,6 +228,13 @@ impl Vm {
             methods: HashMap::new(),
             method_keys: HashMap::new(),
             strings: HashMap::new(),
+            objects: HashMap::new(),
+            arrays: HashMap::new(),
+            references: HashMap::new(),
+            fields: HashMap::new(),
+            field_keys: HashMap::new(),
+            static_fields: HashMap::new(),
+            pending_exception: None,
             attachments: HashMap::new(),
         }
     }
@@ -261,6 +374,336 @@ impl Vm {
         self.strings.len()
     }
 
+    pub fn resolve_handle(&self, raw: u64) -> Option<ResolvedHandle> {
+        let mut current = raw;
+        for _ in 0..64 {
+            if let Some(reference) = self.references.get(&JObjectHandle::from_raw(current)) {
+                current = reference.target;
+                continue;
+            }
+            let object = JObjectHandle::from_raw(current);
+            if self.class_handles.contains_key(&object) {
+                return Some(ResolvedHandle::Class(object));
+            }
+            if self.strings.contains_key(&JStringHandle::from_raw(current)) {
+                return Some(ResolvedHandle::String(JStringHandle::from_raw(current)));
+            }
+            if self.arrays.contains_key(&JArrayHandle::from_raw(current)) {
+                return Some(ResolvedHandle::Array(JArrayHandle::from_raw(current)));
+            }
+            if self.objects.contains_key(&object) {
+                return Some(ResolvedHandle::Object(object));
+            }
+            return None;
+        }
+        None
+    }
+
+    fn canonical_handle(&self, raw: u64) -> Option<u64> {
+        self.resolve_handle(raw)?;
+        let mut current = raw;
+        for _ in 0..64 {
+            if let Some(reference) = self.references.get(&JObjectHandle::from_raw(current)) {
+                current = reference.target;
+            } else {
+                return Some(current);
+            }
+        }
+        None
+    }
+
+    pub fn make_reference(&mut self, raw: u64, kind: ReferenceKind) -> Option<JObjectHandle> {
+        let target = self.canonical_handle(raw)?;
+        let handle = JObjectHandle::from_raw(allocate_handle());
+        self.references.insert(handle, Reference { target, kind });
+        Some(handle)
+    }
+
+    pub fn delete_reference(&mut self, raw: u64, kind: ReferenceKind) -> bool {
+        let handle = JObjectHandle::from_raw(raw);
+        let matches = self
+            .references
+            .get(&handle)
+            .is_some_and(|reference| reference.kind == kind);
+        if matches {
+            self.references.remove(&handle);
+        }
+        matches
+    }
+
+    pub fn reference_kind(&self, raw: u64) -> Option<ReferenceKind> {
+        if let Some(reference) = self.references.get(&JObjectHandle::from_raw(raw)) {
+            return Some(reference.kind);
+        }
+        self.resolve_handle(raw).map(|_| ReferenceKind::Local)
+    }
+
+    pub fn is_same_object(&self, first: u64, second: u64) -> bool {
+        if first == 0 || second == 0 {
+            return first == second;
+        }
+        match (self.canonical_handle(first), self.canonical_handle(second)) {
+            (Some(first), Some(second)) => first == second,
+            _ => false,
+        }
+    }
+
+    pub fn allocate_object(&mut self, class: JObjectHandle) -> Result<JObjectHandle, i32> {
+        if self.class_name(class).is_none() {
+            return Err(JNI_EINVAL);
+        }
+        let handle = JObjectHandle::from_raw(allocate_handle());
+        self.objects.insert(
+            handle,
+            Object {
+                class,
+                fields: HashMap::new(),
+            },
+        );
+        Ok(handle)
+    }
+
+    pub fn object_class(&self, raw: u64) -> Option<JObjectHandle> {
+        let ResolvedHandle::Object(object) = self.resolve_handle(raw)? else {
+            return None;
+        };
+        self.objects.get(&object).map(|object| object.class)
+    }
+
+    pub fn is_instance_of(&self, raw: u64, class: JObjectHandle) -> bool {
+        let Some(class_name) = self.class_name(class) else {
+            return false;
+        };
+        if class_name == "java/lang/Object" {
+            return self.resolve_handle(raw).is_some();
+        }
+        self.object_class(raw)
+            .and_then(|object_class| self.class_name(object_class))
+            == Some(class_name)
+    }
+
+    pub fn is_assignable_from(&self, sub: JObjectHandle, sup: JObjectHandle) -> bool {
+        let (Some(sub), Some(sup)) = (self.class_name(sub), self.class_name(sup)) else {
+            return false;
+        };
+        sub == sup || sup == "java/lang/Object"
+    }
+
+    pub fn field_id(
+        &mut self,
+        class_name: &str,
+        name: &str,
+        signature: &str,
+        is_static: bool,
+    ) -> Result<JFieldId, i32> {
+        if !self.classes.contains_key(class_name) || signature.is_empty() {
+            return Err(JNI_EINVAL);
+        }
+        let key = (
+            class_name.to_string(),
+            name.to_string(),
+            signature.to_string(),
+            is_static,
+        );
+        if let Some(id) = self.field_keys.get(&key) {
+            return Ok(*id);
+        }
+        let id = JFieldId::from_raw(allocate_handle());
+        self.fields.insert(
+            id,
+            FieldDescriptor {
+                class_name: class_name.to_string(),
+                name: name.to_string(),
+                signature: signature.to_string(),
+                is_static,
+            },
+        );
+        self.field_keys.insert(key, id);
+        if is_static {
+            self.static_fields
+                .insert(id, FieldValue::for_signature(signature));
+        }
+        Ok(id)
+    }
+
+    fn field_object(&self, raw: u64, field: JFieldId) -> Option<(JObjectHandle, FieldDescriptor)> {
+        let ResolvedHandle::Object(object) = self.resolve_handle(raw)? else {
+            return None;
+        };
+        let descriptor = self.fields.get(&field)?.clone();
+        if descriptor.is_static
+            || self.class_name(self.objects.get(&object)?.class)? != descriptor.class_name
+        {
+            return None;
+        }
+        Some((object, descriptor))
+    }
+
+    pub fn instance_field(&self, raw: u64, field: JFieldId) -> Option<FieldValue> {
+        let (object, descriptor) = self.field_object(raw, field)?;
+        Some(
+            self.objects
+                .get(&object)?
+                .fields
+                .get(&field)
+                .copied()
+                .unwrap_or_else(|| FieldValue::for_signature(&descriptor.signature)),
+        )
+    }
+
+    pub fn set_instance_field(
+        &mut self,
+        raw: u64,
+        field: JFieldId,
+        value: FieldValue,
+    ) -> Result<(), i32> {
+        let (object, descriptor) = self.field_object(raw, field).ok_or(JNI_EINVAL)?;
+        if let FieldValue::Object(target) = value {
+            if target != 0 && self.resolve_handle(target).is_none() {
+                return Err(JNI_EINVAL);
+            }
+        }
+        if std::mem::discriminant(
+            &self
+                .objects
+                .get(&object)
+                .and_then(|object| object.fields.get(&field))
+                .copied()
+                .unwrap_or_else(|| FieldValue::for_signature(&descriptor.signature)),
+        ) != std::mem::discriminant(&value)
+        {
+            return Err(JNI_EINVAL);
+        }
+        self.objects
+            .get_mut(&object)
+            .ok_or(JNI_EINVAL)?
+            .fields
+            .insert(field, value);
+        Ok(())
+    }
+
+    fn static_field_parts(
+        &self,
+        class: u64,
+        field: JFieldId,
+    ) -> Option<(JObjectHandle, FieldDescriptor)> {
+        let ResolvedHandle::Class(class) = self.resolve_handle(class)? else {
+            return None;
+        };
+        let descriptor = self.fields.get(&field)?.clone();
+        if !descriptor.is_static || self.class_name(class)? != descriptor.class_name {
+            return None;
+        }
+        Some((class, descriptor))
+    }
+
+    pub fn static_field(&self, class: u64, field: JFieldId) -> Option<FieldValue> {
+        let (_, descriptor) = self.static_field_parts(class, field)?;
+        Some(
+            self.static_fields
+                .get(&field)
+                .copied()
+                .unwrap_or_else(|| FieldValue::for_signature(&descriptor.signature)),
+        )
+    }
+
+    pub fn set_static_field(
+        &mut self,
+        class: u64,
+        field: JFieldId,
+        value: FieldValue,
+    ) -> Result<(), i32> {
+        let (_, descriptor) = self.static_field_parts(class, field).ok_or(JNI_EINVAL)?;
+        if let FieldValue::Object(target) = value {
+            if target != 0 && self.resolve_handle(target).is_none() {
+                return Err(JNI_EINVAL);
+            }
+        }
+        let current = self
+            .static_fields
+            .get(&field)
+            .copied()
+            .unwrap_or_else(|| FieldValue::for_signature(&descriptor.signature));
+        if std::mem::discriminant(&current) != std::mem::discriminant(&value) {
+            return Err(JNI_EINVAL);
+        }
+        self.static_fields.insert(field, value);
+        Ok(())
+    }
+
+    pub fn new_array(&mut self, array: Array) -> JArrayHandle {
+        let handle = JArrayHandle::from_raw(allocate_handle());
+        self.arrays.insert(handle, Box::new(array));
+        handle
+    }
+
+    pub fn array(&self, raw: u64) -> Option<&Array> {
+        let ResolvedHandle::Array(array) = self.resolve_handle(raw)? else {
+            return None;
+        };
+        self.arrays.get(&array).map(Box::as_ref)
+    }
+
+    pub fn array_mut(&mut self, raw: u64) -> Option<&mut Array> {
+        let ResolvedHandle::Array(array) = self.resolve_handle(raw)? else {
+            return None;
+        };
+        self.arrays.get_mut(&array).map(|array| array.as_mut())
+    }
+
+    pub fn object_array_element(&self, raw: u64, index: usize) -> Option<u64> {
+        match self.array(raw)? {
+            Array::Object(values) => values.get(index).copied(),
+            _ => None,
+        }
+    }
+
+    pub fn set_object_array_element(
+        &mut self,
+        raw: u64,
+        index: usize,
+        value: u64,
+    ) -> Result<(), i32> {
+        if value != 0 && self.resolve_handle(value).is_none() {
+            return Err(JNI_EINVAL);
+        }
+        match self.array_mut(raw).ok_or(JNI_EINVAL)? {
+            Array::Object(values) => {
+                let slot = values.get_mut(index).ok_or(JNI_EINVAL)?;
+                *slot = value;
+                Ok(())
+            }
+            _ => Err(JNI_EINVAL),
+        }
+    }
+
+    pub fn throw(&mut self, raw: u64) -> Result<(), i32> {
+        let target = self.canonical_handle(raw).ok_or(JNI_EINVAL)?;
+        self.pending_exception = Some(JObjectHandle::from_raw(target));
+        Ok(())
+    }
+
+    pub fn throw_new(&mut self, class: u64) -> Result<JObjectHandle, i32> {
+        let Some(ResolvedHandle::Class(class)) = self.resolve_handle(class) else {
+            return Err(JNI_EINVAL);
+        };
+        let object = self.allocate_object(class)?;
+        self.pending_exception = Some(object);
+        Ok(object)
+    }
+
+    pub fn exception_occurred(&self) -> Option<JObjectHandle> {
+        self.pending_exception
+    }
+
+    pub fn clear_exception(&mut self) {
+        self.pending_exception = None;
+    }
+
+    pub fn has_exception(&self) -> bool {
+        self.pending_exception.is_some()
+    }
+
     pub fn attach_current_thread(&mut self, thread: ThreadId) -> JniEnvHandle {
         if let Some(handle) = self.attachments.get(&thread) {
             return *handle;
@@ -366,6 +809,79 @@ mod tests {
         }
         assert_eq!(vm.string(first).unwrap().modified_utf8().as_ptr(), chars);
         assert!(vm.string(JStringHandle(999_999)).is_none());
+    }
+
+    #[test]
+    fn objects_references_fields_and_arrays_roundtrip() {
+        let mut vm = Vm::new();
+        let class = vm.class_handle("example/Test");
+        let object = vm.allocate_object(class).unwrap();
+        assert!(vm.is_instance_of(object.get(), class));
+        let object_class = vm.class_handle("java/lang/Object");
+        assert!(vm.is_instance_of(object.get(), object_class));
+        assert_eq!(vm.object_class(object.get()), Some(class));
+
+        let field = vm.field_id("example/Test", "count", "I", false).unwrap();
+        assert_eq!(
+            vm.instance_field(object.get(), field),
+            Some(FieldValue::Int(0))
+        );
+        vm.set_instance_field(object.get(), field, FieldValue::Int(42))
+            .unwrap();
+        assert_eq!(
+            vm.instance_field(object.get(), field),
+            Some(FieldValue::Int(42))
+        );
+        assert!(vm
+            .set_instance_field(object.get(), field, FieldValue::Long(42))
+            .is_err());
+
+        let static_field = vm.field_id("example/Test", "answer", "I", true).unwrap();
+        assert_eq!(
+            vm.static_field(class.get(), static_field),
+            Some(FieldValue::Int(0))
+        );
+        vm.set_static_field(class.get(), static_field, FieldValue::Int(7))
+            .unwrap();
+        assert_eq!(
+            vm.static_field(class.get(), static_field),
+            Some(FieldValue::Int(7))
+        );
+
+        let global = vm
+            .make_reference(object.get(), ReferenceKind::Global)
+            .unwrap();
+        assert!(vm.is_same_object(global.get(), object.get()));
+        assert_eq!(vm.reference_kind(global.get()), Some(ReferenceKind::Global));
+        assert_eq!(vm.object_class(global.get()), Some(class));
+        assert!(!vm.delete_reference(global.get(), ReferenceKind::Local));
+        assert!(vm.delete_reference(global.get(), ReferenceKind::Global));
+        assert!(vm.resolve_handle(global.get()).is_none());
+
+        let array = vm.new_array(Array::Object(vec![object.get(), 0]));
+        let local = vm
+            .make_reference(array.get(), ReferenceKind::Local)
+            .unwrap();
+        assert_eq!(vm.object_array_element(local.get(), 0), Some(object.get()));
+        vm.set_object_array_element(local.get(), 1, object.get())
+            .unwrap();
+        assert_eq!(vm.object_array_element(local.get(), 1), Some(object.get()));
+        let bytes = vm.new_array(Array::Byte(vec![1, 2]));
+        assert!(vm
+            .set_object_array_element(bytes.get(), 0, object.get())
+            .is_err());
+    }
+
+    #[test]
+    fn pending_exceptions_are_explicit_and_clearable() {
+        let mut vm = Vm::new();
+        let class = vm.class_handle("java/lang/RuntimeException");
+        let exception = vm.throw_new(class.get()).unwrap();
+        assert!(vm.has_exception());
+        assert_eq!(vm.exception_occurred(), Some(exception));
+        vm.clear_exception();
+        assert!(!vm.has_exception());
+        assert!(vm.throw(999_999).is_err());
     }
 
     #[test]

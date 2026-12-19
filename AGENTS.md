@@ -15,10 +15,12 @@ registry, the Bionic sysconf and large-file adapters, runtime command-line
 parsing, ELF program-header inspection, dynamic/relocation parsing, and
 sparse non-executable ELF memory images with dynamic relocation, Unix
 executable ELF mapping with relocated entry/init metadata, a safe JNI core
-model with class/method registries, thread attachment, modified UTF-8 strings,
-C-compatible JNI ABI layouts, and initial live host-side JNI callbacks.
-Android runtime composition, entry-point calls and the remaining guest JNI
-dispatch surface are still pending. The roadmap lives in `docs/roadmap.md`.
+model with class/method registries, thread attachment, object/reference and
+field storage, boxed arrays, modified UTF-8 strings, C-compatible JNI ABI
+layouts, and live host-side callbacks for objects, references, fields,
+strings and exceptions. Android runtime composition, entry-point calls and
+the remaining guest JNI dispatch surface are still pending. The roadmap lives
+in `docs/roadmap.md`.
 
 ## Binding directives
 

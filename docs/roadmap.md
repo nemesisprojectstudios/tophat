@@ -124,13 +124,16 @@ Ruststrap wherever possible.
 - [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
   opaque VM/environment/object/method/string handles, class and method
   interning, stable class/string storage, native-method registration,
-  per-thread attach/detach state, JNI status/version constants, and
+  per-thread attach/detach state, object/reference and field storage, boxed
+  array storage, pending exceptions, JNI status/version constants, and
   Nightcap-compatible modified UTF-8/UTF-16 conversion.
 - [x] Live host-side JNI callbacks (`src/runtime/jni_runtime.rs`): stable
   C-compatible VM/environment tables, weak pointer registries, per-thread
-  attachment, class/method lookup, native registration, string access,
-  `GetJavaVM`, and explicit argument/version validation. Unsupported slots
-  retain inspection stubs; no Android guest code is executed yet.
+  attachment, class/method lookup, native registration, object allocation,
+  local/global/weak references, primitive and object fields, string access
+  and regions, pending exceptions, `GetJavaVM`, and explicit argument/version
+  validation. Unsupported slots retain inspection stubs; no Android guest
+  code is executed yet.
 - [x] JNI C ABI layouts and inspection stubs (`src/runtime/jni_ffi.rs`): exact
   234-slot native and 8-slot invocation tables, C handle/record layouts,
   bounds-checked slot access, and 64-bit zero-return fallback stubs with JNI
