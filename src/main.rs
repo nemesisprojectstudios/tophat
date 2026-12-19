@@ -859,6 +859,7 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
+        #[cfg(unix)]
         Some("load") => {
             let path = args
                 .get(1)
@@ -883,6 +884,8 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("constructors: {} (skipped)", metadata.initializers.len());
             Ok(())
         }
+        #[cfg(not(unix))]
+        Some("load") => Err("runtime load is unsupported on this platform".to_string()),
         Some("launch-uri") => {
             let uri = args
                 .get(1)
