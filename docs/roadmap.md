@@ -65,8 +65,14 @@ Ruststrap wherever possible.
 - [x] Payload store staging (`PayloadStore::stage` in `src/payload.rs`):
   immutable read-only store trees, re-verification after copy, quarantine
   on collision. CLI `tophat payload stage`. Validated on the real payload.
+- [x] Activation manifest, exact-supported check, promote and import
+  (`PayloadStore::promote`/`import` in `src/payload.rs`). CLI
+  `tophat payload promote|import`. The full pipeline — download, signature
+  verify, prepare, stage, promote — is validated on the real Roblox APK.
 - [ ] Runtime composition: spawning the Android runtime against a staged
-  payload (Nightcap's runtime composition + the Sober runtime port).
+  payload (Nightcap's runtime composition + the Sober runtime port;
+  `src/runtime/` alone is ~50k lines, so this proceeds incrementally:
+  runtime paths, command line, then the custom ELF linker).
 
 ## Milestone 3 — Android runtime (the hard part)
 
