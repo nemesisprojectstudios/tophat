@@ -12,13 +12,43 @@
 
 #[cfg(unix)]
 #[allow(dead_code)]
+pub mod android_media;
+#[cfg(unix)]
+#[allow(dead_code)]
 pub mod android_stub;
+#[cfg(unix)]
+#[allow(dead_code)]
+pub mod android_system;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod bionic_atfork;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
+pub mod bionic_fortify;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod bionic_host;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
 pub mod bionic_large_file;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod bionic_locale;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod bionic_path;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod bionic_pthread;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod bionic_pthread_primitives;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod bionic_pthread_sync;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod bionic_signal;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 pub mod bionic_stdio;
@@ -34,6 +64,9 @@ pub mod elf_mapper;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod errno;
+#[cfg(unix)]
+#[allow(dead_code)]
+pub mod graphics_stub;
 #[allow(dead_code)]
 pub mod guest;
 #[allow(dead_code)]

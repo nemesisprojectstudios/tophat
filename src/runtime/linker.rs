@@ -9,17 +9,39 @@
 use std::collections::HashMap;
 
 #[cfg(unix)]
+use super::android_media;
+#[cfg(unix)]
 use super::android_stub;
+#[cfg(unix)]
+use super::android_system;
 #[cfg(unix)]
 use super::bionic_atfork::bionic_register_atfork_ffi;
 #[cfg(target_os = "linux")]
+use super::bionic_fortify;
+#[cfg(target_os = "linux")]
+use super::bionic_host;
+#[cfg(target_os = "linux")]
 use super::bionic_large_file::{bionic_lseek64_ffi, bionic_pread64_ffi, bionic_pwrite64_ffi};
+#[cfg(target_os = "linux")]
+use super::bionic_locale;
+#[cfg(target_os = "linux")]
+use super::bionic_path;
+#[cfg(target_os = "linux")]
+use super::bionic_pthread;
+#[cfg(target_os = "linux")]
+use super::bionic_pthread_primitives;
+#[cfg(target_os = "linux")]
+use super::bionic_pthread_sync;
+#[cfg(target_os = "linux")]
+use super::bionic_signal;
 #[cfg(target_os = "linux")]
 use super::bionic_stdio;
 #[cfg(unix)]
 use super::bionic_sysconf::bionic_sysconf_ffi;
 #[cfg(target_os = "linux")]
 use super::errno::bionic_errno_ffi;
+#[cfg(unix)]
+use super::graphics_stub;
 
 pub type SymbolMap = HashMap<String, usize>;
 
@@ -126,8 +148,100 @@ fn is_bionic_stdio_symbol(symbol_name: &str) -> bool {
     )
 }
 
-pub fn is_bionic_libc_only_symbol(symbol_name: &str, host_atoi_matches_bionic: bool) -> bool {
-    if is_bionic_stdio_symbol(symbol_name) || is_bionic_c_locale_symbol(symbol_name) {
+pub fn is_bionic_fortify_symbol(symbol_name: &str) -> bool {
+    matches!(
+        symbol_name,
+        "__FD_CLR_chk"
+            | "__FD_ISSET_chk"
+            | "__FD_SET_chk"
+            | "__memcpy_chk"
+            | "__memmove_chk"
+            | "__memset_chk"
+            | "__poll_chk"
+            | "__pread_chk"
+            | "__read_chk"
+            | "__sendto_chk"
+            | "__strcat_chk"
+            | "__strchr_chk"
+            | "__strcpy_chk"
+            | "__strlen_chk"
+            | "__strncpy_chk"
+            | "__strncpy_chk2"
+            | "__write_chk"
+    )
+}
+
+fn is_bionic_pthread_symbol(symbol_name: &str) -> bool {
+    matches!(
+        symbol_name,
+        "pthread_attr_destroy"
+            | "pthread_attr_getstack"
+            | "pthread_attr_init"
+            | "pthread_attr_setdetachstate"
+            | "pthread_attr_setschedparam"
+            | "pthread_attr_setstacksize"
+            | "pthread_cond_broadcast"
+            | "pthread_cond_destroy"
+            | "pthread_cond_init"
+            | "pthread_cond_signal"
+            | "pthread_cond_timedwait"
+            | "pthread_cond_wait"
+            | "pthread_condattr_destroy"
+            | "pthread_condattr_init"
+            | "pthread_condattr_setclock"
+            | "pthread_create"
+            | "pthread_getattr_np"
+            | "pthread_getspecific"
+            | "pthread_key_create"
+            | "pthread_key_delete"
+            | "pthread_mutex_destroy"
+            | "pthread_mutex_init"
+            | "pthread_mutex_lock"
+            | "pthread_mutex_trylock"
+            | "pthread_mutex_unlock"
+            | "pthread_mutexattr_destroy"
+            | "pthread_mutexattr_init"
+            | "pthread_mutexattr_settype"
+            | "pthread_once"
+            | "pthread_rwlock_destroy"
+            | "pthread_rwlock_init"
+            | "pthread_rwlock_rdlock"
+            | "pthread_rwlock_unlock"
+            | "pthread_rwlock_wrlock"
+            | "pthread_setschedparam"
+            | "pthread_setspecific"
+    ) || symbol_name.starts_with("sem_")
+}
+
+fn is_bionic_path_symbol(symbol_name: &str) -> bool {
+    matches!(
+        symbol_name,
+        "__open_2"
+            | "__readlink_chk"
+            | "access"
+            | "fopen"
+            | "lstat"
+            | "mkdir"
+            | "opendir"
+            | "open"
+            | "realpath"
+            | "readlink"
+            | "rename"
+            | "rmdir"
+            | "stat"
+            | "statfs"
+            | "statvfs"
+            | "unlink"
+    )
+}
+
+fn is_bionic_libc_only_symbol(symbol_name: &str, host_atoi_matches_bionic: bool) -> bool {
+    if is_bionic_stdio_symbol(symbol_name)
+        || is_bionic_c_locale_symbol(symbol_name)
+        || is_bionic_fortify_symbol(symbol_name)
+        || is_bionic_pthread_symbol(symbol_name)
+        || is_bionic_path_symbol(symbol_name)
+    {
         return true;
     }
     if matches!(
@@ -135,8 +249,15 @@ pub fn is_bionic_libc_only_symbol(symbol_name: &str, host_atoi_matches_bionic: b
         "__cmsg_nxthdr"
             | "__cxa_thread_atexit_impl"
             | "__errno"
+            | "__gnu_strerror_r"
             | "__readlink_chk"
             | "__register_atfork"
+            | "__assert"
+            | "__assert2"
+            | "__stack_chk_fail"
+            | "__stack_chk_guard"
+            | "__system_property_get"
+            | "android_set_abort_message"
             | "arc4random_buf"
             | "geteuid"
             | "getuid"
@@ -144,6 +265,7 @@ pub fn is_bionic_libc_only_symbol(symbol_name: &str, host_atoi_matches_bionic: b
             | "mallinfo"
             | "pread64"
             | "pwrite64"
+            | "sched_setscheduler"
             | "sigaction"
             | "strerror_r"
             | "strtoll_l"
@@ -154,10 +276,7 @@ pub fn is_bionic_libc_only_symbol(symbol_name: &str, host_atoi_matches_bionic: b
     ) {
         return true;
     }
-    (!host_atoi_matches_bionic && symbol_name == "atoi")
-        || symbol_name.starts_with("pthread_")
-        || symbol_name.starts_with("__pthread_")
-        || symbol_name.starts_with("sem_")
+    (!host_atoi_matches_bionic && symbol_name == "atoi") || symbol_name.starts_with("__pthread_")
 }
 
 pub fn may_expose_legacy_symbol(
@@ -240,8 +359,24 @@ impl LinkerRegistry {
         }
         #[cfg(target_os = "linux")]
         self.register_bionic_stdio_shims();
+        #[cfg(target_os = "linux")]
+        self.register_bionic_fortify_shims();
+        #[cfg(target_os = "linux")]
+        self.register_bionic_pthread_shims();
+        #[cfg(target_os = "linux")]
+        self.register_bionic_locale_shims();
+        #[cfg(target_os = "linux")]
+        self.register_bionic_path_shims();
+        #[cfg(target_os = "linux")]
+        self.register_bionic_host_shims();
+        #[cfg(unix)]
+        self.register_android_system_shims();
+        #[cfg(unix)]
+        self.register_graphics_shims();
         #[cfg(unix)]
         self.register_android_shims();
+        #[cfg(unix)]
+        self.register_android_media_shims();
     }
 
     #[cfg(target_os = "linux")]
@@ -286,6 +421,565 @@ impl LinkerRegistry {
         register_stdio!("ungetc", bionic_stdio::bionic_ungetc_ffi);
         register_stdio!("vfprintf", bionic_stdio::bionic_vfprintf_ffi);
         register_stdio!("vfscanf", bionic_stdio::bionic_vfscanf_ffi);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register_bionic_fortify_shims(&mut self) {
+        macro_rules! register_fortify {
+            ($name:literal, $function:path) => {
+                self.register_synthetic_symbol("libc.so", $name, $function as *const () as usize)
+            };
+        }
+
+        register_fortify!("__FD_CLR_chk", bionic_fortify::bionic_fd_clr_chk_ffi);
+        register_fortify!("__FD_ISSET_chk", bionic_fortify::bionic_fd_isset_chk_ffi);
+        register_fortify!("__FD_SET_chk", bionic_fortify::bionic_fd_set_chk_ffi);
+        register_fortify!("__memcpy_chk", bionic_fortify::bionic_memcpy_chk_ffi);
+        register_fortify!("__memmove_chk", bionic_fortify::bionic_memmove_chk_ffi);
+        register_fortify!("__memset_chk", bionic_fortify::bionic_memset_chk_ffi);
+        register_fortify!("__poll_chk", bionic_fortify::bionic_poll_chk_ffi);
+        register_fortify!("__pread_chk", bionic_fortify::bionic_pread_chk_ffi);
+        register_fortify!("__read_chk", bionic_fortify::bionic_read_chk_ffi);
+        register_fortify!("__sendto_chk", bionic_fortify::bionic_sendto_chk_ffi);
+        register_fortify!("__strcat_chk", bionic_fortify::bionic_strcat_chk_ffi);
+        register_fortify!("__strchr_chk", bionic_fortify::bionic_strchr_chk_ffi);
+        register_fortify!("__strcpy_chk", bionic_fortify::bionic_strcpy_chk_ffi);
+        register_fortify!("__strlen_chk", bionic_fortify::bionic_strlen_chk_ffi);
+        register_fortify!("__strncpy_chk", bionic_fortify::bionic_strncpy_chk_ffi);
+        register_fortify!("__strncpy_chk2", bionic_fortify::bionic_strncpy_chk2_ffi);
+        register_fortify!("__write_chk", bionic_fortify::bionic_write_chk_ffi);
+        register_fortify!("__vsprintf_chk", bionic_fortify::bionic_vsprintf_chk_ffi);
+        register_fortify!("__vsnprintf_chk", bionic_fortify::bionic_vsnprintf_chk_ffi);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register_bionic_pthread_shims(&mut self) {
+        macro_rules! register_pthread {
+            ($name:literal, $function:path) => {
+                self.register_synthetic_symbol("libc.so", $name, $function as *const () as usize)
+            };
+        }
+
+        register_pthread!(
+            "pthread_attr_destroy",
+            bionic_pthread::bionic_pthread_attr_destroy_ffi
+        );
+        register_pthread!(
+            "pthread_attr_getstack",
+            bionic_pthread::bionic_pthread_attr_getstack_ffi
+        );
+        register_pthread!(
+            "pthread_attr_init",
+            bionic_pthread::bionic_pthread_attr_init_ffi
+        );
+        register_pthread!(
+            "pthread_attr_setdetachstate",
+            bionic_pthread::bionic_pthread_attr_setdetachstate_ffi
+        );
+        register_pthread!(
+            "pthread_attr_setschedparam",
+            bionic_pthread::bionic_pthread_attr_setschedparam_ffi
+        );
+        register_pthread!(
+            "pthread_attr_setstacksize",
+            bionic_pthread::bionic_pthread_attr_setstacksize_ffi
+        );
+        register_pthread!("pthread_create", bionic_pthread::bionic_pthread_create_ffi);
+        register_pthread!(
+            "pthread_getattr_np",
+            bionic_pthread::bionic_pthread_getattr_np_ffi
+        );
+        register_pthread!(
+            "pthread_getspecific",
+            bionic_pthread::bionic_pthread_getspecific_ffi
+        );
+        register_pthread!(
+            "pthread_key_create",
+            bionic_pthread::bionic_pthread_key_create_ffi
+        );
+        register_pthread!(
+            "pthread_key_delete",
+            bionic_pthread::bionic_pthread_key_delete_ffi
+        );
+        register_pthread!(
+            "pthread_setschedparam",
+            bionic_pthread::bionic_pthread_setschedparam_ffi
+        );
+        register_pthread!(
+            "pthread_setspecific",
+            bionic_pthread::bionic_pthread_setspecific_ffi
+        );
+        register_pthread!(
+            "sched_setscheduler",
+            bionic_pthread::bionic_sched_setscheduler_ffi
+        );
+        register_pthread!(
+            "pthread_cond_broadcast",
+            bionic_pthread_sync::bionic_pthread_cond_broadcast_ffi
+        );
+        register_pthread!(
+            "pthread_cond_destroy",
+            bionic_pthread_sync::bionic_pthread_cond_destroy_ffi
+        );
+        register_pthread!(
+            "pthread_cond_init",
+            bionic_pthread_sync::bionic_pthread_cond_init_ffi
+        );
+        register_pthread!(
+            "pthread_cond_signal",
+            bionic_pthread_sync::bionic_pthread_cond_signal_ffi
+        );
+        register_pthread!(
+            "pthread_cond_timedwait",
+            bionic_pthread_sync::bionic_pthread_cond_timedwait_ffi
+        );
+        register_pthread!(
+            "pthread_cond_wait",
+            bionic_pthread_sync::bionic_pthread_cond_wait_ffi
+        );
+        register_pthread!(
+            "pthread_condattr_destroy",
+            bionic_pthread_sync::bionic_pthread_condattr_destroy_ffi
+        );
+        register_pthread!(
+            "pthread_condattr_init",
+            bionic_pthread_sync::bionic_pthread_condattr_init_ffi
+        );
+        register_pthread!(
+            "pthread_condattr_setclock",
+            bionic_pthread_sync::bionic_pthread_condattr_setclock_ffi
+        );
+        register_pthread!(
+            "pthread_mutex_destroy",
+            bionic_pthread_sync::bionic_pthread_mutex_destroy_ffi
+        );
+        register_pthread!(
+            "pthread_mutex_init",
+            bionic_pthread_sync::bionic_pthread_mutex_init_ffi
+        );
+        register_pthread!(
+            "pthread_mutex_lock",
+            bionic_pthread_sync::bionic_pthread_mutex_lock_ffi
+        );
+        register_pthread!(
+            "pthread_mutex_trylock",
+            bionic_pthread_sync::bionic_pthread_mutex_trylock_ffi
+        );
+        register_pthread!(
+            "pthread_mutex_unlock",
+            bionic_pthread_sync::bionic_pthread_mutex_unlock_ffi
+        );
+        register_pthread!(
+            "pthread_mutexattr_destroy",
+            bionic_pthread_sync::bionic_pthread_mutexattr_destroy_ffi
+        );
+        register_pthread!(
+            "pthread_mutexattr_init",
+            bionic_pthread_sync::bionic_pthread_mutexattr_init_ffi
+        );
+        register_pthread!(
+            "pthread_mutexattr_settype",
+            bionic_pthread_sync::bionic_pthread_mutexattr_settype_ffi
+        );
+        register_pthread!(
+            "pthread_once",
+            bionic_pthread_primitives::bionic_pthread_once_ffi
+        );
+        register_pthread!(
+            "pthread_rwlock_destroy",
+            bionic_pthread_primitives::bionic_pthread_rwlock_destroy_ffi
+        );
+        register_pthread!(
+            "pthread_rwlock_init",
+            bionic_pthread_primitives::bionic_pthread_rwlock_init_ffi
+        );
+        register_pthread!(
+            "pthread_rwlock_rdlock",
+            bionic_pthread_primitives::bionic_pthread_rwlock_rdlock_ffi
+        );
+        register_pthread!(
+            "pthread_rwlock_unlock",
+            bionic_pthread_primitives::bionic_pthread_rwlock_unlock_ffi
+        );
+        register_pthread!(
+            "pthread_rwlock_wrlock",
+            bionic_pthread_primitives::bionic_pthread_rwlock_wrlock_ffi
+        );
+        register_pthread!(
+            "sem_destroy",
+            bionic_pthread_primitives::bionic_sem_destroy_ffi
+        );
+        register_pthread!("sem_init", bionic_pthread_primitives::bionic_sem_init_ffi);
+        register_pthread!("sem_post", bionic_pthread_primitives::bionic_sem_post_ffi);
+        register_pthread!("sem_wait", bionic_pthread_primitives::bionic_sem_wait_ffi);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register_bionic_locale_shims(&mut self) {
+        macro_rules! register_locale {
+            ($name:literal, $function:path) => {
+                self.register_synthetic_symbol("libc.so", $name, $function as *const () as usize)
+            };
+        }
+
+        register_locale!("atof", bionic_locale::bionic_atof_ffi);
+        register_locale!("localeconv", bionic_locale::bionic_localeconv_ffi);
+        register_locale!("newlocale", bionic_locale::bionic_newlocale_ffi);
+        register_locale!("printf", bionic_locale::bionic_printf_ffi);
+        register_locale!("snprintf", bionic_locale::bionic_snprintf_ffi);
+        register_locale!("sscanf", bionic_locale::bionic_sscanf_ffi);
+        register_locale!("strtod", bionic_locale::bionic_strtod_ffi);
+        register_locale!("strtof", bionic_locale::bionic_strtof_ffi);
+        register_locale!("vasprintf", bionic_locale::bionic_vasprintf_ffi);
+        register_locale!("vsnprintf", bionic_locale::bionic_vsnprintf_ffi);
+        register_locale!("vsscanf", bionic_locale::bionic_vsscanf_ffi);
+        register_locale!("strftime", bionic_locale::bionic_strftime_ffi);
+        register_locale!("strftime_l", bionic_locale::bionic_strftime_l_ffi);
+    }
+
+    #[cfg(unix)]
+    fn register_graphics_shims(&mut self) {
+        macro_rules! register_gl {
+            ($name:ident) => {
+                self.register_synthetic_symbol(
+                    "libGLESv2.so",
+                    stringify!($name),
+                    graphics_stub::$name as *const () as usize,
+                )
+            };
+        }
+        macro_rules! register_egl {
+            ($name:ident) => {
+                self.register_synthetic_symbol(
+                    "libEGL.so",
+                    stringify!($name),
+                    graphics_stub::$name as *const () as usize,
+                )
+            };
+        }
+        macro_rules! register_zstd {
+            ($name:ident) => {
+                self.register_synthetic_symbol(
+                    "libzstd.so",
+                    stringify!($name),
+                    graphics_stub::$name as *const () as usize,
+                )
+            };
+        }
+
+        register_gl!(glActiveTexture);
+        register_gl!(glAttachShader);
+        register_gl!(glBindAttribLocation);
+        register_gl!(glBindBuffer);
+        register_gl!(glBindFramebuffer);
+        register_gl!(glBindRenderbuffer);
+        register_gl!(glBindTexture);
+        register_gl!(glBlendFunc);
+        register_gl!(glBlendFuncSeparate);
+        register_gl!(glBufferData);
+        register_gl!(glBufferSubData);
+        register_gl!(glCheckFramebufferStatus);
+        register_gl!(glClear);
+        register_gl!(glClearColor);
+        register_gl!(glClearDepthf);
+        register_gl!(glClearStencil);
+        register_gl!(glColorMask);
+        register_gl!(glCompileShader);
+        register_gl!(glCompressedTexImage2D);
+        register_gl!(glCompressedTexSubImage2D);
+        register_gl!(glCopyTexSubImage2D);
+        register_gl!(glCreateProgram);
+        register_gl!(glCreateShader);
+        register_gl!(glCullFace);
+        register_gl!(glDeleteBuffers);
+        register_gl!(glDeleteFramebuffers);
+        register_gl!(glDeleteProgram);
+        register_gl!(glDeleteRenderbuffers);
+        register_gl!(glDeleteShader);
+        register_gl!(glDeleteTextures);
+        register_gl!(glDepthFunc);
+        register_gl!(glDepthMask);
+        register_gl!(glDisable);
+        register_gl!(glDisableVertexAttribArray);
+        register_gl!(glDrawArrays);
+        register_gl!(glDrawElements);
+        register_gl!(glEnable);
+        register_gl!(glEnableVertexAttribArray);
+        register_gl!(glFramebufferRenderbuffer);
+        register_gl!(glFramebufferTexture2D);
+        register_gl!(glGenBuffers);
+        register_gl!(glGenerateMipmap);
+        register_gl!(glGenFramebuffers);
+        register_gl!(glGenRenderbuffers);
+        register_gl!(glGenTextures);
+        register_gl!(glGetActiveUniform);
+        register_gl!(glGetError);
+        register_gl!(glGetIntegerv);
+        register_gl!(glGetProgramInfoLog);
+        register_gl!(glGetProgramiv);
+        register_gl!(glGetShaderInfoLog);
+        register_gl!(glGetShaderiv);
+        register_gl!(glGetString);
+        register_gl!(glGetUniformLocation);
+        register_gl!(glLinkProgram);
+        register_gl!(glPixelStorei);
+        register_gl!(glPolygonOffset);
+        register_gl!(glReadPixels);
+        register_gl!(glReleaseShaderCompiler);
+        register_gl!(glRenderbufferStorage);
+        register_gl!(glScissor);
+        register_gl!(glShaderSource);
+        register_gl!(glStencilFunc);
+        register_gl!(glStencilMask);
+        register_gl!(glStencilOp);
+        register_gl!(glTexImage2D);
+        register_gl!(glTexParameterf);
+        register_gl!(glTexParameterfv);
+        register_gl!(glTexParameteri);
+        register_gl!(glTexSubImage2D);
+        register_gl!(glUniform1i);
+        register_gl!(glUseProgram);
+        register_gl!(glVertexAttribPointer);
+        register_gl!(glViewport);
+
+        register_egl!(eglChooseConfig);
+        register_egl!(eglCreateContext);
+        register_egl!(eglCreatePbufferSurface);
+        register_egl!(eglCreateWindowSurface);
+        register_egl!(eglDestroyContext);
+        register_egl!(eglDestroySurface);
+        register_egl!(eglGetConfigAttrib);
+        register_egl!(eglGetCurrentContext);
+        register_egl!(eglGetDisplay);
+        register_egl!(eglGetError);
+        register_egl!(eglGetProcAddress);
+        register_egl!(eglInitialize);
+        register_egl!(eglMakeCurrent);
+        register_egl!(eglQuerySurface);
+        register_egl!(eglSwapBuffers);
+        register_egl!(eglSwapInterval);
+        register_egl!(eglTerminate);
+
+        register_zstd!(ZSTD_trace_compress_begin);
+        register_zstd!(ZSTD_trace_compress_end);
+        register_zstd!(ZSTD_trace_decompress_begin);
+        register_zstd!(ZSTD_trace_decompress_end);
+    }
+
+    #[cfg(unix)]
+    fn register_android_system_shims(&mut self) {
+        self.register_synthetic_symbol(
+            "libc.so",
+            "__system_property_get",
+            android_system::__system_property_get as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libc.so",
+            "__assert",
+            android_system::__assert as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libc.so",
+            "__assert2",
+            android_system::__assert2 as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libc.so",
+            "__stack_chk_fail",
+            android_system::__stack_chk_fail_ffi as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libc.so",
+            "__stack_chk_guard",
+            std::ptr::addr_of_mut!(android_system::__stack_chk_guard) as usize,
+        );
+        self.register_synthetic_symbol(
+            "liblog.so",
+            "android_set_abort_message",
+            android_system::android_set_abort_message as *const () as usize,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register_bionic_host_shims(&mut self) {
+        macro_rules! register_host {
+            ($name:literal, $function:path) => {
+                self.register_synthetic_symbol("libc.so", $name, $function as *const () as usize)
+            };
+        }
+
+        register_host!("__cmsg_nxthdr", bionic_host::bionic_cmsg_nxthdr_ffi);
+        register_host!(
+            "__cxa_thread_atexit_impl",
+            bionic_host::bionic_cxa_thread_atexit_impl_ffi
+        );
+        register_host!("__gnu_strerror_r", bionic_host::bionic_gnu_strerror_r_ffi);
+        register_host!("arc4random_buf", bionic_host::bionic_arc4random_buf_ffi);
+        register_host!("geteuid", bionic_host::bionic_geteuid_ffi);
+        register_host!("getuid", bionic_host::bionic_getuid_ffi);
+        register_host!("mallinfo", bionic_host::bionic_mallinfo_ffi);
+        register_host!("strerror_r", bionic_host::bionic_strerror_r_ffi);
+        register_host!("strtoll_l", bionic_host::bionic_strtoll_l_ffi);
+        register_host!("strtoull_l", bionic_host::bionic_strtoull_l_ffi);
+        register_host!("sigaction", bionic_signal::bionic_sigaction_ffi);
+        register_host!("sysinfo", bionic_host::bionic_sysinfo_ffi);
+        register_host!("uname", bionic_host::bionic_uname_ffi);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register_bionic_path_shims(&mut self) {
+        macro_rules! register_path {
+            ($name:literal, $function:path) => {
+                self.register_synthetic_symbol("libc.so", $name, $function as *const () as usize)
+            };
+        }
+
+        register_path!("open", bionic_path::bionic_open_ffi);
+        register_path!("__open_2", bionic_path::bionic_open_2_ffi);
+        register_path!("fopen", bionic_path::bionic_fopen_ffi);
+        register_path!("access", bionic_path::bionic_access_ffi);
+        register_path!("stat", bionic_path::bionic_stat_ffi);
+        register_path!("lstat", bionic_path::bionic_lstat_ffi);
+        register_path!("statvfs", bionic_path::bionic_statvfs_ffi);
+        register_path!("statfs", bionic_path::bionic_statfs_ffi);
+        register_path!("mkdir", bionic_path::bionic_mkdir_ffi);
+        register_path!("opendir", bionic_path::bionic_opendir_ffi);
+        register_path!("rename", bionic_path::bionic_rename_ffi);
+        register_path!("unlink", bionic_path::bionic_unlink_ffi);
+        register_path!("rmdir", bionic_path::bionic_rmdir_ffi);
+        register_path!("realpath", bionic_path::bionic_realpath_ffi);
+        register_path!("readlink", bionic_path::bionic_readlink_ffi);
+        register_path!("__readlink_chk", bionic_path::bionic_readlink_chk_ffi);
+    }
+
+    #[cfg(unix)]
+    fn register_android_media_shims(&mut self) {
+        macro_rules! register_media {
+            ($name:literal, $function:path) => {
+                self.register_synthetic_symbol(
+                    "libmediandk.so",
+                    $name,
+                    $function as *const () as usize,
+                )
+            };
+        }
+        macro_rules! register_media_data {
+            ($name:ident) => {
+                self.register_synthetic_symbol(
+                    "libmediandk.so",
+                    stringify!($name),
+                    std::ptr::addr_of_mut!(android_media::$name) as usize,
+                )
+            };
+        }
+
+        register_media!("AMediaFormat_new", android_media::AMediaFormat_new);
+        register_media!("AMediaFormat_delete", android_media::AMediaFormat_delete);
+        register_media!(
+            "AMediaFormat_getInt32",
+            android_media::AMediaFormat_getInt32
+        );
+        register_media!(
+            "AMediaFormat_getBuffer",
+            android_media::AMediaFormat_getBuffer
+        );
+        register_media!(
+            "AMediaFormat_setInt32",
+            android_media::AMediaFormat_setInt32
+        );
+        register_media!(
+            "AMediaFormat_setFloat",
+            android_media::AMediaFormat_setFloat
+        );
+        register_media!(
+            "AMediaFormat_setString",
+            android_media::AMediaFormat_setString
+        );
+        register_media!(
+            "AMediaFormat_setBuffer",
+            android_media::AMediaFormat_setBuffer
+        );
+        register_media!(
+            "AMediaFormat_toString",
+            android_media::AMediaFormat_toString
+        );
+        register_media!(
+            "AMediaCodec_createDecoderByType",
+            android_media::AMediaCodec_createDecoderByType
+        );
+        register_media!(
+            "AMediaCodec_createEncoderByType",
+            android_media::AMediaCodec_createEncoderByType
+        );
+        register_media!(
+            "AMediaCodec_createCodecByName",
+            android_media::AMediaCodec_createCodecByName
+        );
+        register_media!(
+            "AMediaCodec_configure",
+            android_media::AMediaCodec_configure
+        );
+        register_media!("AMediaCodec_start", android_media::AMediaCodec_start);
+        register_media!("AMediaCodec_stop", android_media::AMediaCodec_stop);
+        register_media!("AMediaCodec_flush", android_media::AMediaCodec_flush);
+        register_media!("AMediaCodec_delete", android_media::AMediaCodec_delete);
+        register_media!(
+            "AMediaCodec_getInputBuffer",
+            android_media::AMediaCodec_getInputBuffer
+        );
+        register_media!(
+            "AMediaCodec_getOutputBuffer",
+            android_media::AMediaCodec_getOutputBuffer
+        );
+        register_media!(
+            "AMediaCodec_dequeueInputBuffer",
+            android_media::AMediaCodec_dequeueInputBuffer
+        );
+        register_media!(
+            "AMediaCodec_dequeueOutputBuffer",
+            android_media::AMediaCodec_dequeueOutputBuffer
+        );
+        register_media!(
+            "AMediaCodec_queueInputBuffer",
+            android_media::AMediaCodec_queueInputBuffer
+        );
+        register_media!(
+            "AMediaCodec_releaseOutputBuffer",
+            android_media::AMediaCodec_releaseOutputBuffer
+        );
+        register_media!(
+            "AMediaCodec_getOutputFormat",
+            android_media::AMediaCodec_getOutputFormat
+        );
+        register_media_data!(AMEDIAFORMAT_KEY_MIME);
+        register_media_data!(AMEDIAFORMAT_KEY_WIDTH);
+        register_media_data!(AMEDIAFORMAT_KEY_HEIGHT);
+        register_media_data!(AMEDIAFORMAT_KEY_BIT_RATE);
+        register_media_data!(AMEDIAFORMAT_KEY_FRAME_RATE);
+        register_media_data!(AMEDIAFORMAT_KEY_COLOR_FORMAT);
+        register_media_data!(AMEDIAFORMAT_KEY_CHANNEL_COUNT);
+        register_media_data!(AMEDIAFORMAT_KEY_SAMPLE_RATE);
+        register_media_data!(AMEDIAFORMAT_KEY_I_FRAME_INTERVAL);
+        register_media_data!(AMEDIAFORMAT_KEY_STRIDE);
+        register_media!(
+            "AImageReader_newWithUsage",
+            android_media::AImageReader_newWithUsage
+        );
+        register_media!("AImageReader_delete", android_media::AImageReader_delete);
+        register_media!(
+            "AImageReader_getWindow",
+            android_media::AImageReader_getWindow
+        );
+        register_media!(
+            "AImageReader_acquireNextImage",
+            android_media::AImageReader_acquireNextImage
+        );
+        register_media!("AImage_delete", android_media::AImage_delete);
+        register_media!(
+            "AImage_getHardwareBuffer",
+            android_media::AImage_getHardwareBuffer
+        );
+        register_media!("AImage_getTimestamp", android_media::AImage_getTimestamp);
     }
 
     #[cfg(unix)]
@@ -668,10 +1362,9 @@ mod tests {
                 panic!("Bionic sysconf must not use the host fallback")
             })
             .is_some());
-        assert_eq!(
-            registry.resolve_symbol("libc.so", "pthread_key_create", true),
-            None
-        );
+        assert!(registry
+            .resolve_symbol("libc.so", "pthread_key_create", true)
+            .is_some());
         #[cfg(unix)]
         assert!(registry
             .resolve_symbol("libroblox.so", "ALooper_acquire", true)
@@ -697,19 +1390,17 @@ mod tests {
         assert!(host_called);
 
         let mut blocked_host_called = false;
-        let blocked =
-            registry.resolve_symbol_with("libandroid.so", "pthread_key_create", true, |_| {
-                blocked_host_called = true;
-                Some(0x5678)
-            });
+        let blocked = registry.resolve_symbol_with("libandroid.so", "sem_timedwait", true, |_| {
+            blocked_host_called = true;
+            Some(0x5678)
+        });
         assert_eq!(blocked, None);
         assert!(!blocked_host_called);
         blocked_host_called = false;
-        let blocked_libc =
-            registry.resolve_symbol_with("libc.so", "pthread_key_create", true, |_| {
-                blocked_host_called = true;
-                Some(0x5678)
-            });
+        let blocked_libc = registry.resolve_symbol_with("libc.so", "sem_timedwait", true, |_| {
+            blocked_host_called = true;
+            Some(0x5678)
+        });
         assert_eq!(blocked_libc, None);
         assert!(!blocked_host_called);
         assert_eq!(

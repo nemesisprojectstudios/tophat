@@ -38,6 +38,12 @@ unsafe extern "C" {
 
     fn vfprintf(stream: *mut libc::FILE, format: *const c_char, arguments: VaList) -> c_int;
     fn vfscanf(stream: *mut libc::FILE, format: *const c_char, arguments: VaList) -> c_int;
+    fn vsnprintf(
+        buffer: *mut c_char,
+        size: usize,
+        format: *const c_char,
+        arguments: VaList,
+    ) -> c_int;
     fn fputwc(character: libc::wchar_t, stream: *mut libc::FILE) -> u32;
 }
 
@@ -95,12 +101,12 @@ fn bionic_c_locale() -> libc::locale_t {
     }) as libc::locale_t
 }
 
-struct ScopedBionicCLocale {
+pub(crate) struct ScopedBionicCLocale {
     previous: libc::locale_t,
 }
 
 impl ScopedBionicCLocale {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let saved = errno::last();
         let locale = bionic_c_locale();
         let previous = if locale.is_null() {
@@ -123,6 +129,16 @@ impl Drop for ScopedBionicCLocale {
         }
         errno::set(saved);
     }
+}
+
+pub(crate) unsafe fn call_vsnprintf(
+    buffer: *mut c_char,
+    size: usize,
+    format: *const c_char,
+    arguments: VaList,
+) -> c_int {
+    let _locale = ScopedBionicCLocale::new();
+    vsnprintf(buffer, size, format, arguments)
 }
 
 pub unsafe extern "C" fn bionic_fwrite_ffi(
