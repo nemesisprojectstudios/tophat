@@ -10,8 +10,8 @@ external launcher. It is a sibling project of Ruststrap
 launchers from the outside.
 
 Current state: the milestone 2 payload pipeline is implemented. Milestone 3
-has runtime paths, activation, launch parsing and linker symbol policy; the
-Android runtime composition is still pending. The roadmap lives in
+has runtime paths, activation, launch parsing, linker symbol policy and the
+Bionic sysconf adapter; Android runtime composition is still pending. The roadmap lives in
 `docs/roadmap.md`.
 
 ## Binding directives

@@ -81,6 +81,9 @@ Ruststrap wherever possible.
   Bionic exports out of other SONAMEs and block Roblox Crashpad JNI entry
   points. Dynamic ELF loading and synthetic-library registration remain
   pending.
+- [x] Bionic sysconf adapter (`src/runtime/bionic_sysconf.rs`): translate the
+  observed Android names to host values, keep Android's 100 Hz clock ticks,
+  and reject unknown names without calling the host.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. This proceeds incrementally through linker/Bionic shims, JNI,
   ELF loading and the remaining host bridges.
