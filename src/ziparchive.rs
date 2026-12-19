@@ -59,11 +59,15 @@ impl CentralEntry {
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 /// Nightcap's IsSafeArchivePath: no absolute paths, backslashes, NULs, or
@@ -125,15 +129,12 @@ impl Archive {
         file.seek(SeekFrom::End(-(tail_length as i64)))
             .and_then(|_| file.read_exact(&mut tail))
             .map_err(|_| cannot_open())?;
-        let eocd = find_eocd(&tail)
-            .ok_or_else(|| "ZIP archive has no valid end record".to_string())?;
+        let eocd =
+            find_eocd(&tail).ok_or_else(|| "ZIP archive has no valid end record".to_string())?;
         let entry_count = u16_at(&tail, eocd + 10).unwrap_or(0) as usize;
         let central_size = u32_at(&tail, eocd + 12).unwrap_or(0) as u64;
         let central_offset = u32_at(&tail, eocd + 16).unwrap_or(0) as u64;
-        if entry_count == 0xffff
-            || central_size == 0xffff_ffff
-            || central_offset == 0xffff_ffff
-        {
+        if entry_count == 0xffff || central_size == 0xffff_ffff || central_offset == 0xffff_ffff {
             return Err("ZIP64 archives are not supported".to_string());
         }
         let mut central = vec![0u8; central_size as usize];
@@ -234,7 +235,10 @@ pub fn list_zip_entries(
     let mut result = Vec::new();
     for entry in &archive.entries {
         if !is_safe_archive_path(&entry.name) || entry.is_symbolic_link() {
-            return Err(format!("ZIP archive contains an unsafe entry: {}", entry.name));
+            return Err(format!(
+                "ZIP archive contains an unsafe entry: {}",
+                entry.name
+            ));
         }
         result.push(entry.public());
     }
@@ -250,7 +254,9 @@ pub fn read_zip_entry(
     let index = locate(&archive, entry_name)?;
     let (crc, expected) = {
         let entry = &archive.entries[index];
-        if entry.is_directory() || entry.is_symbolic_link() || entry.uncompressed_size > maximum_bytes as u64
+        if entry.is_directory()
+            || entry.is_symbolic_link()
+            || entry.uncompressed_size > maximum_bytes as u64
         {
             return Err("ZIP entry is invalid or too large".to_string());
         }
@@ -296,7 +302,9 @@ fn write_entry(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).mode(0o600);
+        options
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .mode(0o600);
     }
     let mut file = options
         .open(destination)
@@ -374,7 +382,10 @@ pub fn extract_zip_prefix(
     }
     for entry in &archive.entries {
         if !is_safe_archive_path(&entry.name) || entry.is_symbolic_link() {
-            return Err(format!("ZIP archive contains an unsafe entry: {}", entry.name));
+            return Err(format!(
+                "ZIP archive contains an unsafe entry: {}",
+                entry.name
+            ));
         }
     }
     let mut total = 0u64;
@@ -428,10 +439,8 @@ mod tests {
 
     impl TempDir {
         fn new(name: &str) -> TempDir {
-            let path = std::env::temp_dir().join(format!(
-                "tophat-zip-{name}-{}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("tophat-zip-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).unwrap();
             TempDir(path)
@@ -472,10 +481,8 @@ mod tests {
         for entry in entries {
             let offset = bytes.len() as u32;
             let (method, compressed) = if entry.deflate {
-                let mut encoder = flate2::write::DeflateEncoder::new(
-                    Vec::new(),
-                    flate2::Compression::default(),
-                );
+                let mut encoder =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
                 encoder.write_all(entry.data).unwrap();
                 (8u16, encoder.finish().unwrap())
             } else {
@@ -604,7 +611,11 @@ mod tests {
     #[test]
     fn unsafe_entries_are_rejected() {
         let temp = TempDir::new("unsafe");
-        let path = write_archive(&temp, "traversal.zip", &build_zip(&[entry("../evil", b"x")]));
+        let path = write_archive(
+            &temp,
+            "traversal.zip",
+            &build_zip(&[entry("../evil", b"x")]),
+        );
         assert!(list_zip_entries(&path, 100)
             .unwrap_err()
             .contains("unsafe entry"));

@@ -96,17 +96,22 @@ fn write_exclusive(path: &Path, contents: &[u8], mode: u32) -> Result<(), String
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let temporary = path.parent().unwrap_or_else(|| Path::new(".")).join(format!(
-        ".approval-{}-{nanos}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let temporary = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(
+            ".approval-{}-{nanos}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).mode(0o600);
+        options
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .mode(0o600);
     }
     let result = (|| -> Result<(), String> {
         let mut file = options
@@ -158,13 +163,11 @@ pub(crate) fn utc_timestamp(epoch: i64) -> String {
 // ---------------------------------------------------------------------------
 
 fn int_eq(document: &Value, key: &str, expected: u64) -> bool {
-    document
-        .get(key)
-        .and_then(|value| {
-            value
-                .as_u64()
-                .or_else(|| value.as_i64().and_then(|i| u64::try_from(i).ok()))
-        }) == Some(expected)
+    document.get(key).and_then(|value| {
+        value
+            .as_u64()
+            .or_else(|| value.as_i64().and_then(|i| u64::try_from(i).ok()))
+    }) == Some(expected)
 }
 
 fn str_eq(document: &Value, key: &str, expected: &str) -> bool {
@@ -175,7 +178,12 @@ fn bool_eq(document: &Value, key: &str, expected: bool) -> bool {
     document.get(key).and_then(Value::as_bool) == Some(expected)
 }
 
-fn extract_generation(relative: &str, directory: &str, payload_id: &str, suffix: &str) -> Option<String> {
+fn extract_generation(
+    relative: &str,
+    directory: &str,
+    payload_id: &str,
+    suffix: &str,
+) -> Option<String> {
     let prefix = format!("{directory}/{payload_id}-");
     if relative.len() != prefix.len() + 40 + suffix.len()
         || !relative.starts_with(&prefix)
@@ -202,9 +210,9 @@ fn validate_relative_approval_path(
     let expected = Path::new(directory).join(format!("{payload_id}-{generation}.json"));
     let candidate = Path::new(path);
     if candidate.is_absolute()
-        || candidate.components().any(|component| {
-            matches!(component, Component::RootDir | Component::Prefix(_))
-        })
+        || candidate
+            .components()
+            .any(|component| matches!(component, Component::RootDir | Component::Prefix(_)))
         || candidate != expected
     {
         return Err("approval reference is outside its generated directory".to_string());
@@ -236,9 +244,19 @@ fn validate_profile_binding(
         )
         && str_eq(profile, "elf_build_id", &payload.metadata.build_id)
         && str_eq(profile, "payload_sha256", &payload.metadata.library_sha256)
-        && profile.get("profile").map(Value::is_object).unwrap_or(false)
-        && str_eq(&profile["profile"], "elf_build_id", &payload.metadata.build_id)
-        && profile.get("reference").map(Value::is_object).unwrap_or(false)
+        && profile
+            .get("profile")
+            .map(Value::is_object)
+            .unwrap_or(false)
+        && str_eq(
+            &profile["profile"],
+            "elf_build_id",
+            &payload.metadata.build_id,
+        )
+        && profile
+            .get("reference")
+            .map(Value::is_object)
+            .unwrap_or(false)
         && compatibility.is_object()
         && int_eq(compatibility, "schema_version", 1)
         && compatibility
@@ -323,7 +341,10 @@ pub fn create_candidate_approval(
     let payload = verified_payload;
     if !payload.is_ok()
         || payload.payload_id.is_empty()
-        || options.payload_directory.file_name().and_then(|n| n.to_str())
+        || options
+            .payload_directory
+            .file_name()
+            .and_then(|n| n.to_str())
             != Some(payload.payload_id.as_str())
     {
         result.error = "candidate approval requires a preverified exact payload".to_string();
@@ -439,7 +460,8 @@ pub fn create_candidate_approval(
             "runtime_build_id": runtime_build_id,
             "readiness_log_sha256": log_sha256,
         });
-        let bytes = format!("{}\n", serde_json::to_string_pretty(&attestation).unwrap()).into_bytes();
+        let bytes =
+            format!("{}\n", serde_json::to_string_pretty(&attestation).unwrap()).into_bytes();
         attestation_hashes[index] = integrity::hash_bytes(&bytes);
         attestations[index] = bytes;
     }
@@ -472,20 +494,26 @@ pub fn create_candidate_approval(
             .join(format!("{stem}.canary-2.json")),
     ];
     if let Err(error) = copy_immutable(&options.profile, &result.profile)
-        .and_then(|()| copy_immutable(&options.compatibility_manifest, &result.compatibility_manifest))
+        .and_then(|()| {
+            copy_immutable(
+                &options.compatibility_manifest,
+                &result.compatibility_manifest,
+            )
+        })
         .and_then(|()| write_exclusive(&attestation_paths[0], &attestations[0], 0o444))
         .and_then(|()| write_exclusive(&attestation_paths[1], &attestations[1], 0o444))
     {
         result.error = error;
         return result;
     }
-    let canonical_library = match std::fs::canonicalize(options.payload_directory.join("libroblox.so")) {
-        Ok(path) => path,
-        Err(_) => {
-            result.error = "cannot canonicalize approved payload library".to_string();
-            return result;
-        }
-    };
+    let canonical_library =
+        match std::fs::canonicalize(options.payload_directory.join("libroblox.so")) {
+            Ok(path) => path,
+            Err(_) => {
+                result.error = "cannot canonicalize approved payload library".to_string();
+                return result;
+            }
+        };
     let receipt = serde_json::json!({
         "schema_version": 1,
         "status": "approved",
@@ -536,14 +564,17 @@ pub fn validate_candidate_approval(
         .and_then(Value::as_str)
         .unwrap_or("");
     let generation = extract_generation(approval_ref, "approvals", &payload.payload_id, ".json");
-    let invalid_references = || "approved payload manifest has invalid approval references".to_string();
+    let invalid_references =
+        || "approved payload manifest has invalid approval references".to_string();
     let Some(generation) = generation else {
         return Err(invalid_references());
     };
-    if profile_ref
-        != format!("host_abi_profiles/{}-{generation}.json", payload.payload_id)
+    if profile_ref != format!("host_abi_profiles/{}-{generation}.json", payload.payload_id)
         || compatibility_ref
-            != format!("compatibility_profiles/{}-{generation}.json", payload.payload_id)
+            != format!(
+                "compatibility_profiles/{}-{generation}.json",
+                payload.payload_id
+            )
     {
         return Err(invalid_references());
     }
@@ -623,7 +654,11 @@ pub fn validate_candidate_approval(
         && str_eq(&receipt, "payload_sha256", &payload.metadata.library_sha256)
         && str_eq(&receipt, "payload_fingerprint", &fingerprint)
         && str_eq(&receipt, "profile_sha256", &profile_sha256)
-        && str_eq(&receipt, "compatibility_manifest_sha256", &compatibility_sha256)
+        && str_eq(
+            &receipt,
+            "compatibility_manifest_sha256",
+            &compatibility_sha256,
+        )
         && integrity::is_lower_hex(&canary_runtime_sha256, 64)
         && runtime_sha256 == canary_runtime_sha256
         && integrity::is_lower_hex(&runtime_build_id, 40)
@@ -632,7 +667,9 @@ pub fn validate_candidate_approval(
             .get("successful_runs")
             .map(|value| value.is_i64() || value.is_u64())
             .unwrap_or(false)
-        && attestation_list.map(|list| list.len() == 2).unwrap_or(false);
+        && attestation_list
+            .map(|list| list.len() == 2)
+            .unwrap_or(false);
     if !receipt_valid {
         return Err("approval receipt does not authorize exact payload evidence".to_string());
     }
@@ -689,10 +726,11 @@ pub fn validate_candidate_approval(
             return Err("canary attestation does not match approval evidence".to_string());
         }
     }
-    if receipt
-        .get("successful_runs")
-        .and_then(|value| value.as_i64().or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok())))
-        != Some(passed_runs)
+    if receipt.get("successful_runs").and_then(|value| {
+        value
+            .as_i64()
+            .or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok()))
+    }) != Some(passed_runs)
     {
         return Err("approval receipt does not match its canary runs".to_string());
     }
@@ -718,10 +756,8 @@ mod tests {
 
     impl TempTree {
         fn new(name: &str) -> TempTree {
-            let path = std::env::temp_dir().join(format!(
-                "tophat-approval-{name}-{}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("tophat-approval-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).unwrap();
             TempTree(path)
@@ -776,7 +812,10 @@ mod tests {
         verified
     }
 
-    fn write_profile_and_compatibility(dir: &Path, payload: &PayloadIntegrityResult) -> (PathBuf, PathBuf) {
+    fn write_profile_and_compatibility(
+        dir: &Path,
+        payload: &PayloadIntegrityResult,
+    ) -> (PathBuf, PathBuf) {
         let profile = serde_json::json!({
             "schema_version": 1,
             "payload_id": payload.payload_id,
@@ -829,9 +868,7 @@ mod tests {
         } else {
             PathBuf::new()
         };
-        let payload_directory = store_root
-            .join("payloads")
-            .join(&payload.payload_id);
+        let payload_directory = store_root.join("payloads").join(&payload.payload_id);
         let options = CandidateApprovalOptions {
             store_root: store_root.clone(),
             payload_directory,
@@ -877,7 +914,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&result.receipt).unwrap().permissions().mode();
+            let mode = std::fs::metadata(&result.receipt)
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o444);
         }
         let activation = activation_for(&result, &fixture.payload.payload_id);
@@ -897,8 +937,7 @@ mod tests {
         assert_eq!(receipt["successful_runs"], 1);
         let activation = activation_for(&result, &fixture.payload.payload_id);
         assert!(
-            validate_candidate_approval(&fixture.store_root, &activation, &fixture.payload)
-                .is_ok()
+            validate_candidate_approval(&fixture.store_root, &activation, &fixture.payload).is_ok()
         );
     }
 
@@ -927,8 +966,10 @@ mod tests {
         }
         write(&result.receipt, b"{\"status\":\"approved\"}");
         let activation = activation_for(&result, &fixture.payload.payload_id);
-        assert!(validate_candidate_approval(&fixture.store_root, &activation, &fixture.payload)
-            .is_err());
+        assert!(
+            validate_candidate_approval(&fixture.store_root, &activation, &fixture.payload)
+                .is_err()
+        );
     }
 
     #[test]
@@ -949,7 +990,9 @@ mod tests {
         })
         .to_string()
         .into_bytes();
-        assert!(validate_candidate_approval(&fixture.store_root, &activation, &fixture.payload)
-            .is_err());
+        assert!(
+            validate_candidate_approval(&fixture.store_root, &activation, &fixture.payload)
+                .is_err()
+        );
     }
 }

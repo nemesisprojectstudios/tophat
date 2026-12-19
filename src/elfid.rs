@@ -184,9 +184,8 @@ impl ElfFile {
                 .checked_add((index * self.program_entry_size) as u64)
                 .ok_or_else(|| format!("{} has invalid program headers", self.display))?;
             let mut raw = vec![0u8; self.program_entry_size];
-            self.read_at(offset, &mut raw).map_err(|_| {
-                format!("{} is not a well-formed ELF object", self.display)
-            })?;
+            self.read_at(offset, &mut raw)
+                .map_err(|_| format!("{} is not a well-formed ELF object", self.display))?;
             let uint = |bytes: &[u8]| self.uint(bytes);
             let header = if self.is_64 {
                 ProgramHeader {
@@ -286,10 +285,7 @@ impl ElfFile {
 
     fn read_section_data(&self, header: &SectionHeader) -> Result<Vec<u8>, String> {
         if header.size > 64 * 1024 * 1024 {
-            return Err(format!(
-                "{} section is too large to inspect",
-                self.display
-            ));
+            return Err(format!("{} section is too large to inspect", self.display));
         }
         let mut data = vec![0u8; header.size as usize];
         self.read_at(header.offset, &mut data)?;
@@ -320,7 +316,9 @@ impl ElfFile {
     }
 
     pub fn has_section(&self, name: &str) -> bool {
-        self.section_names().iter().any(|candidate| candidate == name)
+        self.section_names()
+            .iter()
+            .any(|candidate| candidate == name)
     }
 
     /// Defined (non-undefined) dynamic symbols, as exported names.
@@ -331,9 +329,7 @@ impl ElfFile {
                 continue;
             };
             let symbol_size = if self.is_64 { 24 } else { 16 };
-            if header.section_type != SHT_DYNSYM
-                || header.entry_size < symbol_size as u64
-            {
+            if header.section_type != SHT_DYNSYM || header.entry_size < symbol_size as u64 {
                 continue;
             }
             let Some(strings_header) = self.section_header(header.link as usize) else {
@@ -346,24 +342,15 @@ impl ElfFile {
             let mut raw = vec![0u8; header.entry_size as usize];
             for symbol_index in 0..count {
                 if self
-                    .read_at(
-                        header.offset + symbol_index * header.entry_size,
-                        &mut raw,
-                    )
+                    .read_at(header.offset + symbol_index * header.entry_size, &mut raw)
                     .is_err()
                 {
                     break;
                 }
                 let (name_offset, section_index) = if self.is_64 {
-                    (
-                        self.uint(&raw[0..4]) as u32,
-                        self.uint(&raw[6..8]) as u16,
-                    )
+                    (self.uint(&raw[0..4]) as u32, self.uint(&raw[6..8]) as u16)
                 } else {
-                    (
-                        self.uint(&raw[0..4]) as u32,
-                        self.uint(&raw[14..16]) as u16,
-                    )
+                    (self.uint(&raw[0..4]) as u32, self.uint(&raw[14..16]) as u16)
                 };
                 if name_offset == 0 || section_index == SHN_UNDEF {
                     continue;
@@ -475,7 +462,7 @@ pub(crate) fn synthetic_elf64_for_tests(build_id: &[u8]) -> Vec<u8> {
     bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
     bytes[4] = 2; // ELFCLASS64
     bytes[5] = 1; // little endian
-    // note section data lives right after the ELF header
+                  // note section data lives right after the ELF header
     let note_offset = 64usize;
     let mut note = Vec::new();
     note.extend_from_slice(&4u32.to_le_bytes()); // namesz
@@ -508,10 +495,8 @@ mod tests {
     use super::*;
 
     fn write_temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "tophat-elfid-{name}-{}.elf",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("tophat-elfid-{name}-{}.elf", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         path
     }
@@ -587,8 +572,7 @@ mod tests {
         // ELF with a note section that carries a different note type
         let mut bytes = synthetic_elf64_for_tests(&[0xabu8; 20]);
         let note_type_offset = 64 + 8;
-        bytes[note_type_offset..note_type_offset + 4]
-            .copy_from_slice(&1u32.to_le_bytes()); // NT_VERSION, not build ID
+        bytes[note_type_offset..note_type_offset + 4].copy_from_slice(&1u32.to_le_bytes()); // NT_VERSION, not build ID
         let path = write_temp("wrong-type", &bytes);
         assert!(read_elf_build_id(&path)
             .unwrap_err()

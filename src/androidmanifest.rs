@@ -36,11 +36,15 @@ struct Chunk {
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn read_chunk(bytes: &[u8], offset: usize) -> Option<Chunk> {
@@ -115,10 +119,8 @@ fn parse_string_pool(
             .ok_or_else(|| "Android string pool offset is invalid".to_string())?;
         let mut cursor = 0usize;
         let value = if utf8 {
-            let _character_length =
-                read_utf8_length(storage, &mut cursor).ok_or_else(|| {
-                    "Android UTF-8 string is malformed".to_string()
-                })?;
+            let _character_length = read_utf8_length(storage, &mut cursor)
+                .ok_or_else(|| "Android UTF-8 string is malformed".to_string())?;
             let byte_length = read_utf8_length(storage, &mut cursor)
                 .ok_or_else(|| "Android UTF-8 string is malformed".to_string())?;
             if cursor > storage.len()
@@ -198,12 +200,18 @@ pub fn parse_android_manifest(binary_xml: &[u8]) -> AndroidManifestIdentity {
                 result.error = malformed();
                 return result;
             }
-            let (Some(tag_index), Some(attribute_start), Some(attribute_size), Some(attribute_count)) = (
+            let (
+                Some(tag_index),
+                Some(attribute_start),
+                Some(attribute_size),
+                Some(attribute_count),
+            ) = (
                 u32_at(binary_xml, offset + 20),
                 u16_at(binary_xml, offset + 24),
                 u16_at(binary_xml, offset + 26),
                 u16_at(binary_xml, offset + 28),
-            ) else {
+            )
+            else {
                 result.error = malformed();
                 return result;
             };
@@ -434,7 +442,10 @@ mod tests {
         // manifest element without attributes
         let document = build_manifest(true, &[]);
         let identity = parse_android_manifest(&document);
-        assert_eq!(identity.error, "Android manifest has no package or versionCode");
+        assert_eq!(
+            identity.error,
+            "Android manifest has no package or versionCode"
+        );
         // truncated document
         let document = build_manifest(true, &[]);
         assert!(!parse_android_manifest(&document[..10]).is_ok());

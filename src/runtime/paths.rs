@@ -96,21 +96,16 @@ impl RuntimePaths {
         let working_directory = working_directory
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
-        let sober_data_root = home
-            .join(".var/app/org.vinegarhq.Sober/data/sober");
-        let sober_cache_root = home
-            .join(".var/app/org.vinegarhq.Sober/cache/sober");
+        let sober_data_root = home.join(".var/app/org.vinegarhq.Sober/data/sober");
+        let sober_cache_root = home.join(".var/app/org.vinegarhq.Sober/cache/sober");
         let config_root = if environment.has_non_empty("TOPHAT_CONFIG_ROOT") {
             PathBuf::from(environment.get_or("TOPHAT_CONFIG_ROOT", ""))
         } else {
             xdg_home(environment, "XDG_CONFIG_HOME", &home.join(".config")).join("Tophat")
         };
-        let xdg_data_home =
-            xdg_home(environment, "XDG_DATA_HOME", &home.join(".local/share"));
-        let xdg_cache_home =
-            xdg_home(environment, "XDG_CACHE_HOME", &home.join(".cache"));
-        let xdg_state_home =
-            xdg_home(environment, "XDG_STATE_HOME", &home.join(".local/state"));
+        let xdg_data_home = xdg_home(environment, "XDG_DATA_HOME", &home.join(".local/share"));
+        let xdg_cache_home = xdg_home(environment, "XDG_CACHE_HOME", &home.join(".cache"));
+        let xdg_state_home = xdg_home(environment, "XDG_STATE_HOME", &home.join(".local/state"));
         let data_root = if environment.has_non_empty("TOPHAT_DATA_ROOT") {
             PathBuf::from(environment.get_or("TOPHAT_DATA_ROOT", ""))
         } else {
@@ -141,12 +136,11 @@ impl RuntimePaths {
                 &data_root.join("asset_overlay"),
             )
         };
-        let texture_override_dir =
-            if environment.has_non_empty("TOPHAT_TEXTURE_OVERRIDE_DIR") {
-                PathBuf::from(environment.get_or("TOPHAT_TEXTURE_OVERRIDE_DIR", ""))
-            } else {
-                config_root.join("textures")
-            };
+        let texture_override_dir = if environment.has_non_empty("TOPHAT_TEXTURE_OVERRIDE_DIR") {
+            PathBuf::from(environment.get_or("TOPHAT_TEXTURE_OVERRIDE_DIR", ""))
+        } else {
+            config_root.join("textures")
+        };
         let payloads_root = store_root.join("payloads");
         let downloads_root = cache_root.join("downloads");
         let logs_root = state_root.join("Logs");
@@ -197,11 +191,7 @@ impl RuntimePaths {
     }
 
     pub fn default_sober_aware_path(&self, sober_path: &Path, fallback_path: &Path) -> PathBuf {
-        Self::default_sober_aware_path_static(
-            self.use_real_sober_paths,
-            sober_path,
-            fallback_path,
-        )
+        Self::default_sober_aware_path_static(self.use_real_sober_paths, sober_path, fallback_path)
     }
 
     pub fn custom_font_dir(&self) -> PathBuf {
@@ -221,10 +211,7 @@ impl RuntimePaths {
         if Self::exists(&self.working_directory.join(&relative)) {
             return relative;
         }
-        self.default_sober_aware_path(
-            &self.sober_data_root.join("assets/content"),
-            &relative,
-        )
+        self.default_sober_aware_path(&self.sober_data_root.join("assets/content"), &relative)
     }
 
     pub fn exists(path: &Path) -> bool {
@@ -266,16 +253,19 @@ impl RuntimePaths {
             result.error = "active payload manifest is not valid JSON".to_string();
             return result;
         }
-        let schema_ok = manifest
-            .get("schema_version")
-            .and_then(|value| value.as_i64().or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok())))
-            == Some(1);
+        let schema_ok = manifest.get("schema_version").and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok()))
+        }) == Some(1);
         let payload_id = manifest.get("payload_id").and_then(Value::as_str);
         let payload_path = manifest.get("payload_path").and_then(Value::as_str);
         let version_name = manifest.get("version_name").and_then(Value::as_str);
-        let version_code = manifest
-            .get("version_code")
-            .and_then(|value| value.as_i64().or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok())));
+        let version_code = manifest.get("version_code").and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok()))
+        });
         let build_id = manifest.get("elf_build_id").and_then(Value::as_str);
         if !schema_ok
             || payload_id.is_none()
@@ -287,8 +277,11 @@ impl RuntimePaths {
             result.error = "active payload manifest has an unsupported schema".to_string();
             return result;
         }
-        let (payload_id, payload_path, build_id) =
-            (payload_id.unwrap(), payload_path.unwrap(), build_id.unwrap());
+        let (payload_id, payload_path, build_id) = (
+            payload_id.unwrap(),
+            payload_path.unwrap(),
+            build_id.unwrap(),
+        );
         let version_code = version_code.unwrap();
         let expected_id = format!("{version_code}-{build_id}");
         let relative = Path::new(payload_path);
@@ -378,24 +371,41 @@ impl RuntimePaths {
                 result.active = false;
                 return result;
             };
-            let (Some(compatibility), Some(profile), Some(receipt)) = (
-                compatibility.as_str(),
-                profile.as_str(),
-                receipt.as_str(),
-            ) else {
+            let (Some(compatibility), Some(profile), Some(receipt)) =
+                (compatibility.as_str(), profile.as_str(), receipt.as_str())
+            else {
                 result.error =
                     "active payload approval references must be a complete string set".to_string();
                 result.active = false;
                 return result;
             };
-            let compatibility_generation =
-                approval_generation(Path::new(compatibility), "compatibility_profiles", payload_id, &mut result.error);
-            let profile_generation =
-                approval_generation(Path::new(profile), "host_abi_profiles", payload_id, &mut result.error);
-            let receipt_generation =
-                approval_generation(Path::new(receipt), "approvals", payload_id, &mut result.error);
-            let (Some(compatibility_generation), Some(profile_generation), Some(receipt_generation)) =
-                (compatibility_generation, profile_generation, receipt_generation)
+            let compatibility_generation = approval_generation(
+                Path::new(compatibility),
+                "compatibility_profiles",
+                payload_id,
+                &mut result.error,
+            );
+            let profile_generation = approval_generation(
+                Path::new(profile),
+                "host_abi_profiles",
+                payload_id,
+                &mut result.error,
+            );
+            let receipt_generation = approval_generation(
+                Path::new(receipt),
+                "approvals",
+                payload_id,
+                &mut result.error,
+            );
+            let (
+                Some(compatibility_generation),
+                Some(profile_generation),
+                Some(receipt_generation),
+            ) = (
+                compatibility_generation,
+                profile_generation,
+                receipt_generation,
+            )
             else {
                 if result.error.is_empty() {
                     result.error =
@@ -477,7 +487,10 @@ fn approval_generation(
     payload_id: &str,
     error: &mut String,
 ) -> Option<String> {
-    let filename = relative.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let filename = relative
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
     let prefix = format!("{payload_id}-");
     let valid_shape = !relative.is_absolute()
         && relative.parent() == Some(Path::new(directory_name))
@@ -524,8 +537,7 @@ fn resolve_approval_file(
     }
     let approval_directory = store_root.join(directory_name);
     if !is_real_dir_nofollow(&approval_directory) {
-        *error =
-            "active payload approval directory is missing, invalid, or a symlink".to_string();
+        *error = "active payload approval directory is missing, invalid, or a symlink".to_string();
         return Err(error.clone());
     }
     let Ok(canonical_root) = std::fs::canonicalize(store_root) else {
@@ -568,19 +580,19 @@ pub fn export_runtime_path_environment(paths: &RuntimePaths) -> Result<(), Strin
         &paths.android_cache_root,
         &paths.asset_overlay_dir,
     ] {
-        RuntimePaths::ensure_directory(directory)
-            .map_err(|_| format!("cannot create resolved runtime path: {}", directory.display()))?;
-    }
-    if let Some(parent) = paths.vulkan_shader_cache_file.parent() {
-        RuntimePaths::ensure_directory(parent).map_err(|_| {
-            format!("cannot create resolved runtime path: {}", parent.display())
+        RuntimePaths::ensure_directory(directory).map_err(|_| {
+            format!(
+                "cannot create resolved runtime path: {}",
+                directory.display()
+            )
         })?;
     }
+    if let Some(parent) = paths.vulkan_shader_cache_file.parent() {
+        RuntimePaths::ensure_directory(parent)
+            .map_err(|_| format!("cannot create resolved runtime path: {}", parent.display()))?;
+    }
     set_environment_default("TOPHAT_RUNTIME_ROOT", &paths.android_runtime_root)?;
-    set_environment_default(
-        "TOPHAT_ANDROID_CACHE_HOST_ROOT",
-        &paths.android_cache_root,
-    )?;
+    set_environment_default("TOPHAT_ANDROID_CACHE_HOST_ROOT", &paths.android_cache_root)?;
     set_environment_default(
         "TOPHAT_VULKAN_SHADER_CACHE_HOST_PATH",
         &paths.vulkan_shader_cache_file,
@@ -597,14 +609,18 @@ struct ManagedPayloadBinding {
     directory: bool,
 }
 
-fn resolve_managed_payload_binding(
-    binding: &mut ManagedPayloadBinding,
-) -> Result<(), String> {
+fn resolve_managed_payload_binding(binding: &mut ManagedPayloadBinding) -> Result<(), String> {
     let target_status = std::fs::symlink_metadata(&binding.target);
     let expected_type = if binding.directory {
-        target_status.as_ref().map(|status| status.is_dir()).unwrap_or(false)
+        target_status
+            .as_ref()
+            .map(|status| status.is_dir())
+            .unwrap_or(false)
     } else {
-        target_status.as_ref().map(|status| status.is_file()).unwrap_or(false)
+        target_status
+            .as_ref()
+            .map(|status| status.is_file())
+            .unwrap_or(false)
     };
     if !expected_type {
         return Err(format!(
@@ -734,11 +750,8 @@ pub fn prepare_managed_payload_working_directory(
     for binding in &bindings {
         publish_managed_payload_binding(binding)?;
     }
-    std::env::set_current_dir(&paths.data_root).map_err(|e| {
-        format!(
-            "cannot activate managed payload working directory: {e}"
-        )
-    })?;
+    std::env::set_current_dir(&paths.data_root)
+        .map_err(|e| format!("cannot activate managed payload working directory: {e}"))?;
     Ok(())
 }
 
@@ -943,14 +956,13 @@ mod tests {
             PathBuf::from("/payload/assets/content")
         );
         assert_eq!(
-            resolve_adjacent_roblox_asset_path(
-                Path::new("lib/libroblox.so"),
-                Path::new("/work")
-            ),
+            resolve_adjacent_roblox_asset_path(Path::new("lib/libroblox.so"), Path::new("/work")),
             PathBuf::from("/work/lib/assets/content")
         );
-        assert!(resolve_adjacent_roblox_asset_path(Path::new(""), Path::new("/work"))
-            .as_os_str()
-            .is_empty());
+        assert!(
+            resolve_adjacent_roblox_asset_path(Path::new(""), Path::new("/work"))
+                .as_os_str()
+                .is_empty()
+        );
     }
 }

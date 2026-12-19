@@ -18,7 +18,9 @@ use crate::apksig;
 use crate::approval;
 use crate::catalog::SupportedPayloadProfile;
 use crate::elfid::{self, ElfFile};
-use crate::integrity::{self, GUEST_APK_SPLIT_NAME, GUEST_SPLIT_APK_FILE, GUEST_SPLIT_APK_HASH_KEY};
+use crate::integrity::{
+    self, GUEST_APK_SPLIT_NAME, GUEST_SPLIT_APK_FILE, GUEST_SPLIT_APK_HASH_KEY,
+};
 use crate::provider::GUEST_ABI;
 use crate::ziparchive;
 
@@ -89,7 +91,9 @@ fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).mode(0o600);
+        options
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .mode(0o600);
     }
     let mut file = options
         .open(path)
@@ -128,10 +132,7 @@ fn copy_regular(source: &Path, destination: &Path) -> Result<(), String> {
         .map_err(|_| "cannot snapshot APK candidate".to_string())
 }
 
-fn collect_candidates(
-    archives: &[PathBuf],
-    directory: &Path,
-) -> Result<Vec<PathBuf>, String> {
+fn collect_candidates(archives: &[PathBuf], directory: &Path) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(directory)
         .map_err(|_| "cannot create APK candidate directory".to_string())?;
     let mut candidates = Vec::new();
@@ -258,13 +259,12 @@ fn common_trusted_certificates(
     split: &Path,
     trusted: &[String],
 ) -> Result<Vec<String>, String> {
-    let base_signature = apksig::verify_apk(base)
-        .map_err(|error| format!("base APK signature: {error}"))?;
+    let base_signature =
+        apksig::verify_apk(base).map_err(|error| format!("base APK signature: {error}"))?;
     let split_signature = if base == split {
         base_signature.clone()
     } else {
-        apksig::verify_apk(split)
-            .map_err(|error| format!("{GUEST_ABI} APK signature: {error}"))?
+        apksig::verify_apk(split).map_err(|error| format!("{GUEST_ABI} APK signature: {error}"))?
     };
     let accepted: Vec<String> = base_signature
         .iter()
@@ -301,7 +301,9 @@ fn validate_elf(path: &Path) -> Result<String, String> {
     let exports = elf.dynamic_exports();
     for required in REQUIRED_EXPORTS {
         if !exports.iter().any(|export| export == required) {
-            return Err(format!("libroblox.so is missing required export: {required}"));
+            return Err(format!(
+                "libroblox.so is missing required export: {required}"
+            ));
         }
     }
     match elf.build_id() {
@@ -349,9 +351,7 @@ pub fn prepare_payload_from_archives(
     };
     let base = candidates
         .iter()
-        .find(|candidate| {
-            candidate.identity.split_name.is_empty() && candidate.has_assets
-        });
+        .find(|candidate| candidate.identity.split_name.is_empty() && candidate.has_assets);
     let split = candidates.iter().find(|candidate| {
         candidate.has_guest_library
             && (candidate.identity.split_name == GUEST_APK_SPLIT_NAME
@@ -410,9 +410,7 @@ pub fn prepare_payload_from_archives(
             return result;
         }
     };
-    let has_webrtc = split_entries
-        .iter()
-        .any(|entry| entry.name == webrtc_entry);
+    let has_webrtc = split_entries.iter().any(|entry| entry.name == webrtc_entry);
     if has_webrtc {
         if let Err(error) = ziparchive::extract_zip_entry(
             &split.path,
@@ -558,10 +556,8 @@ mod tests {
 
     impl TempDir {
         fn new(name: &str) -> TempDir {
-            let path = std::env::temp_dir().join(format!(
-                "tophat-bundle-{name}-{}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("tophat-bundle-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).unwrap();
             TempDir(path)
@@ -592,7 +588,11 @@ mod tests {
         let trusted = trusted_certificates_from(&path).unwrap();
         assert_eq!(trusted, vec!["a".repeat(64)]);
 
-        std::fs::write(&path, serde_json::json!({ "schema_version": 2 }).to_string()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::json!({ "schema_version": 2 }).to_string(),
+        )
+        .unwrap();
         assert_eq!(
             trusted_certificates_from(&path).unwrap_err(),
             "Roblox signing trust manifest is invalid"
@@ -729,7 +729,8 @@ mod tests {
             bytes[header..header + 4].copy_from_slice(&name_offsets[index].to_le_bytes());
             bytes[header + 4..header + 8].copy_from_slice(&section.section_type.to_le_bytes());
             bytes[header + 24..header + 32].copy_from_slice(&offsets[index].to_le_bytes());
-            bytes[header + 32..header + 40].copy_from_slice(&(section.data.len() as u64).to_le_bytes());
+            bytes[header + 32..header + 40]
+                .copy_from_slice(&(section.data.len() as u64).to_le_bytes());
             bytes[header + 40..header + 44].copy_from_slice(&section.link.to_le_bytes());
             bytes[header + 56..header + 64].copy_from_slice(&section.entry_size.to_le_bytes());
         }
@@ -749,8 +750,11 @@ mod tests {
     fn validate_elf_accepts_valid_library() {
         let temp = TempDir::new("elf-valid");
         let path = temp.0.join("libroblox.so");
-        std::fs::write(&path, synthetic_library(&REQUIRED_EXPORTS, elfid::GUEST_ELF_MACHINE))
-            .unwrap();
+        std::fs::write(
+            &path,
+            synthetic_library(&REQUIRED_EXPORTS, elfid::GUEST_ELF_MACHINE),
+        )
+        .unwrap();
         let build_id = validate_elf(&path).unwrap();
         assert_eq!(build_id, "ab".repeat(20));
     }
@@ -760,16 +764,17 @@ mod tests {
         let temp = TempDir::new("elf-invalid");
         let path = temp.0.join("libroblox.so");
         // missing one required export
-        std::fs::write(&path, synthetic_library(&REQUIRED_EXPORTS[1..], elfid::GUEST_ELF_MACHINE))
-            .unwrap();
+        std::fs::write(
+            &path,
+            synthetic_library(&REQUIRED_EXPORTS[1..], elfid::GUEST_ELF_MACHINE),
+        )
+        .unwrap();
         assert!(validate_elf(&path)
             .unwrap_err()
             .contains("missing required export: JNI_OnLoad"));
         // wrong machine
         std::fs::write(&path, synthetic_library(&REQUIRED_EXPORTS, 40)).unwrap(); // EM_ARM
-        assert!(validate_elf(&path)
-            .unwrap_err()
-            .contains("is not a"));
+        assert!(validate_elf(&path).unwrap_err().contains("is not a"));
         // not an ELF at all
         std::fs::write(&path, b"not an elf").unwrap();
         assert_eq!(

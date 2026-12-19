@@ -118,8 +118,7 @@ fn parse_signing_block(bytes: &[u8]) -> Result<SigningBlock, String> {
     let central_directory = u32_at(bytes, eocd + 16) as usize;
     if central_directory < 32
         || central_directory > eocd
-        || bytes.get(central_directory - 16..central_directory)
-            != Some(SIGNING_MAGIC.as_slice())
+        || bytes.get(central_directory - 16..central_directory) != Some(SIGNING_MAGIC.as_slice())
     {
         return Err("APK has no Signature Scheme v2/v3 block".to_string());
     }
@@ -168,9 +167,7 @@ fn parse_signing_block(bytes: &[u8]) -> Result<SigningBlock, String> {
         *slot = Some(value);
         cursor += pair_size as usize;
     }
-    if cursor != pairs_end
-        || (block.v2.is_none() && block.v3.is_none() && block.v31.is_none())
-    {
+    if cursor != pairs_end || (block.v2.is_none() && block.v3.is_none() && block.v31.is_none()) {
         return Err("APK has no supported signing scheme".to_string());
     }
     Ok(block)
@@ -245,7 +242,9 @@ fn parse_id_sequence<'a>(sequence: &'a [u8]) -> Result<Vec<IdBytes<'a>>, String>
             .length_prefixed()
             .ok_or("APK signer record is malformed")?;
         let mut fields = Reader::new(record);
-        let id = fields.u32_value().ok_or("APK signer algorithm record is malformed")?;
+        let id = fields
+            .u32_value()
+            .ok_or("APK signer algorithm record is malformed")?;
         let bytes = fields
             .length_prefixed()
             .ok_or("APK signer algorithm record is malformed")?;
@@ -495,8 +494,12 @@ fn verify_signer(
         .length_prefixed()
         .ok_or("APK signer has no signed data")?;
     let (minimum_sdk, maximum_sdk) = if v3 {
-        let min = signer_reader.u32_value().ok_or("APK v3 signer SDK range is invalid")?;
-        let max = signer_reader.u32_value().ok_or("APK v3 signer SDK range is invalid")?;
+        let min = signer_reader
+            .u32_value()
+            .ok_or("APK v3 signer SDK range is invalid")?;
+        let max = signer_reader
+            .u32_value()
+            .ok_or("APK v3 signer SDK range is invalid")?;
         if min > max {
             return Err("APK v3 signer SDK range is invalid".to_string());
         }
@@ -582,8 +585,7 @@ fn verify_signer(
     verify_signed_data(signed_data, signature, algorithm, public_key_bytes)?;
 
     let calculated = compute_content_digest_for(algorithm, bytes, block)?;
-    if expected_digest.len() != calculated.len()
-        || !bool::from(expected_digest.ct_eq(&calculated))
+    if expected_digest.len() != calculated.len() || !bool::from(expected_digest.ct_eq(&calculated))
     {
         return Err("APK content digest verification failed".to_string());
     }
@@ -605,9 +607,7 @@ fn verify_signer(
             .map_err(|_| "APK signer certificate is malformed".to_string())?;
         if first {
             if certificate.public_key().raw != public_key_bytes {
-                return Err(
-                    "APK signer public key does not match its certificate".to_string()
-                );
+                return Err("APK signer public key does not match its certificate".to_string());
             }
             first = false;
             leaf_hash = Some(hex_encode(&Sha256::digest(encoded)));
@@ -865,12 +865,20 @@ mod tests {
         let signature = private
             .sign(rsa::Pkcs1v15Sign::new::<Sha256>(), &hashed)
             .unwrap();
-        verify_signed_data(signed_data, &signature, Algorithm::RsaPkcs1Sha256, &spki_der)
-            .unwrap();
-        assert!(
-            verify_signed_data(b"tampered data", &signature, Algorithm::RsaPkcs1Sha256, &spki_der)
-                .is_err()
-        );
+        verify_signed_data(
+            signed_data,
+            &signature,
+            Algorithm::RsaPkcs1Sha256,
+            &spki_der,
+        )
+        .unwrap();
+        assert!(verify_signed_data(
+            b"tampered data",
+            &signature,
+            Algorithm::RsaPkcs1Sha256,
+            &spki_der
+        )
+        .is_err());
     }
 
     #[test]
@@ -883,11 +891,13 @@ mod tests {
         let spki_der = spki(&[&OID_RSA[..]], public.to_pkcs1_der().unwrap().as_bytes());
         let signed_data = b"PSS signed data";
         let hashed = Sha256::digest(signed_data);
-        let signature =
-            Pss::new::<Sha256>().sign(Some(&mut rng), &private, &hashed).unwrap();
+        let signature = Pss::new::<Sha256>()
+            .sign(Some(&mut rng), &private, &hashed)
+            .unwrap();
         verify_signed_data(signed_data, &signature, Algorithm::RsaPssSha256, &spki_der).unwrap();
         assert!(
-            verify_signed_data(b"tampered", &signature, Algorithm::RsaPssSha256, &spki_der).is_err()
+            verify_signed_data(b"tampered", &signature, Algorithm::RsaPssSha256, &spki_der)
+                .is_err()
         );
     }
 
@@ -905,12 +915,20 @@ mod tests {
         let hashed = Sha256::digest(signed_data);
         let signature: p256::ecdsa::Signature = signing.sign_prehash(&hashed).unwrap();
         let der = signature.to_der();
-        verify_signed_data(signed_data, der.as_bytes(), Algorithm::EcdsaSha256, &spki_der)
-            .unwrap();
-        assert!(
-            verify_signed_data(b"tampered", der.as_bytes(), Algorithm::EcdsaSha256, &spki_der)
-                .is_err()
-        );
+        verify_signed_data(
+            signed_data,
+            der.as_bytes(),
+            Algorithm::EcdsaSha256,
+            &spki_der,
+        )
+        .unwrap();
+        assert!(verify_signed_data(
+            b"tampered",
+            der.as_bytes(),
+            Algorithm::EcdsaSha256,
+            &spki_der
+        )
+        .is_err());
     }
 
     fn build_signed_data(cert_der: &[u8], digest: &[u8]) -> Vec<u8> {
@@ -950,8 +968,7 @@ mod tests {
         let certified = rcgen::generate_simple_self_signed(["localhost".to_string()]).unwrap();
         let cert_der = certified.cert.der().to_vec();
         let signing =
-            p256::ecdsa::SigningKey::from_pkcs8_der(&certified.key_pair.serialize_der())
-                .unwrap();
+            p256::ecdsa::SigningKey::from_pkcs8_der(&certified.key_pair.serialize_der()).unwrap();
         let verifying = p256::ecdsa::VerifyingKey::from(&signing);
         let spki_der = spki(
             &[&OID_EC_PUBLIC_KEY[..], &OID_P256[..]],

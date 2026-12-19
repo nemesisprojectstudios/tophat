@@ -6,9 +6,7 @@
 //! unavailable until the presence resolver is connected. Host environment
 //! overrides use Tophat's TOPHAT_* names; ROBLOX_LIB_PATH is kept for the guest.
 
-use super::launch::{
-    parse_roblox_experience_launch_json, RobloxExperienceLaunchRequest,
-};
+use super::launch::{parse_roblox_experience_launch_json, RobloxExperienceLaunchRequest};
 use super::launch_uri::parse_roblox_launch_uri;
 use crate::provider::GUEST_ABI;
 use crate::status::Status;
@@ -147,8 +145,7 @@ fn parse_launch_link(
     let link = if let Some(code) = server_share_link_code(argument) {
         let Some(resolver) = resolver else {
             return Err(
-                "cannot open Roblox share link: share link resolution is unavailable"
-                    .to_string(),
+                "cannot open Roblox share link: share link resolution is unavailable".to_string(),
             );
         };
         match resolver.resolve_share_link(&code) {
@@ -169,10 +166,7 @@ fn parse_launch_link(
     let status = parse_roblox_launch_uri(link, None, request);
     secure_erase(&mut resolved);
     if !status.is_ok() {
-        return Err(format!(
-            "invalid Roblox launch URI: {}",
-            status.message()
-        ));
+        return Err(format!("invalid Roblox launch URI: {}", status.message()));
     }
     Ok(())
 }
@@ -184,9 +178,7 @@ fn read_option_value(
     value: &mut String,
     error: &mut String,
 ) -> bool {
-    if *index + 1 >= args.len()
-        || args[*index + 1].is_empty()
-        || args[*index + 1].starts_with("--")
+    if *index + 1 >= args.len() || args[*index + 1].is_empty() || args[*index + 1].starts_with("--")
     {
         *error = format!("missing value for {option}");
         return false;
@@ -320,8 +312,7 @@ pub fn parse_command_line(
                     return result;
                 }
                 let mut request = RobloxExperienceLaunchRequest::default();
-                if let Err(error) =
-                    parse_launch_link(&argument, share_link_resolver, &mut request)
+                if let Err(error) = parse_launch_link(&argument, share_link_resolver, &mut request)
                 {
                     result.error = error;
                     result.launch_link_rejected = true;
@@ -359,10 +350,7 @@ pub fn parse_command_line(
     result
 }
 
-pub fn scrub_command_line_launch_arguments(
-    options: &mut CommandLineOptions,
-    args: &mut [String],
-) {
+pub fn scrub_command_line_launch_arguments(options: &mut CommandLineOptions, args: &mut [String]) {
     if options.raw_launch_argument.is_empty() {
         return;
     }
@@ -380,27 +368,21 @@ pub fn command_line_environment(
 ) -> Result<Vec<(&'static str, String)>, String> {
     let mut values = Vec::new();
     if let Some(enabled) = options.vr_enabled {
-        values.push(("TOPHAT_VR_ENABLED", if enabled { "1" } else { "0" }.to_string()));
+        values.push((
+            "TOPHAT_VR_ENABLED",
+            if enabled { "1" } else { "0" }.to_string(),
+        ));
     }
     if !options.roblox_library_path.is_empty() {
-        values.push((
-            "ROBLOX_LIB_PATH",
-            options.roblox_library_path.clone(),
-        ));
+        values.push(("ROBLOX_LIB_PATH", options.roblox_library_path.clone()));
     }
     if !options.graphics_backend.is_empty() {
-        values.push((
-            "TOPHAT_GRAPHICS_BACKEND",
-            options.graphics_backend.clone(),
-        ));
+        values.push(("TOPHAT_GRAPHICS_BACKEND", options.graphics_backend.clone()));
     }
     if !options.profile_trace_path.is_empty() {
         let path = std::path::absolute(&options.profile_trace_path)
             .map_err(|_| "could not resolve --profile path".to_string())?;
-        values.push((
-            "TOPHAT_PROFILE_TRACE",
-            path.to_string_lossy().into_owned(),
-        ));
+        values.push(("TOPHAT_PROFILE_TRACE", path.to_string_lossy().into_owned()));
     }
     match options.window_mode {
         WindowMode::Headless => values.push(("TOPHAT_HEADLESS", "1".to_string())),
@@ -559,10 +541,16 @@ mod tests {
             Some(&Resolver),
         );
         assert!(parsed.is_ok(), "{}", parsed.error);
-        assert!(parsed.options.launch_request_json.contains("\"placeId\":42"));
+        assert!(parsed
+            .options
+            .launch_request_json
+            .contains("\"placeId\":42"));
 
         let unavailable = parse_command_line(
-            &args(&["tophat", "roblox://navigation/share_links?type=server&code=abc-123"]),
+            &args(&[
+                "tophat",
+                "roblox://navigation/share_links?type=server&code=abc-123",
+            ]),
             None,
         );
         assert!(unavailable.launch_link_rejected);

@@ -515,7 +515,6 @@ impl PayloadStore {
     }
 }
 
-
 /// Nightcap's ActivationManifest JSON, including the activation timestamp.
 fn activation_manifest_json(payload: &integrity::PayloadIntegrityResult) -> String {
     let epoch = std::time::SystemTime::now()
@@ -724,18 +723,17 @@ fn quarantine_payload_collision(
     }
     let read_only_directory = std::fs::symlink_metadata(payload)
         .map(|metadata| {
-            metadata.is_dir()
-                && {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        metadata.permissions().mode() & 0o200 == 0
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        metadata.permissions().readonly()
-                    }
+            metadata.is_dir() && {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    metadata.permissions().mode() & 0o200 == 0
                 }
+                #[cfg(not(unix))]
+                {
+                    metadata.permissions().readonly()
+                }
+            }
         })
         .unwrap_or(false);
     if read_only_directory {
@@ -963,7 +961,10 @@ mod tests {
         assert_eq!(document["elf_build_id"], HEX_C);
         assert!(document["payload_sha256"].is_string());
         assert!(document["activated_at_epoch"].is_number());
-        assert_eq!(document["payload_path"], format!("payloads/{}", result.payload_id));
+        assert_eq!(
+            document["payload_path"],
+            format!("payloads/{}", result.payload_id)
+        );
     }
 
     #[test]

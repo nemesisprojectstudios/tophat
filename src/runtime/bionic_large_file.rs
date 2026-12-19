@@ -10,11 +10,7 @@ use std::os::fd::RawFd;
 
 pub type BionicOff64 = i64;
 
-pub fn bionic_pread64(
-    fd: RawFd,
-    buffer: &mut [u8],
-    offset: BionicOff64,
-) -> io::Result<usize> {
+pub fn bionic_pread64(fd: RawFd, buffer: &mut [u8], offset: BionicOff64) -> io::Result<usize> {
     // SAFETY: the slice is valid for writes for the duration of the call.
     let result = unsafe {
         libc::pread64(
@@ -31,11 +27,7 @@ pub fn bionic_pread64(
     }
 }
 
-pub fn bionic_pwrite64(
-    fd: RawFd,
-    buffer: &[u8],
-    offset: BionicOff64,
-) -> io::Result<usize> {
+pub fn bionic_pwrite64(fd: RawFd, buffer: &[u8], offset: BionicOff64) -> io::Result<usize> {
     // SAFETY: the slice is valid for reads for the duration of the call.
     let result = unsafe {
         libc::pwrite64(
@@ -52,11 +44,7 @@ pub fn bionic_pwrite64(
     }
 }
 
-pub fn bionic_lseek64(
-    fd: RawFd,
-    offset: BionicOff64,
-    whence: i32,
-) -> io::Result<BionicOff64> {
+pub fn bionic_lseek64(fd: RawFd, offset: BionicOff64, whence: i32) -> io::Result<BionicOff64> {
     // SAFETY: lseek does not access memory; the fd is supplied by the caller.
     let result = unsafe { libc::lseek64(fd, offset as libc::off64_t, whence) };
     if result < 0 {
@@ -75,10 +63,8 @@ mod tests {
 
     #[test]
     fn preserves_sparse_offsets_and_file_position() {
-        let path = std::env::temp_dir().join(format!(
-            "tophat-large-file-{}.bin",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("tophat-large-file-{}.bin", std::process::id()));
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -96,7 +82,10 @@ mod tests {
             payload.len()
         );
         assert_eq!(file.stream_position().unwrap(), 17);
-        assert_eq!(file.metadata().unwrap().len(), sparse_offset as u64 + payload.len() as u64);
+        assert_eq!(
+            file.metadata().unwrap().len(),
+            sparse_offset as u64 + payload.len() as u64
+        );
 
         let mut readback = [0_u8; 7];
         assert_eq!(

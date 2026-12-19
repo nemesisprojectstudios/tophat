@@ -85,12 +85,16 @@ fn percent_decode(encoded: &str, plus_as_space: bool) -> Result<String, Status> 
         let mut value = bytes[index];
         if bytes[index] == b'%' {
             if index + 2 >= bytes.len() {
-                return Err(invalid("Roblox launch URI contains invalid percent encoding"));
+                return Err(invalid(
+                    "Roblox launch URI contains invalid percent encoding",
+                ));
             }
             let high = hex_digit_value(bytes[index + 1]);
             let low = hex_digit_value(bytes[index + 2]);
             if high < 0 || low < 0 {
-                return Err(invalid("Roblox launch URI contains invalid percent encoding"));
+                return Err(invalid(
+                    "Roblox launch URI contains invalid percent encoding",
+                ));
             }
             value = ((high << 4) | low) as u8;
             index += 2;
@@ -106,19 +110,22 @@ fn percent_decode(encoded: &str, plus_as_space: bool) -> Result<String, Status> 
     if decoded.len() > MAX_PARAMETER_VALUE_BYTES {
         return Err(invalid("Roblox launch parameter is not bounded UTF-8"));
     }
-    String::from_utf8(decoded)
-        .map_err(|_| invalid("Roblox launch parameter is not bounded UTF-8"))
+    String::from_utf8(decoded).map_err(|_| invalid("Roblox launch parameter is not bounded UTF-8"))
 }
 
 fn read_decimal_integer(value: &str, field_name: &str, allow_zero: bool) -> Result<i64, Status> {
     if value.is_empty() || value.starts_with(['+', '-']) {
-        return Err(invalid(format!("Roblox launch integer is invalid: {field_name}")));
+        return Err(invalid(format!(
+            "Roblox launch integer is invalid: {field_name}"
+        )));
     }
     let parsed = value
         .parse::<i64>()
         .map_err(|_| invalid(format!("Roblox launch integer is invalid: {field_name}")))?;
     if parsed < 0 || (!allow_zero && parsed == 0) {
-        return Err(invalid(format!("Roblox launch integer is invalid: {field_name}")));
+        return Err(invalid(format!(
+            "Roblox launch integer is invalid: {field_name}"
+        )));
     }
     Ok(parsed)
 }
@@ -172,8 +179,7 @@ fn assign_field(
             fields.conversation_id = read_decimal_integer(&value, "conversationId", true)?
         }
         "referredByPlayerId" => {
-            fields.referred_by_player_id =
-                read_decimal_integer(&value, "referredByPlayerId", true)?
+            fields.referred_by_player_id = read_decimal_integer(&value, "referredByPlayerId", true)?
         }
         "gameInstanceId" => fields.game_instance_id = value,
         "reservedServerAccessCode" => fields.reserved_server_access_code = value,
@@ -235,9 +241,7 @@ fn is_ascii_lower_alpha(character: u8) -> bool {
 
 fn is_valid_locale_segment(locale: &str) -> bool {
     match locale.find('-') {
-        None => {
-            (2..=3).contains(&locale.len()) && locale.bytes().all(is_ascii_lower_alpha)
-        }
+        None => (2..=3).contains(&locale.len()) && locale.bytes().all(is_ascii_lower_alpha),
         Some(dash) => {
             let primary = &locale[..dash];
             let subtag = &locale[dash + 1..];
@@ -281,9 +285,7 @@ fn parse_place_launcher_url(launcher_url: &str, fields: &mut LaunchFields) -> Re
     };
     let scheme = &launcher_url[..scheme_end];
     let remainder = &launcher_url[scheme_end + 3..];
-    let authority_end = remainder
-        .find(['/', '?', '#'])
-        .unwrap_or(remainder.len());
+    let authority_end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
     let authority = &remainder[..authority_end];
     let after_authority = &remainder[authority_end..];
 
@@ -314,7 +316,10 @@ fn parse_place_launcher_url(launcher_url: &str, fields: &mut LaunchFields) -> Re
         return Err(no_origin());
     }
     let (path, query) = if let Some(query_start) = after_authority.find('?') {
-        (&after_authority[..query_start], &after_authority[query_start + 1..])
+        (
+            &after_authority[..query_start],
+            &after_authority[query_start + 1..],
+        )
     } else {
         (after_authority, "")
     };
@@ -409,7 +414,9 @@ fn validate_selector(fields: &LaunchFields) -> Result<(), Status> {
     ];
     let selector_count = selectors.iter().filter(|selected| **selected).count();
     if selector_count > 1 {
-        return Err(invalid("Roblox launch URI contains conflicting join selectors"));
+        return Err(invalid(
+            "Roblox launch URI contains conflicting join selectors",
+        ));
     }
     if fields.request_type.is_empty() {
         return Ok(());
@@ -427,7 +434,9 @@ fn validate_selector(fields: &LaunchFields) -> Result<(), Status> {
             if selector_count == 0 || !fields.game_instance_id.is_empty() {
                 Ok(())
             } else {
-                Err(invalid("RequestGameJob contains a non-public join selector"))
+                Err(invalid(
+                    "RequestGameJob contains a non-public join selector",
+                ))
             }
         }
         "requestprivategame" => {
@@ -521,7 +530,10 @@ fn make_request(
         }
     };
     add_string("gameInstanceId", &fields.game_instance_id);
-    add_string("reservedServerAccessCode", &fields.reserved_server_access_code);
+    add_string(
+        "reservedServerAccessCode",
+        &fields.reserved_server_access_code,
+    );
     add_string("callId", &fields.call_id);
     add_string("referralPage", &fields.referral_page);
     add_string("accessCode", &fields.access_code);
@@ -533,10 +545,8 @@ fn make_request(
     add_string("joinAttemptOrigin", &fields.join_attempt_origin);
     add_string("isoContext", &fields.iso_context);
     drop(add_string);
-    let status = parse_roblox_experience_launch_json(
-        &serde_json::to_string(&document).unwrap(),
-        request,
-    );
+    let status =
+        parse_roblox_experience_launch_json(&serde_json::to_string(&document).unwrap(), request);
     if status.is_ok() {
         Ok(())
     } else {
@@ -545,25 +555,22 @@ fn make_request(
 }
 
 fn parse_modern(payload: &str, fields: &mut LaunchFields) -> Result<(), Status> {
-    let (query, decode_launch_data_twice) =
-        if payload.len() > MODERN_EXPERIENCE_PREFIX.len()
-            && ascii_lower(&payload[..MODERN_EXPERIENCE_PREFIX.len()])
-                == MODERN_EXPERIENCE_PREFIX
-        {
-            (
-                &payload[MODERN_EXPERIENCE_PREFIX.len()..],
-                true,
-            )
-        } else if payload.len() >= MODERN_DIRECT_PREFIX.len()
-            && ascii_lower(&payload[..MODERN_DIRECT_PREFIX.len()]) == MODERN_DIRECT_PREFIX
-        {
-            // Roblox's documented direct-app form: roblox://placeId=<id>&...
-            (&payload[2..], false)
-        } else {
-            return Err(invalid("Roblox launch path is unsupported"));
-        };
+    let (query, decode_launch_data_twice) = if payload.len() > MODERN_EXPERIENCE_PREFIX.len()
+        && ascii_lower(&payload[..MODERN_EXPERIENCE_PREFIX.len()]) == MODERN_EXPERIENCE_PREFIX
+    {
+        (&payload[MODERN_EXPERIENCE_PREFIX.len()..], true)
+    } else if payload.len() >= MODERN_DIRECT_PREFIX.len()
+        && ascii_lower(&payload[..MODERN_DIRECT_PREFIX.len()]) == MODERN_DIRECT_PREFIX
+    {
+        // Roblox's documented direct-app form: roblox://placeId=<id>&...
+        (&payload[2..], false)
+    } else {
+        return Err(invalid("Roblox launch path is unsupported"));
+    };
     if query.contains('#') {
-        return Err(invalid("Roblox launch URI contains an unsupported fragment"));
+        return Err(invalid(
+            "Roblox launch URI contains an unsupported fragment",
+        ));
     }
     parse_query(query, decode_launch_data_twice, fields)
 }
@@ -617,9 +624,7 @@ pub fn parse_roblox_webview_launch_game(
         Value::Null
     };
     let function_name = document.get("functionName");
-    if !document.is_object()
-        || function_name.and_then(Value::as_str) != Some("launchGame")
-    {
+    if !document.is_object() || function_name.and_then(Value::as_str) != Some("launchGame") {
         return Status::error(StatusCode::Unsupported, "WebView command is not launchGame");
     }
     let Some(params) = document.get("params").and_then(Value::as_object) else {
@@ -690,10 +695,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(request.access_code, "secret");
-        let request = parse(
-            "roblox://experiences/start?request=RequestGameJob&placeId=1&gameInstanceId=g1",
-        )
-        .unwrap();
+        let request =
+            parse("roblox://experiences/start?request=RequestGameJob&placeId=1&gameInstanceId=g1")
+                .unwrap();
         assert_eq!(request.game_instance_id, "g1");
     }
 
@@ -703,17 +707,24 @@ mod tests {
         assert!(!parse("roblox://experiences/start?request=RequestGame").is_ok());
         assert!(!parse("roblox://experiences/start?request=RequestGame&placeId=0").is_ok());
         assert!(!parse("roblox://experiences/start?request=RequestGame&placeId=-1").is_ok());
-        assert!(!parse("roblox://experiences/start?request=RequestGame&placeId=1&userId=2").is_ok());
+        assert!(
+            !parse("roblox://experiences/start?request=RequestGame&placeId=1&userId=2").is_ok()
+        );
         assert!(!parse("roblox://experiences/start?request=RequestPrivateGame&placeId=1").is_ok());
-        assert!(!parse("roblox://experiences/start?request=RequestGame&placeId=1#fragment").is_ok());
+        assert!(
+            !parse("roblox://experiences/start?request=RequestGame&placeId=1#fragment").is_ok()
+        );
         assert!(!parse("roblox://experiences/start?request=RequestGame&placeId=%zz").is_ok());
-        assert!(!parse("roblox://experiences/start?request=RequestGame&placeId=1&placeId=2").is_ok());
+        assert!(
+            !parse("roblox://experiences/start?request=RequestGame&placeId=1&placeId=2").is_ok()
+        );
         assert!(!parse("roblox://unknown/path").is_ok());
     }
 
     #[test]
     fn parses_classic_player_uri() {
-        let launcher = "https://www.roblox.com/game/placelauncher.ashx?request=RequestGame&placeId=123";
+        let launcher =
+            "https://www.roblox.com/game/placelauncher.ashx?request=RequestGame&placeId=123";
         let encoded: String = launcher
             .bytes()
             .map(|b| {
@@ -738,22 +749,38 @@ mod tests {
         fn check(url: &str) -> Result<(), Status> {
             parse_place_launcher_url(url, &mut LaunchFields::default())
         }
-        assert!(check("https://www.roblox.com/game/placelauncher.ashx?request=RequestGame&placeId=1")
+        assert!(check(
+            "https://www.roblox.com/game/placelauncher.ashx?request=RequestGame&placeId=1"
+        )
         .is_ok());
-        assert!(check("https://www.roblox.com/en-us/game/placelauncher.ashx?request=RequestGame&placeId=1")
+        assert!(check(
+            "https://www.roblox.com/en-us/game/placelauncher.ashx?request=RequestGame&placeId=1"
+        )
         .is_ok());
-        assert!(check("http://www.roblox.com/game/placelauncher.ashx?request=RequestGame&placeId=1")
+        assert!(check(
+            "http://www.roblox.com/game/placelauncher.ashx?request=RequestGame&placeId=1"
+        )
         .is_err());
-        assert!(check("https://evil.example/game/placelauncher.ashx?request=RequestGame&placeId=1")
+        assert!(check(
+            "https://evil.example/game/placelauncher.ashx?request=RequestGame&placeId=1"
+        )
         .is_err());
-        assert!(check("https://user@www.roblox.com/game/placelauncher.ashx?request=RequestGame&placeId=1")
+        assert!(check(
+            "https://user@www.roblox.com/game/placelauncher.ashx?request=RequestGame&placeId=1"
+        )
         .is_err());
-        assert!(check("https://www.roblox.com:8443/game/placelauncher.ashx?request=RequestGame&placeId=1")
+        assert!(check(
+            "https://www.roblox.com:8443/game/placelauncher.ashx?request=RequestGame&placeId=1"
+        )
         .is_err());
-        assert!(check("https://www.roblox.com/game/placelauncher.ashx:443?request=RequestGame&placeId=1")
+        assert!(check(
+            "https://www.roblox.com/game/placelauncher.ashx:443?request=RequestGame&placeId=1"
+        )
         .is_err());
         // dot segments are not normalized away (PATH_AS_IS)
-        assert!(check("https://www.roblox.com/game/../game/placelauncher.ashx?request=RequestGame&placeId=1")
+        assert!(check(
+            "https://www.roblox.com/game/../game/placelauncher.ashx?request=RequestGame&placeId=1"
+        )
         .is_err());
     }
 
@@ -773,9 +800,7 @@ mod tests {
 
     #[test]
     fn follow_user_requires_resolver() {
-        let status_result = parse(
-            "roblox://experiences/start?request=RequestFollowUser&userId=42",
-        );
+        let status_result = parse("roblox://experiences/start?request=RequestFollowUser&userId=42");
         let error = status_result.unwrap_err();
         assert_eq!(error.code(), StatusCode::Unavailable);
     }
@@ -783,7 +808,10 @@ mod tests {
     struct StubResolver;
 
     impl FollowUserResolver for StubResolver {
-        fn resolve_follow_user_place(&self, user_id: i64) -> Result<ResolvedFollowUserPlace, Status> {
+        fn resolve_follow_user_place(
+            &self,
+            user_id: i64,
+        ) -> Result<ResolvedFollowUserPlace, Status> {
             assert_eq!(user_id, 42);
             Ok(ResolvedFollowUserPlace {
                 place_id: 999,

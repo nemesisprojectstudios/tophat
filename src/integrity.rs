@@ -471,7 +471,6 @@ fn split_apk_path() -> String {
     format!("sober_apk/{GUEST_SPLIT_APK_FILE}")
 }
 
-
 /// Builds a verifiable prepared-payload tree for tests (port of the
 /// fixture in Nightcap's native_update_test.cc).
 #[cfg(test)]
@@ -482,7 +481,10 @@ pub(crate) fn make_test_payload(root: &Path) {
     }
     write(&root.join("libroblox.so"), b"library");
     write(&root.join("sober_apk/base.apk"), b"base");
-    write(&root.join(format!("sober_apk/{GUEST_SPLIT_APK_FILE}")), b"split");
+    write(
+        &root.join(format!("sober_apk/{GUEST_SPLIT_APK_FILE}")),
+        b"split",
+    );
     write(&root.join("assets/content/fixture"), b"asset");
     let (count, tree) = hash_asset_tree(&root.join("assets")).unwrap();
     let metadata = serde_json::json!({
@@ -512,10 +514,8 @@ mod tests {
 
     impl TempTree {
         fn new(name: &str) -> TempTree {
-            let path = std::env::temp_dir().join(format!(
-                "tophat-integrity-{name}-{}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("tophat-integrity-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).unwrap();
             TempTree(path)
@@ -612,10 +612,8 @@ mod tests {
         let path = temp.0.join("roblox_payload.json");
         let mut document: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        document["sha256"]["librobloxwebrtc"] = serde_json::json!(hash_regular_file(
-            &temp.0.join("librobloxwebrtc.so")
-        )
-        .unwrap());
+        document["sha256"]["librobloxwebrtc"] =
+            serde_json::json!(hash_regular_file(&temp.0.join("librobloxwebrtc.so")).unwrap());
         write(&path, document.to_string().as_bytes());
         let inspected = inspect_prepared_payload(&temp.0);
         assert!(inspected.is_ok(), "{}", inspected.error);

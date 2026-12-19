@@ -53,9 +53,9 @@ mod paths;
 #[allow(dead_code)]
 mod payload;
 
-mod provider;
 #[allow(dead_code)]
 mod progress;
+mod provider;
 
 mod runtime;
 #[allow(dead_code)]
@@ -218,7 +218,8 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("promote") => {
-            const USAGE: &str = "usage: tophat payload promote <payload-id> <compatibility.json> [store-root]";
+            const USAGE: &str =
+                "usage: tophat payload promote <payload-id> <compatibility.json> [store-root]";
             let payload_id = args.get(1).ok_or(USAGE)?;
             let compatibility = args.get(2).ok_or(USAGE)?;
             let store = match args.get(3) {
@@ -233,7 +234,8 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("import") => {
-            const USAGE: &str = "usage: tophat payload import <prepared-dir> <compatibility.json> [store-root]";
+            const USAGE: &str =
+                "usage: tophat payload import <prepared-dir> <compatibility.json> [store-root]";
             let prepared = args.get(1).ok_or(USAGE)?;
             let compatibility = args.get(2).ok_or(USAGE)?;
             let store = match args.get(3) {
@@ -321,7 +323,9 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err("usage: tophat payload status|garbage|verify|prepare|stage|promote|import".to_string()),
+        _ => Err(
+            "usage: tophat payload status|garbage|verify|prepare|stage|promote|import".to_string(),
+        ),
     }
 }
 
@@ -398,9 +402,9 @@ fn cmd_provider(args: &[String]) -> Result<(), String> {
                 match apksig::verify_apk(archive) {
                     Ok(hashes) => match apksig::is_trusted(&hashes) {
                         Ok(true) => String::new(),
-                        Ok(false) => format!(
-                            "APK signer is not a pinned Roblox certificate: {hashes:?}"
-                        ),
+                        Ok(false) => {
+                            format!("APK signer is not a pinned Roblox certificate: {hashes:?}")
+                        }
                         Err(error) => error,
                     },
                     Err(error) => error,
@@ -448,19 +452,28 @@ fn cmd_approval(args: &[String]) -> Result<(), String> {
                 compatibility_manifest: path_arg(args, 4, USAGE)?,
                 runtime_binary: path_arg(args, 5, USAGE)?,
                 canary_logs: [
-                    args.get(6).map(std::path::PathBuf::from).unwrap_or_default(),
-                    args.get(7).map(std::path::PathBuf::from).unwrap_or_default(),
+                    args.get(6)
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_default(),
+                    args.get(7)
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_default(),
                 ],
             };
             let result = approval::create_candidate_approval(&options, &verified);
             if !result.is_ok() {
                 return Err(result.error);
             }
-            println!("generation: {}\nreceipt: {}", result.generation, result.receipt.display());
+            println!(
+                "generation: {}\nreceipt: {}",
+                result.generation,
+                result.receipt.display()
+            );
             Ok(())
         }
         Some("validate") => {
-            const USAGE: &str = "usage: tophat approval validate <store-root> <activation.json> <payload-dir>";
+            const USAGE: &str =
+                "usage: tophat approval validate <store-root> <activation.json> <payload-dir>";
             let store_root = path_arg(args, 1, USAGE)?;
             let activation_path = path_arg(args, 2, USAGE)?;
             let payload_dir = path_arg(args, 3, USAGE)?;
@@ -494,9 +507,7 @@ fn cmd_zip(args: &[String]) -> Result<(), String> {
 
     match args.first().map(String::as_str) {
         Some("list") => {
-            let archive = args
-                .get(1)
-                .ok_or("usage: tophat zip list <archive>")?;
+            let archive = args.get(1).ok_or("usage: tophat zip list <archive>")?;
             for entry in ziparchive::list_zip_entries(std::path::Path::new(archive), 100_000)? {
                 println!(
                     "{}{} ({} bytes)",
@@ -519,8 +530,7 @@ fn cmd_zip(args: &[String]) -> Result<(), String> {
                 entry,
                 max_bytes(args, 3, 64 * 1024 * 1024)?,
             )?;
-            std::io::Write::write_all(&mut std::io::stdout(), &bytes)
-                .map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut std::io::stdout(), &bytes).map_err(|e| e.to_string())?;
             Ok(())
         }
         Some("extract") => {
@@ -543,15 +553,15 @@ fn cmd_zip(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("extract-prefix") => {
-            let archive = args
-                .get(1)
-                .ok_or("usage: tophat zip extract-prefix <archive> <prefix> <dest> [max-total-bytes]")?;
-            let prefix = args
-                .get(2)
-                .ok_or("usage: tophat zip extract-prefix <archive> <prefix> <dest> [max-total-bytes]")?;
-            let destination = args
-                .get(3)
-                .ok_or("usage: tophat zip extract-prefix <archive> <prefix> <dest> [max-total-bytes]")?;
+            let archive = args.get(1).ok_or(
+                "usage: tophat zip extract-prefix <archive> <prefix> <dest> [max-total-bytes]",
+            )?;
+            let prefix = args.get(2).ok_or(
+                "usage: tophat zip extract-prefix <archive> <prefix> <dest> [max-total-bytes]",
+            )?;
+            let destination = args.get(3).ok_or(
+                "usage: tophat zip extract-prefix <archive> <prefix> <dest> [max-total-bytes]",
+            )?;
             let files = ziparchive::extract_zip_prefix(
                 std::path::Path::new(archive),
                 prefix,
@@ -663,10 +673,12 @@ fn cmd_catalog(args: &[String]) -> Result<(), String> {
                 .get(1)
                 .ok_or("usage: tophat catalog references <catalog.json> [sidecar-dir]")?;
             let sidecar_dir = args.get(2).map(std::path::PathBuf::from);
-            let (references, error) =
-                catalog::load_catalog_references(std::path::Path::new(path));
+            let (references, error) = catalog::load_catalog_references(std::path::Path::new(path));
             for reference in &references {
-                println!("{} -> {}", reference.payload_id, reference.profile.version_name);
+                println!(
+                    "{} -> {}",
+                    reference.payload_id, reference.profile.version_name
+                );
                 if let Some(directory) = &sidecar_dir {
                     std::fs::create_dir_all(directory)
                         .map_err(|e| format!("create {}: {e}", directory.display()))?;
@@ -713,11 +725,17 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("android cache: {}", paths.android_cache_root.display());
             println!("sober data: {}", paths.sober_data_root.display());
             println!("sober cache: {}", paths.sober_cache_root.display());
-            println!("vulkan shader cache: {}", paths.vulkan_shader_cache_file.display());
+            println!(
+                "vulkan shader cache: {}",
+                paths.vulkan_shader_cache_file.display()
+            );
             println!("asset overlay: {}", paths.asset_overlay_dir.display());
             println!("texture override: {}", paths.texture_override_dir.display());
             println!("custom font: {}", paths.custom_font_dir().display());
-            println!("custom font overlay: {}", paths.custom_font_overlay_dir().display());
+            println!(
+                "custom font overlay: {}",
+                paths.custom_font_overlay_dir().display()
+            );
             println!("default assets: {}", paths.default_asset_path().display());
             let active = paths.resolve_active_payload();
             if !active.is_ok() {

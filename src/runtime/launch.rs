@@ -199,21 +199,13 @@ mod tests {
     fn rejects_invalid_launch_json() {
         let mut request = RobloxExperienceLaunchRequest::default();
         assert!(!parse_roblox_experience_launch_json("{}", &mut request).is_ok());
-        assert!(!parse_roblox_experience_launch_json(
-            r#"{"placeId":-1}"#,
-            &mut request
-        )
-        .is_ok());
+        assert!(!parse_roblox_experience_launch_json(r#"{"placeId":-1}"#, &mut request).is_ok());
         assert!(!parse_roblox_experience_launch_json(
             r#"{"placeId":123,"userId":-5}"#,
             &mut request
         )
         .is_ok());
-        assert!(!parse_roblox_experience_launch_json(
-            r#"{"placeId":"123"}"#,
-            &mut request
-        )
-        .is_ok());
+        assert!(!parse_roblox_experience_launch_json(r#"{"placeId":"123"}"#, &mut request).is_ok());
         assert!(!parse_roblox_experience_launch_json("not json", &mut request).is_ok());
     }
 }

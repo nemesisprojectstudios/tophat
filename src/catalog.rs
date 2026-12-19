@@ -32,9 +32,8 @@ pub struct CatalogReference {
 }
 
 fn read_manifest(path: &Path) -> Result<Vec<u8>, String> {
-    let file = integrity::open_nofollow(path).map_err(|_| {
-        format!("compatibility manifest is unavailable: {}", path.display())
-    })?;
+    let file = integrity::open_nofollow(path)
+        .map_err(|_| format!("compatibility manifest is unavailable: {}", path.display()))?;
     let metadata = file
         .metadata()
         .map_err(|_| "compatibility manifest is not a bounded regular file".to_string())?;
@@ -173,14 +172,8 @@ pub fn load_catalog_references(path: &Path) -> (Vec<CatalogReference>, String) {
         Err(message) => return (references, message),
     };
     for entry in document["profiles"].as_array().unwrap() {
-        let abi = entry
-            .get("abi")
-            .and_then(Value::as_str)
-            .unwrap_or("x86_64");
-        if !entry.is_object()
-            || entry.get("host_abi_reference").is_none()
-            || abi != GUEST_ABI
-        {
+        let abi = entry.get("abi").and_then(Value::as_str).unwrap_or("x86_64");
+        if !entry.is_object() || entry.get("host_abi_reference").is_none() || abi != GUEST_ABI {
             continue;
         }
         let reference = &entry["host_abi_reference"];
@@ -188,7 +181,10 @@ pub fn load_catalog_references(path: &Path) -> (Vec<CatalogReference>, String) {
         let elf_build_id = entry.get("elf_build_id").and_then(Value::as_str);
         let version_code = entry.get("version_code").and_then(Value::as_u64);
         let valid = reference.is_object()
-            && entry.get("host_abi_profile").map(Value::is_object).unwrap_or(false)
+            && entry
+                .get("host_abi_profile")
+                .map(Value::is_object)
+                .unwrap_or(false)
             && version_name.is_some()
             && elf_build_id.map(is_lower_build_id).unwrap_or(false)
             && version_code.is_some();
@@ -233,10 +229,8 @@ mod tests {
 
     impl TempDir {
         fn new(name: &str) -> TempDir {
-            let path = std::env::temp_dir().join(format!(
-                "tophat-catalog-{name}-{}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("tophat-catalog-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).unwrap();
             TempDir(path)
@@ -303,7 +297,10 @@ mod tests {
     #[test]
     fn rejects_bad_schemas_and_empty_selection() {
         let temp = TempDir::new("schemas");
-        let path = write_catalog(&temp, &serde_json::json!({ "schema_version": 2, "profiles": [] }));
+        let path = write_catalog(
+            &temp,
+            &serde_json::json!({ "schema_version": 2, "profiles": [] }),
+        );
         assert_eq!(
             load_compatibility_catalog(&path).unwrap_err(),
             "compatibility manifest has an unsupported schema"
@@ -369,7 +366,10 @@ mod tests {
         let sidecar: Value = serde_json::from_str(&reference.sidecar).unwrap();
         assert_eq!(sidecar["schema_version"], 1);
         assert_eq!(sidecar["payload_id"], reference.payload_id);
-        assert_eq!(sidecar["payload_path"], format!("payloads/{}", reference.payload_id));
+        assert_eq!(
+            sidecar["payload_path"],
+            format!("payloads/{}", reference.payload_id)
+        );
         assert_eq!(sidecar["custom"], true);
         assert_eq!(sidecar["profile"]["graphics"], "direct-vulkan");
     }

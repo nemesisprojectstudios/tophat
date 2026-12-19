@@ -10,8 +10,7 @@ use std::collections::HashMap;
 
 pub type SymbolMap = HashMap<String, usize>;
 
-const CRASH_REPORT_PREFIX: &str =
-    "Java_com_roblox_engine_jni_NativeSettingsInterface_";
+const CRASH_REPORT_PREFIX: &str = "Java_com_roblox_engine_jni_NativeSettingsInterface_";
 const BLOCKED_CRASH_REPORT_METHODS: [&str; 3] = [
     "nativeInitCrashpad",
     "nativeInitAppCrashpadReporter",
@@ -87,10 +86,7 @@ fn is_bionic_stdio_symbol(symbol_name: &str) -> bool {
     )
 }
 
-pub fn is_bionic_libc_only_symbol(
-    symbol_name: &str,
-    host_atoi_matches_bionic: bool,
-) -> bool {
+pub fn is_bionic_libc_only_symbol(symbol_name: &str, host_atoi_matches_bionic: bool) -> bool {
     if is_bionic_stdio_symbol(symbol_name) || is_bionic_c_locale_symbol(symbol_name) {
         return true;
     }
@@ -128,8 +124,7 @@ pub fn may_expose_legacy_symbol(
     symbol_name: &str,
     host_atoi_matches_bionic: bool,
 ) -> bool {
-    soname == "libc.so"
-        || !is_bionic_libc_only_symbol(symbol_name, host_atoi_matches_bionic)
+    soname == "libc.so" || !is_bionic_libc_only_symbol(symbol_name, host_atoi_matches_bionic)
 }
 
 pub fn legacy_exports_for_synthetic_library(
@@ -139,9 +134,7 @@ pub fn legacy_exports_for_synthetic_library(
 ) -> SymbolMap {
     legacy_exports
         .iter()
-        .filter(|(name, _)| {
-            may_expose_legacy_symbol(soname, name, host_atoi_matches_bionic)
-        })
+        .filter(|(name, _)| may_expose_legacy_symbol(soname, name, host_atoi_matches_bionic))
         .map(|(name, address)| (name.clone(), *address))
         .collect()
 }
@@ -173,7 +166,10 @@ impl LinkerRegistry {
     }
 
     pub fn synthetic_symbols(&self, soname: &str) -> SymbolMap {
-        self.synthetic_symbols.get(soname).cloned().unwrap_or_default()
+        self.synthetic_symbols
+            .get(soname)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn exports_for_synthetic_library(
@@ -235,8 +231,16 @@ mod tests {
         assert!(is_bionic_libc_only_symbol("atoi", false));
         assert!(!is_bionic_libc_only_symbol("atoi", true));
         assert!(!is_bionic_libc_only_symbol("malloc", true));
-        assert!(may_expose_legacy_symbol("libc.so", "pthread_key_create", true));
-        assert!(!may_expose_legacy_symbol("libandroid.so", "pthread_key_create", true));
+        assert!(may_expose_legacy_symbol(
+            "libc.so",
+            "pthread_key_create",
+            true
+        ));
+        assert!(!may_expose_legacy_symbol(
+            "libandroid.so",
+            "pthread_key_create",
+            true
+        ));
         assert!(may_expose_legacy_symbol("libandroid.so", "malloc", true));
     }
 
@@ -255,14 +259,10 @@ mod tests {
         let libc = legacy_exports_for_synthetic_library("libc.so", &exports, false);
         assert_eq!(libc, exports);
 
-        let matching_atoi =
-            legacy_exports_for_synthetic_library("libandroid.so", &exports, true);
+        let matching_atoi = legacy_exports_for_synthetic_library("libandroid.so", &exports, true);
         assert_eq!(
             matching_atoi,
-            SymbolMap::from([
-                ("malloc".to_string(), 0x1),
-                ("atoi".to_string(), 0x4),
-            ])
+            SymbolMap::from([("malloc".to_string(), 0x1), ("atoi".to_string(), 0x4),])
         );
     }
 
@@ -280,7 +280,9 @@ mod tests {
         registry.register_synthetic_symbol("libandroid.so", "sharedName", 0x3);
         assert_eq!(android.get("sharedName"), Some(&0x1));
         assert_eq!(
-            registry.synthetic_symbols("libandroid.so").get("sharedName"),
+            registry
+                .synthetic_symbols("libandroid.so")
+                .get("sharedName"),
             Some(&0x3)
         );
         assert_eq!(

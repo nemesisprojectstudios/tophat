@@ -14,7 +14,8 @@ use crate::http::Http;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_EXACT_CANDIDATES: usize = 4;
-const API_URL: &str = "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=com.roblox.client";
+const API_URL: &str =
+    "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=com.roblox.client";
 const METADATA_HOSTS: [&str; 1] = ["api.pureapk.com"];
 const DOWNLOAD_HOSTS: [&str; 3] = ["pureapk.com", "apkpure.com", "winudf.com"];
 
@@ -61,7 +62,10 @@ pub fn is_trusted_https_url(url: &str, allowed_hosts: &[&str]) -> Result<(), Str
         .host_str()
         .ok_or_else(|| "URL is malformed".to_string())?
         .trim_end_matches('.');
-    if allowed_hosts.iter().any(|allowed| host_matches(host, allowed)) {
+    if allowed_hosts
+        .iter()
+        .any(|allowed| host_matches(host, allowed))
+    {
         return Ok(());
     }
     Err("URL host is not trusted".to_string())
@@ -400,8 +404,7 @@ impl ApkPureProvider {
                 result.archives.clear();
                 let _ = std::fs::remove_file(&destination);
             }
-            if let Err(error) =
-                Http::shared().download_capped(url, &destination, MAX_ARCHIVE_BYTES)
+            if let Err(error) = Http::shared().download_capped(url, &destination, MAX_ARCHIVE_BYTES)
             {
                 let _ = std::fs::remove_file(&destination);
                 result.error = error;
@@ -434,7 +437,12 @@ mod tests {
     use super::*;
 
     /// Port of the MetadataRecord helper in Nightcap's native_update_test.cc.
-    fn metadata_record(version_name: &str, version_code: u64, artifact: &str, url: &str) -> Vec<u8> {
+    fn metadata_record(
+        version_name: &str,
+        version_code: u64,
+        artifact: &str,
+        url: &str,
+    ) -> Vec<u8> {
         let code = version_code.to_string();
         let mut record = b"protobuf-prefix\0".to_vec();
         record.push(0x2a);
@@ -520,7 +528,12 @@ mod tests {
 
     #[test]
     fn metadata_without_downloads_is_an_error() {
-        let metadata = metadata_record("2.736.1408", 2998, "APKJ", "https://untrusted.example/bad.apk");
+        let metadata = metadata_record(
+            "2.736.1408",
+            2998,
+            "APKJ",
+            "https://untrusted.example/bad.apk",
+        );
         let latest = parse_apkpure_latest_metadata(&metadata);
         assert!(!latest.is_valid());
         assert!(latest.error.contains("no downloadable version identity"));
@@ -530,7 +543,9 @@ mod tests {
     #[test]
     fn trusted_url_policy() {
         assert!(is_trusted_https_url("https://pureapk.com/a.apk", &DOWNLOAD_HOSTS).is_ok());
-        assert!(is_trusted_https_url("https://download.pureapk.com/a.apk", &DOWNLOAD_HOSTS).is_ok());
+        assert!(
+            is_trusted_https_url("https://download.pureapk.com/a.apk", &DOWNLOAD_HOSTS).is_ok()
+        );
         assert!(is_trusted_https_url("https://apkpure.com/a.apk", &DOWNLOAD_HOSTS).is_ok());
         assert!(is_trusted_https_url("http://pureapk.com/a.apk", &DOWNLOAD_HOSTS).is_err());
         assert!(is_trusted_https_url("https://pureapk.com:8443/a.apk", &DOWNLOAD_HOSTS).is_err());
@@ -545,7 +560,8 @@ mod tests {
 
     #[test]
     fn zip_magic_recognizes_zip_variants() {
-        let path = std::env::temp_dir().join(format!("tophat-zip-magic-{}.bin", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("tophat-zip-magic-{}.bin", std::process::id()));
         assert!(!zip_magic(&path));
         for (bytes, expected) in [
             (&b"PK\x03\x04rest"[..], true),
