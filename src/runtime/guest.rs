@@ -17,7 +17,7 @@ use super::elf_mapper::{ExecutableElf, RuntimeMetadata};
 use super::jni_ffi::JavaVm;
 use super::jni_runtime::JniRuntime;
 use super::jnivm::JNI_VERSION_1_6;
-use super::linker::LinkerRegistry;
+use super::linker::{HostSymbolResolver, LinkerRegistry};
 
 const PF_X: u32 = 1;
 
@@ -100,6 +100,16 @@ impl GuestLibrary {
             },
             ConstructorPolicy::Skip,
         )
+    }
+
+    pub fn load_with_host_resolver(
+        elf: &ElfFile,
+        registry: &LinkerRegistry,
+        host_atoi_matches_bionic: bool,
+    ) -> Result<GuestLibrary, String> {
+        Self::load_with_registry(elf, registry, host_atoi_matches_bionic, |name| {
+            HostSymbolResolver.resolve(name)
+        })
     }
 
     pub fn jni(&self) -> &JniRuntime {

@@ -131,6 +131,8 @@ Usage:
                                   List host-ABI sidecar references, optionally writing them
   tophat runtime paths            Print resolved runtime paths and active payload
   tophat runtime activate         Publish the active payload for the guest
+  tophat runtime load <library.so>
+                                  Map and relocate without calling guest code
   tophat runtime launch-uri <uri> Parse a Roblox launch URI
   tophat runtime launch-game <json>
                                   Parse a WebView launchGame command
@@ -857,6 +859,30 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
+        Some("load") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: tophat runtime load <library.so>")?;
+            let elf = crate::elfid::ElfFile::open(std::path::Path::new(path))?;
+            let registry = runtime::linker::LinkerRegistry::new();
+            let guest =
+                runtime::guest::GuestLibrary::load_with_host_resolver(&elf, &registry, true)?;
+            let metadata = guest.metadata().ok_or("guest metadata is unavailable")?;
+            println!("library: {path}");
+            println!("load bias: {:#x}", guest.executable().load_bias());
+            println!("segments: {}", guest.executable().segment_count());
+            println!("memory: {} bytes", guest.executable().memory_size());
+            println!(
+                "JNI_OnLoad: {}",
+                if guest.resolve_symbol(&elf, "JNI_OnLoad")?.is_some() {
+                    "present"
+                } else {
+                    "missing"
+                }
+            );
+            println!("constructors: {} (skipped)", metadata.initializers.len());
+            Ok(())
+        }
         Some("launch-uri") => {
             let uri = args
                 .get(1)
@@ -886,7 +912,7 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("canonical: {}", request.canonical_json);
             Ok(())
         }
-        _ => Err("usage: tophat runtime paths|activate|launch-uri|launch-game".to_string()),
+        _ => Err("usage: tophat runtime paths|activate|load|launch-uri|launch-game".to_string()),
     }
 }
 

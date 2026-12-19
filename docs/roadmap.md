@@ -152,16 +152,19 @@ Ruststrap wherever possible.
   1.6 `GetVersion`. Byte offsets were checked against a C `offsetof` probe.
   Guest calls and the remaining dispatch surface are still pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
-  payload. This proceeds incrementally through linker/Bionic shims, JNI,
-  ELF loading and the remaining host bridges.
+  payload. `tophat runtime load <library.so>` now maps and relocates with the
+  filtered host resolver and reports metadata without calling guest code.
+  Initialization remains a separate explicit step while linker/Bionic shims,
+  JNI and the remaining host bridges are completed.
 
 ## Milestone 3 — Android runtime (the hard part)
 
 Incremental ports, each behind tests and benchmarks:
 
 1. [x] Runtime paths, active-payload activation and launch URI parsing
-2. [ ] libc/Bionic shim pieces needed at start-up (sysconf, large-file and
-   filtered registry resolution are implemented; remaining shims are pending)
+2. [ ] libc/Bionic shim pieces needed at start-up (sysconf, large-file, stdio,
+   errno, at-fork and filtered registry resolution are implemented; remaining
+   shims are pending)
 3. [ ] JNI dispatch surface the client touches (safe model, ABI layouts and
    initial host callbacks are implemented; guest dispatch remains)
 4. [ ] ELF entry-point and initialization composition for `libroblox.so`

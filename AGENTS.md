@@ -11,8 +11,8 @@ launchers from the outside.
 
 Current state: the milestone 2 payload pipeline is implemented. Milestone 3
 has runtime paths, activation, launch parsing, linker symbol policy and
-registry, the Bionic sysconf and large-file adapters, runtime command-line
-parsing, startup sysconf/large-file C ABI shims with filtered symbol resolution,
+registry, the Bionic sysconf, large-file, stdio and errno adapters, runtime
+command-line parsing, startup C ABI shims with filtered symbol resolution,
 ELF program-header inspection, dynamic/relocation parsing, and sparse
 non-executable ELF memory images with dynamic relocation, Unix
 executable ELF mapping with relocated entry/init metadata, a safe JNI core
@@ -21,9 +21,10 @@ field storage, boxed arrays, modified UTF-8 strings, C-compatible JNI ABI
 layouts, and live host-side callbacks for objects, references, fields, arrays,
 strings and exceptions. Guest startup composition supports Nightcap's default
 constructor skip, explicit replay/finalization and validated `JNI_OnLoad`
-calls; synthetic tests do not execute Roblox code. Android runtime composition
-and the remaining guest JNI dispatch surface are still pending. The roadmap
-lives in `docs/roadmap.md`.
+calls; synthetic tests do not execute Roblox code. `tophat runtime load` is an
+inspection-only map/relocate command and never calls `initialize`. Android
+runtime composition and the remaining guest JNI dispatch surface are still
+pending. The roadmap lives in `docs/roadmap.md`.
 
 ## Binding directives
 

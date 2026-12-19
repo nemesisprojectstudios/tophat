@@ -10,9 +10,18 @@
 //! of Nightcap's mocktail names; Sober-compatible paths are kept for the
 //! sober-aware fallbacks.
 
+#[cfg(unix)]
+#[allow(dead_code)]
+pub mod android_stub;
+#[cfg(unix)]
+#[allow(dead_code)]
+pub mod bionic_atfork;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 pub mod bionic_large_file;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod bionic_stdio;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod bionic_sysconf;

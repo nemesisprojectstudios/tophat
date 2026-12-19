@@ -13,8 +13,9 @@ dependencies.
   verification, APK bundle preparation, compatibility catalog, candidate
   approval, ZIP archive handling, Android manifest parsing, runtime paths,
   launch URI parsing, the experience launch contract, linker symbol policy
-  and registry, the Bionic sysconf and large-file adapters, and runtime
-  command-line parsing, ELF program-header and dynamic-table inspection,
+  and registry, the Bionic sysconf, large-file, stdio, errno and at-fork
+  adapters, headless Android stubs, runtime command-line parsing, ELF
+  program-header and dynamic-table inspection,
   Android packed relocations, sparse/executable ELF loading, relocated runtime
   metadata, the safe JNI class/method/thread, object/reference, field, array
   and string contracts, JNI ABI layouts, the live host-side JNI callback
@@ -39,9 +40,12 @@ dependency tree:
 | minizip (ZIP archives) | `flate2` (raw DEFLATE) + `crc32fast`, central directory parsed in-house (`src/ziparchive.rs`) |
 | libcurl (URL parsing) | in-house strict parsers (`src/provider.rs`, `src/runtime/launch_uri.rs`); the `url` crate is used where normalization is acceptable |
 | nlohmann/json | `serde_json` |
+| Bionic stdio/errno/at-fork adapters | Rust C ABI shims in `src/runtime/`; only the system C ABI is delegated to the host libc |
 
 All crates are pure Rust (flate2 uses the `rust_backend` miniz_oxide
-backend). No C library is linked into the launcher.
+backend). No third-party C library is linked into the launcher. The runtime
+shims use the host system libc only at the explicit C ABI boundary; Android
+and guest code is never loaded through `dlopen`.
 
 ## mcpelauncher-linker packed relocations
 

@@ -8,12 +8,47 @@
 
 use std::collections::HashMap;
 
+#[cfg(unix)]
+use super::android_stub;
+#[cfg(unix)]
+use super::bionic_atfork::bionic_register_atfork_ffi;
 #[cfg(target_os = "linux")]
 use super::bionic_large_file::{bionic_lseek64_ffi, bionic_pread64_ffi, bionic_pwrite64_ffi};
+#[cfg(target_os = "linux")]
+use super::bionic_stdio;
 #[cfg(unix)]
 use super::bionic_sysconf::bionic_sysconf_ffi;
+#[cfg(target_os = "linux")]
+use super::errno::bionic_errno_ffi;
 
 pub type SymbolMap = HashMap<String, usize>;
+
+#[cfg(unix)]
+pub struct HostSymbolResolver;
+
+#[cfg(unix)]
+impl HostSymbolResolver {
+    pub fn resolve(&self, name: &str) -> Option<usize> {
+        let name = std::ffi::CString::new(name).ok()?;
+        let address = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        if address.is_null() {
+            None
+        } else {
+            Some(address as usize)
+        }
+    }
+}
+
+#[cfg(unix)]
+macro_rules! register_android_symbol {
+    ($registry:expr, $name:ident) => {
+        $registry.register_synthetic_symbol(
+            "libandroid.so",
+            stringify!($name),
+            android_stub::$name as *const () as usize,
+        )
+    };
+}
 
 const CRASH_REPORT_PREFIX: &str = "Java_com_roblox_engine_jni_NativeSettingsInterface_";
 const BLOCKED_CRASH_REPORT_METHODS: [&str; 3] = [
@@ -99,6 +134,7 @@ pub fn is_bionic_libc_only_symbol(symbol_name: &str, host_atoi_matches_bionic: b
         symbol_name,
         "__cmsg_nxthdr"
             | "__cxa_thread_atexit_impl"
+            | "__errno"
             | "__readlink_chk"
             | "__register_atfork"
             | "arc4random_buf"
@@ -172,6 +208,18 @@ impl LinkerRegistry {
             "sysconf",
             bionic_sysconf_ffi as *const () as usize,
         );
+        #[cfg(unix)]
+        self.register_synthetic_symbol(
+            "libc.so",
+            "__register_atfork",
+            bionic_register_atfork_ffi as *const () as usize,
+        );
+        #[cfg(target_os = "linux")]
+        self.register_synthetic_symbol(
+            "libc.so",
+            "__errno",
+            bionic_errno_ffi as *const () as usize,
+        );
         #[cfg(target_os = "linux")]
         {
             self.register_synthetic_symbol(
@@ -189,6 +237,191 @@ impl LinkerRegistry {
                 "lseek64",
                 bionic_lseek64_ffi as *const () as usize,
             );
+        }
+        #[cfg(target_os = "linux")]
+        self.register_bionic_stdio_shims();
+        #[cfg(unix)]
+        self.register_android_shims();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register_bionic_stdio_shims(&mut self) {
+        macro_rules! register_stdio {
+            ($name:literal, $function:path) => {
+                self.register_synthetic_symbol("libc.so", $name, $function as *const () as usize)
+            };
+        }
+
+        self.register_synthetic_symbol(
+            "libc.so",
+            "__sF",
+            bionic_stdio::bionic_file_array_address(),
+        );
+        self.register_synthetic_symbol("libc.so", "stdin", bionic_stdio::bionic_stdin_address());
+        self.register_synthetic_symbol("libc.so", "stdout", bionic_stdio::bionic_stdout_address());
+        self.register_synthetic_symbol("libc.so", "stderr", bionic_stdio::bionic_stderr_address());
+        register_stdio!("__fread_chk", bionic_stdio::bionic_fread_chk_ffi);
+        register_stdio!("__fwrite_chk", bionic_stdio::bionic_fwrite_chk_ffi);
+        register_stdio!("clearerr", bionic_stdio::bionic_clearerr_ffi);
+        register_stdio!("fclose", bionic_stdio::bionic_fclose_ffi);
+        register_stdio!("feof", bionic_stdio::bionic_feof_ffi);
+        register_stdio!("ferror", bionic_stdio::bionic_ferror_ffi);
+        register_stdio!("fflush", bionic_stdio::bionic_fflush_ffi);
+        register_stdio!("fgetc", bionic_stdio::bionic_getc_ffi);
+        register_stdio!("fgets", bionic_stdio::bionic_fgets_ffi);
+        register_stdio!("fileno", bionic_stdio::bionic_fileno_ffi);
+        register_stdio!("fprintf", bionic_stdio::bionic_fprintf_ffi);
+        register_stdio!("fputc", bionic_stdio::bionic_fputc_ffi);
+        register_stdio!("fputs", bionic_stdio::bionic_fputs_ffi);
+        register_stdio!("fputwc", bionic_stdio::bionic_fputwc_ffi);
+        register_stdio!("fread", bionic_stdio::bionic_fread_ffi);
+        register_stdio!("fscanf", bionic_stdio::bionic_fscanf_ffi);
+        register_stdio!("fseek", bionic_stdio::bionic_fseek_ffi);
+        register_stdio!("fseeko", bionic_stdio::bionic_fseeko_ffi);
+        register_stdio!("ftell", bionic_stdio::bionic_ftell_ffi);
+        register_stdio!("ftello", bionic_stdio::bionic_ftello_ffi);
+        register_stdio!("fwrite", bionic_stdio::bionic_fwrite_ffi);
+        register_stdio!("getc", bionic_stdio::bionic_getc_ffi);
+        register_stdio!("setvbuf", bionic_stdio::bionic_setvbuf_ffi);
+        register_stdio!("ungetc", bionic_stdio::bionic_ungetc_ffi);
+        register_stdio!("vfprintf", bionic_stdio::bionic_vfprintf_ffi);
+        register_stdio!("vfscanf", bionic_stdio::bionic_vfscanf_ffi);
+    }
+
+    #[cfg(unix)]
+    fn register_android_shims(&mut self) {
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_forThread",
+            android_stub::ALooper_forThread as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_prepare",
+            android_stub::ALooper_prepare as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_acquire",
+            android_stub::ALooper_acquire as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_release",
+            android_stub::ALooper_release as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_addFd",
+            android_stub::ALooper_addFd as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_removeFd",
+            android_stub::ALooper_removeFd as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_pollOnce",
+            android_stub::ALooper_pollOnce as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_pollAll",
+            android_stub::ALooper_pollAll as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_wake",
+            android_stub::ALooper_wake as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ALooper_isPolling",
+            android_stub::ALooper_isPolling as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ANativeWindow_acquire",
+            android_stub::ANativeWindow_acquire as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ANativeWindow_release",
+            android_stub::ANativeWindow_release as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ANativeWindow_fromSurface",
+            android_stub::ANativeWindow_fromSurface as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ANativeWindow_getWidth",
+            android_stub::ANativeWindow_getWidth as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "ANativeWindow_getHeight",
+            android_stub::ANativeWindow_getHeight as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "AHardwareBuffer_acquire",
+            android_stub::AHardwareBuffer_acquire as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "libandroid.so",
+            "AHardwareBuffer_release",
+            android_stub::AHardwareBuffer_release as *const () as usize,
+        );
+        register_android_symbol!(self, AConfiguration_new);
+        register_android_symbol!(self, AConfiguration_delete);
+        register_android_symbol!(self, AConfiguration_fromAssetManager);
+        register_android_symbol!(self, AConfiguration_getCountry);
+        register_android_symbol!(self, AConfiguration_getLanguage);
+        register_android_symbol!(self, AConfiguration_getNavHidden);
+        register_android_symbol!(self, AConfiguration_getScreenHeightDp);
+        register_android_symbol!(self, AConfiguration_getScreenWidthDp);
+        register_android_symbol!(self, AConfiguration_getScreenSize);
+        register_android_symbol!(self, AAssetManager_fromJava);
+        register_android_symbol!(self, AAssetManager_open);
+        register_android_symbol!(self, AAsset_close);
+        register_android_symbol!(self, AAsset_getBuffer);
+        register_android_symbol!(self, AAsset_getLength);
+        register_android_symbol!(self, AAsset_openFileDescriptor);
+        self.register_synthetic_symbol(
+            "liblog.so",
+            "__android_log_assert",
+            android_stub::__android_log_assert as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "liblog.so",
+            "__android_log_print",
+            android_stub::__android_log_print as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "liblog.so",
+            "__android_log_write",
+            android_stub::__android_log_write as *const () as usize,
+        );
+        self.register_synthetic_symbol(
+            "liblog.so",
+            "__android_log_buf_write",
+            android_stub::__android_log_buf_write as *const () as usize,
+        );
+    }
+
+    fn synthetic_fallback(&self, name: &str) -> Option<usize> {
+        let mut addresses = self
+            .synthetic_symbols
+            .values()
+            .filter_map(|symbols| symbols.get(name).copied());
+        let address = addresses.next()?;
+        if addresses.next().is_some() {
+            None
+        } else {
+            Some(address)
         }
     }
 
@@ -209,15 +442,20 @@ impl LinkerRegistry {
             {
                 return Some(*address);
             }
-            return self
+            if let Some(address) = self
                 .synthetic_symbols
                 .get("libc.so")
                 .and_then(|symbols| symbols.get(name))
-                .copied();
+            {
+                return Some(*address);
+            }
+            return self.synthetic_fallback(name);
         }
-        self.exports_for_synthetic_library(soname, host_atoi_matches_bionic)
-            .get(name)
-            .copied()
+        let exports = self.exports_for_synthetic_library(soname, host_atoi_matches_bionic);
+        if let Some(address) = exports.get(name) {
+            return Some(*address);
+        }
+        self.synthetic_fallback(name)
     }
 
     pub fn resolve_symbol_with<F>(
@@ -403,12 +641,27 @@ mod tests {
         assert_eq!(registry.legacy_symbols().get("sharedName"), Some(&0x3));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn host_resolver_is_local_and_bounded() {
+        let resolver = HostSymbolResolver;
+        assert!(resolver.resolve("malloc").is_some());
+        assert!(resolver
+            .resolve("tophat_symbol_that_does_not_exist")
+            .is_none());
+        assert!(resolver.resolve("bad\0name").is_none());
+    }
+
     #[test]
     fn startup_shims_and_filtered_host_fallback_resolve() {
         let mut registry = LinkerRegistry::new();
         registry.register_symbol("pthread_key_create", 0x999);
         assert!(registry
             .resolve_symbol("libc.so", "sysconf", true)
+            .is_some());
+        #[cfg(unix)]
+        assert!(registry
+            .resolve_symbol("libc.so", "__register_atfork", true)
             .is_some());
         assert!(registry
             .resolve_symbol_with("libroblox.so", "sysconf", true, |_| {
@@ -419,10 +672,20 @@ mod tests {
             registry.resolve_symbol("libc.so", "pthread_key_create", true),
             None
         );
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         assert!(registry
-            .resolve_symbol("libc.so", "pread64", true)
+            .resolve_symbol("libroblox.so", "ALooper_acquire", true)
             .is_some());
+        #[cfg(target_os = "linux")]
+        {
+            assert!(registry
+                .resolve_symbol("libc.so", "pread64", true)
+                .is_some());
+            assert!(registry
+                .resolve_symbol("libc.so", "fprintf", true)
+                .is_some());
+            assert!(registry.resolve_symbol("libc.so", "__sF", true).is_some());
+        }
 
         let mut host_called = false;
         let address = registry.resolve_symbol_with("libandroid.so", "malloc", true, |name| {
