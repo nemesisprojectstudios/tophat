@@ -36,8 +36,11 @@ Ruststrap wherever possible.
   `apkpure_provider.cc` (metadata parsing, trusted-URL policy, verified
   downloads). CLI: `tophat provider latest|urls|fetch`. Live-verified
   against api.pureapk.com.
-- [ ] Payload integrity verification and canary probation
-  (Nightcap's `payload_integrity`/`candidate_approval`/`readiness_canary`).
+- [x] Payload integrity verification (`src/integrity.rs`, ported from
+  Nightcap's `payload_integrity.cc`): layout and metadata schema checks,
+  SHA-256 of libraries/APKs/asset tree. CLI `tophat payload verify <dir>`.
+- [ ] Canary probation and candidate approval (Nightcap's
+  `candidate_approval`/`readiness_canary`).
 - [x] Roblox version/channel resolution (ported from Ruststrap's
   `deployment.rs`; CLI `tophat version [channel]`). Uses the public
   WindowsPlayer deployment info because the Android endpoint is not
