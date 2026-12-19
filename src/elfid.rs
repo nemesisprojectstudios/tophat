@@ -1,31 +1,309 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! GNU build-ID extraction from ELF objects.
+//! ELF inspection without libelf.
 //!
-//! Pure-Rust port of the ReadElfBuildId part of Nightcap's
-//! src/compat/elf_build_id.cc (which used libelf): walks the section header
-//! table, scans SHT_NOTE sections for an NT_GNU_BUILD_ID note named "GNU".
+//! Pure-Rust port of the parts of Nightcap's src/compat/elf_build_id.cc and
+//! src/update/apk_bundle.cc (ValidateElf) that libelf provided: GNU build-ID
+//! extraction, ELF header/section inspection and dynamic symbol exports.
+//! All reads are offset-based on the file, so memory use stays flat even for
+//! hundred-MiB shared objects. ELF32/ELF64 and both endiannesses are parsed.
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    little_endian: bool,
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+const SHT_NOTE: u32 = 7;
+const SHT_DYNSYM: u32 = 11;
+const NT_GNU_BUILD_ID: u64 = 3;
+const SHN_UNDEF: u16 = 0;
+
+/// Guest CPU identifiers (Nightcap's compat::kGuestElfMachine).
+#[cfg(target_arch = "aarch64")]
+pub const GUEST_ELF_MACHINE: u16 = 183; // EM_AARCH64
+#[cfg(target_arch = "x86_64")]
+pub const GUEST_ELF_MACHINE: u16 = 62; // EM_X86_64
+
+#[derive(Clone, Copy, Default)]
+struct SectionHeader {
+    name_offset: u32,
+    section_type: u32,
+    offset: u64,
+    size: u64,
+    link: u32,
+    entry_size: u64,
 }
 
-impl Reader<'_> {
-    fn uint(&self, offset: usize, width: usize) -> Option<u64> {
-        let end = offset.checked_add(width)?;
-        let slice = self.bytes.get(offset..end)?;
+pub struct ElfFile {
+    file: std::fs::File,
+    little_endian: bool,
+    is_64: bool,
+    pub machine: u16,
+    section_offset: u64,
+    section_entry_size: usize,
+    section_count: usize,
+    section_names_index: usize,
+    display: String,
+}
+
+impl ElfFile {
+    pub fn open(path: &Path) -> Result<ElfFile, String> {
+        let display = path.display().to_string();
+        let mut file = std::fs::File::open(path).map_err(|e| format!("open({display}): {e}"))?;
+        let not_elf = || format!("{display} is not an ELF object");
+        let malformed = || format!("{display} is not a well-formed ELF object");
+        let mut ident = [0u8; 64];
+        file.read_exact(&mut ident).map_err(|_| not_elf())?;
+        if ident[0..4] != [0x7f, b'E', b'L', b'F'] {
+            return Err(not_elf());
+        }
+        let is_64 = match ident[4] {
+            2 => true,
+            1 => false,
+            _ => return Err(not_elf()),
+        };
+        let little_endian = match ident[5] {
+            1 => true,
+            2 => false,
+            _ => return Err(not_elf()),
+        };
+        let uint = |bytes: &[u8]| -> u64 {
+            let mut value = 0u64;
+            if little_endian {
+                for (index, &byte) in bytes.iter().enumerate() {
+                    value |= (byte as u64) << (index * 8);
+                }
+            } else {
+                for &byte in bytes {
+                    value = (value << 8) | byte as u64;
+                }
+            }
+            value
+        };
+        let machine = uint(&ident[18..20]) as u16;
+        let (section_offset, section_entry_size, section_count, section_names_index) =
+            if is_64 {
+                (
+                    uint(&ident[0x28..0x30]),
+                    uint(&ident[0x3a..0x3c]) as usize,
+                    uint(&ident[0x3c..0x3e]) as usize,
+                    uint(&ident[0x3e..0x40]) as usize,
+                )
+            } else {
+                // ELF32 header fields live in the first 52 bytes
+                (
+                    uint(&ident[0x20..0x24]),
+                    uint(&ident[0x2e..0x30]) as usize,
+                    uint(&ident[0x30..0x32]) as usize,
+                    uint(&ident[0x32..0x34]) as usize,
+                )
+            };
+        if section_offset == 0 || section_entry_size == 0 {
+            return Ok(ElfFile {
+                file,
+                little_endian,
+                is_64,
+                machine,
+                section_offset,
+                section_entry_size,
+                section_count: 0,
+                section_names_index: 0,
+                display: display.clone(),
+            });
+        }
+        let mut elf = ElfFile {
+            file,
+            little_endian,
+            is_64,
+            machine,
+            section_offset,
+            section_entry_size,
+            section_count,
+            section_names_index,
+            display: display.clone(),
+        };
+        // Extended numbering: e_shnum == 0 / e_shstrndx == SHN_XINDEX (0xffff)
+        // store the real values in section header 0.
+        if section_count == 0 || section_names_index == 0xffff {
+            let header = elf.section_header(0).ok_or_else(malformed)?;
+            if section_count == 0 {
+                elf.section_count = header.size as usize;
+            }
+            if section_names_index == 0xffff {
+                elf.section_names_index = header.link as usize;
+            }
+        }
+        Ok(elf)
+    }
+
+    pub fn is_64(&self) -> bool {
+        self.is_64
+    }
+
+    fn uint(&self, bytes: &[u8]) -> u64 {
         let mut value = 0u64;
         if self.little_endian {
-            for (index, &byte) in slice.iter().enumerate() {
+            for (index, &byte) in bytes.iter().enumerate() {
                 value |= (byte as u64) << (index * 8);
             }
         } else {
-            for &byte in slice {
+            for &byte in bytes {
                 value = (value << 8) | byte as u64;
             }
         }
-        Some(value)
+        value
+    }
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), String> {
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(offset))
+            .and_then(|_| file.read_exact(buffer))
+            .map_err(|_| format!("{} is not a well-formed ELF object", self.display))
+    }
+
+    fn section_header(&self, index: usize) -> Option<SectionHeader> {
+        let mut raw = vec![0u8; self.section_entry_size];
+        self.read_at(
+            self.section_offset + (index * self.section_entry_size) as u64,
+            &mut raw,
+        )
+        .ok()?;
+        let uint = |bytes: &[u8]| self.uint(bytes);
+        let (offset, size, link, entry_size) = if self.is_64 {
+            (
+                uint(raw.get(24..32)?),
+                uint(raw.get(32..40)?),
+                uint(raw.get(40..44)?) as u32,
+                uint(raw.get(56..64)?),
+            )
+        } else {
+            (
+                uint(raw.get(16..20)?) as u64,
+                uint(raw.get(20..24)?) as u64,
+                uint(raw.get(24..28)?) as u32,
+                uint(raw.get(36..40)?) as u64,
+            )
+        };
+        Some(SectionHeader {
+            name_offset: uint(raw.get(0..4)?) as u32,
+            section_type: uint(raw.get(4..8)?) as u32,
+            offset,
+            size,
+            link,
+            entry_size,
+        })
+    }
+
+    fn read_section_data(&self, header: &SectionHeader) -> Result<Vec<u8>, String> {
+        if header.size > 64 * 1024 * 1024 {
+            return Err(format!(
+                "{} section is too large to inspect",
+                self.display
+            ));
+        }
+        let mut data = vec![0u8; header.size as usize];
+        self.read_at(header.offset, &mut data)?;
+        Ok(data)
+    }
+
+    fn section_name(&self, header: &SectionHeader, names: &[u8]) -> String {
+        let start = header.name_offset as usize;
+        let Some(tail) = names.get(start..) else {
+            return String::new();
+        };
+        let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+        String::from_utf8_lossy(&tail[..end]).into_owned()
+    }
+
+    /// Names of all sections, resolved through the section-name string table.
+    pub fn section_names(&self) -> Vec<String> {
+        let Some(names_header) = self.section_header(self.section_names_index) else {
+            return Vec::new();
+        };
+        let Ok(names) = self.read_section_data(&names_header) else {
+            return Vec::new();
+        };
+        (0..self.section_count)
+            .filter_map(|index| self.section_header(index))
+            .map(|header| self.section_name(&header, &names))
+            .collect()
+    }
+
+    pub fn has_section(&self, name: &str) -> bool {
+        self.section_names().iter().any(|candidate| candidate == name)
+    }
+
+    /// Defined (non-undefined) dynamic symbols, as exported names.
+    pub fn dynamic_exports(&self) -> Vec<String> {
+        let mut exports = Vec::new();
+        for index in 0..self.section_count {
+            let Some(header) = self.section_header(index) else {
+                continue;
+            };
+            let symbol_size = if self.is_64 { 24 } else { 16 };
+            if header.section_type != SHT_DYNSYM
+                || header.entry_size < symbol_size as u64
+            {
+                continue;
+            }
+            let Some(strings_header) = self.section_header(header.link as usize) else {
+                continue;
+            };
+            let Ok(strings) = self.read_section_data(&strings_header) else {
+                continue;
+            };
+            let count = header.size / header.entry_size;
+            let mut raw = vec![0u8; header.entry_size as usize];
+            for symbol_index in 0..count {
+                if self
+                    .read_at(
+                        header.offset + symbol_index * header.entry_size,
+                        &mut raw,
+                    )
+                    .is_err()
+                {
+                    break;
+                }
+                let (name_offset, section_index) = if self.is_64 {
+                    (
+                        self.uint(&raw[0..4]) as u32,
+                        self.uint(&raw[6..8]) as u16,
+                    )
+                } else {
+                    (
+                        self.uint(&raw[0..4]) as u32,
+                        self.uint(&raw[14..16]) as u16,
+                    )
+                };
+                if name_offset == 0 || section_index == SHN_UNDEF {
+                    continue;
+                }
+                let start = name_offset as usize;
+                let Some(tail) = strings.get(start..) else {
+                    continue;
+                };
+                let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+                if end > 0 {
+                    exports.push(String::from_utf8_lossy(&tail[..end]).into_owned());
+                }
+            }
+        }
+        exports
+    }
+
+    /// GNU build ID note contents as lowercase hex, if present.
+    pub fn build_id(&self) -> Option<String> {
+        for index in 0..self.section_count {
+            let header = self.section_header(index)?;
+            if header.section_type != SHT_NOTE {
+                continue;
+            }
+            let Ok(data) = self.read_section_data(&header) else {
+                continue;
+            };
+            if let Some(build_id) = find_build_id(&data, self.little_endian) {
+                return Some(build_id);
+            }
+        }
+        None
     }
 }
 
@@ -41,15 +319,26 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 
 /// Scans one note section's data for a GNU build ID (Nightcap's FindBuildId).
 fn find_build_id(data: &[u8], little_endian: bool) -> Option<String> {
-    let reader = Reader {
-        bytes: data,
-        little_endian,
+    let uint = |offset: usize, width: usize| -> Option<u64> {
+        let end = offset.checked_add(width)?;
+        let slice = data.get(offset..end)?;
+        let mut value = 0u64;
+        if little_endian {
+            for (index, &byte) in slice.iter().enumerate() {
+                value |= (byte as u64) << (index * 8);
+            }
+        } else {
+            for &byte in slice {
+                value = (value << 8) | byte as u64;
+            }
+        }
+        Some(value)
     };
     let mut offset = 0usize;
     while offset < data.len() {
-        let namesz = reader.uint(offset, 4)? as usize;
-        let descsz = reader.uint(offset + 4, 4)? as usize;
-        let note_type = reader.uint(offset + 8, 4)?;
+        let namesz = uint(offset, 4)? as usize;
+        let descsz = uint(offset + 4, 4)? as usize;
+        let note_type = uint(offset + 8, 4)?;
         let name_offset = offset + 12;
         let descriptor_offset = name_offset + namesz.next_multiple_of(4);
         let next = descriptor_offset + descsz.next_multiple_of(4);
@@ -59,7 +348,7 @@ fn find_build_id(data: &[u8], little_endian: bool) -> Option<String> {
         let name_in_bounds = name_offset <= data.len() && namesz <= data.len() - name_offset;
         let descriptor_in_bounds =
             descriptor_offset <= data.len() && descsz <= data.len() - descriptor_offset;
-        if note_type == 3 // NT_GNU_BUILD_ID
+        if note_type == NT_GNU_BUILD_ID
             && namesz >= 3
             && descsz > 0
             && name_in_bounds
@@ -75,134 +364,51 @@ fn find_build_id(data: &[u8], little_endian: bool) -> Option<String> {
     None
 }
 
-/// Reads the GNU build ID of an ELF32/ELF64 object, little- or big-endian.
-pub fn read_elf_build_id(path: &std::path::Path) -> Result<String, String> {
-    let display = path.display().to_string();
-    if display.is_empty() {
+/// Reads the GNU build ID of an ELF object (Nightcap's ReadElfBuildId).
+pub fn read_elf_build_id(path: &Path) -> Result<String, String> {
+    if path.as_os_str().is_empty() {
         return Err("ELF path is empty".to_string());
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("open({display}): {e}"))?;
-    if bytes.len() < 16 || bytes[0..4] != [0x7f, b'E', b'L', b'F'] {
-        return Err(format!("{display} is not an ELF object"));
-    }
-    let class = bytes[4];
-    let little_endian = match bytes[5] {
-        1 => true,
-        2 => false,
-        _ => return Err(format!("{display} is not an ELF object")),
-    };
-    let reader = Reader {
-        bytes: &bytes,
-        little_endian,
-    };
-    let (section_offset, entry_size, section_count) = match class {
-        2 => {
-            let offset = reader.uint(0x28, 8).ok_or_else(|| {
-                format!("{display} is not a well-formed ELF object")
-            })? as usize;
-            let entry_size = reader.uint(0x3a, 2).ok_or_else(|| {
-                format!("{display} is not a well-formed ELF object")
-            })? as usize;
-            let count = reader.uint(0x3c, 2).ok_or_else(|| {
-                format!("{display} is not a well-formed ELF object")
-            })? as usize;
-            (offset, entry_size, count)
-        }
-        1 => {
-            let offset = reader.uint(0x20, 4).ok_or_else(|| {
-                format!("{display} is not a well-formed ELF object")
-            })? as usize;
-            let entry_size = reader.uint(0x2e, 2).ok_or_else(|| {
-                format!("{display} is not a well-formed ELF object")
-            })? as usize;
-            let count = reader.uint(0x30, 2).ok_or_else(|| {
-                format!("{display} is not a well-formed ELF object")
-            })? as usize;
-            (offset, entry_size, count)
-        }
-        _ => return Err(format!("{display} is not an ELF object")),
-    };
-    if section_offset == 0 || entry_size == 0 {
-        return Err(format!("{display} has no GNU build ID"));
-    }
-    // Extended section numbering: e_shnum == 0 stores the count in the
-    // sh_size field of section header 0.
-    let section_count = if section_count == 0 {
-        let width = if class == 2 { 8 } else { 4 };
-        let size_offset = section_offset + if class == 2 { 32 } else { 20 };
-        reader.uint(size_offset, width).ok_or_else(|| {
-            format!("{display} is not a well-formed ELF object")
-        })? as usize
-    } else {
-        section_count
-    };
-    for index in 0..section_count {
-        let header = section_offset + index * entry_size;
-        let section_type = reader.uint(header + 4, 4).ok_or_else(|| {
-            format!("{display} is not a well-formed ELF object")
-        })?;
-        if section_type != 7 {
-            // SHT_NOTE
-            continue;
-        }
-        let (data_offset, data_size) = if class == 2 {
-            (
-                reader.uint(header + 24, 8),
-                reader.uint(header + 32, 8),
-            )
-        } else {
-            (
-                reader.uint(header + 16, 4),
-                reader.uint(header + 20, 4),
-            )
-        };
-        let (data_offset, data_size) = match (data_offset, data_size) {
-            (Some(offset), Some(size)) => (offset as usize, size as usize),
-            _ => return Err(format!("{display} is not a well-formed ELF object")),
-        };
-        let Some(data) = bytes.get(data_offset..data_offset.saturating_add(data_size)) else {
-            return Err(format!("{display} is not a well-formed ELF object"));
-        };
-        if let Some(build_id) = find_build_id(data, little_endian) {
-            return Ok(build_id);
-        }
-    }
-    Err(format!("{display} has no GNU build ID"))
+    let display = path.display().to_string();
+    let elf = ElfFile::open(path)?;
+    elf.build_id()
+        .ok_or_else(|| format!("{display} has no GNU build ID"))
 }
 
 /// Builds a minimal ELF64 LE object with one SHT_NOTE section holding a GNU
 /// build ID note. Shared with the approval module's tests.
 #[cfg(test)]
 pub(crate) fn synthetic_elf64_for_tests(build_id: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![0u8; 64];
-        bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
-        bytes[4] = 2; // ELFCLASS64
-        bytes[5] = 1; // little endian
-        // note section data lives right after the ELF header
-        let note_offset = 64usize;
-        let mut note = Vec::new();
-        note.extend_from_slice(&4u32.to_le_bytes()); // namesz
-        note.extend_from_slice(&(build_id.len() as u32).to_le_bytes()); // descsz
-        note.extend_from_slice(&3u32.to_le_bytes()); // NT_GNU_BUILD_ID
-        note.extend_from_slice(b"GNU\0");
-        note.extend_from_slice(build_id);
-        let note_padded = note.len().next_multiple_of(4);
-        note.resize(note_padded, 0);
-        bytes.extend_from_slice(&note);
-        // section header table after the note data
-        let section_offset = bytes.len();
-        bytes.resize(section_offset + 2 * 64, 0);
-        // section 0: mandatory null entry (unused here)
-        // section 1: SHT_NOTE
-        let header = section_offset + 64;
-        bytes[header + 4..header + 8].copy_from_slice(&7u32.to_le_bytes()); // SHT_NOTE
-        bytes[header + 24..header + 32].copy_from_slice(&(note_offset as u64).to_le_bytes());
-        bytes[header + 32..header + 40].copy_from_slice(&(note.len() as u64).to_le_bytes());
-        // ELF header fields
-        bytes[0x28..0x30].copy_from_slice(&(section_offset as u64).to_le_bytes());
-        bytes[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
-        bytes[0x3c..0x3e].copy_from_slice(&2u16.to_le_bytes()); // e_shnum
-        bytes
+    let mut bytes = vec![0u8; 64];
+    bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+    bytes[4] = 2; // ELFCLASS64
+    bytes[5] = 1; // little endian
+    // note section data lives right after the ELF header
+    let note_offset = 64usize;
+    let mut note = Vec::new();
+    note.extend_from_slice(&4u32.to_le_bytes()); // namesz
+    note.extend_from_slice(&(build_id.len() as u32).to_le_bytes()); // descsz
+    note.extend_from_slice(&3u32.to_le_bytes()); // NT_GNU_BUILD_ID
+    note.extend_from_slice(b"GNU\0");
+    note.extend_from_slice(build_id);
+    let note_padded = note.len().next_multiple_of(4);
+    note.resize(note_padded, 0);
+    bytes.extend_from_slice(&note);
+    // section header table after the note data
+    let section_offset = bytes.len();
+    bytes.resize(section_offset + 2 * 64, 0);
+    // section 0: mandatory null entry (unused here)
+    // section 1: SHT_NOTE
+    let header = section_offset + 64;
+    bytes[header + 4..header + 8].copy_from_slice(&7u32.to_le_bytes()); // SHT_NOTE
+    bytes[header + 24..header + 32].copy_from_slice(&(note_offset as u64).to_le_bytes());
+    bytes[header + 32..header + 40].copy_from_slice(&(note.len() as u64).to_le_bytes());
+    // ELF header fields
+    bytes[0x28..0x30].copy_from_slice(&(section_offset as u64).to_le_bytes());
+    bytes[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+    bytes[0x3c..0x3e].copy_from_slice(&2u16.to_le_bytes()); // e_shnum
+    bytes[0x3e..0x40].copy_from_slice(&0u16.to_le_bytes()); // e_shstrndx
+    bytes
 }
 
 #[cfg(test)]

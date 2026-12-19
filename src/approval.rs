@@ -135,7 +135,7 @@ fn copy_immutable(source: &Path, destination: &Path) -> Result<(), String> {
 
 /// Formats seconds since the epoch as ISO-8601 UTC (Nightcap's UtcTimestamp),
 /// without pulling in a date library.
-fn utc_timestamp(epoch: i64) -> String {
+pub(crate) fn utc_timestamp(epoch: i64) -> String {
     let days = epoch.div_euclid(86_400);
     let seconds = epoch.rem_euclid(86_400);
     let (hour, minute, second) = (seconds / 3600, (seconds % 3600) / 60, seconds % 60);

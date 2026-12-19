@@ -28,6 +28,8 @@ mod apksig;
 
 mod approval;
 #[allow(dead_code)]
+mod bundle;
+
 mod catalog;
 
 mod config;
@@ -85,6 +87,8 @@ Usage:
   tophat payload garbage          Delete unreferenced payload trees
   tophat payload verify <dir>     Verify a prepared payload tree against its
                                   roblox_payload.json hashes
+  tophat payload prepare <apk> <workspace> <version> <code> [trust.json]
+                                  Prepare a payload tree from APK archives
   tophat provider latest          Print the latest APKPure client version
   tophat provider urls <ver> [code]
                                   List download URLs for an exact version
@@ -107,8 +111,8 @@ Usage:
                                   List default-supported payload profiles
   tophat catalog find <catalog.json> <version> [code]
                                   Find a supported profile
-  tophat catalog references <catalog.json>
-                                  List host-ABI sidecar references
+  tophat catalog references <catalog.json> [sidecar-dir]
+                                  List host-ABI sidecar references, optionally writing them
   tophat version [channel]        Print the latest client version for a
                                   channel (default: production)
   tophat --help                   Show this help
@@ -198,6 +202,40 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             ));
             Ok(())
         }
+        Some("prepare") => {
+            const USAGE: &str = "usage: tophat payload prepare <archive.apk> <workspace> <version_name> <version_code> [trust-manifest.json]";
+            let archive = args.get(1).ok_or(USAGE)?;
+            let workspace = args.get(2).ok_or(USAGE)?;
+            let version_name = args.get(3).ok_or(USAGE)?;
+            let version_code = args
+                .get(4)
+                .ok_or(USAGE)?
+                .parse::<u64>()
+                .map_err(|_| "invalid version code".to_string())?;
+            let trust_manifest = args.get(5).map(std::path::PathBuf::from);
+            let expected = bundle::ExpectedPayloadIdentity {
+                version_name: version_name.clone(),
+                version_code,
+                exact_build_id: None,
+            };
+            let result = bundle::prepare_payload_from_archives(
+                &[std::path::PathBuf::from(archive)],
+                &expected,
+                trust_manifest.as_deref(),
+                std::path::Path::new(workspace),
+                "cli",
+            );
+            if !result.is_ok() {
+                return Err(result.error);
+            }
+            println!(
+                "prepared payload {} ({}) at {}",
+                result.payload_id,
+                result.version_name,
+                result.directory.display()
+            );
+            Ok(())
+        }
         Some("verify") => {
             let dir = args
                 .get(1)
@@ -212,7 +250,7 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err("usage: tophat payload status|garbage|verify".to_string()),
+        _ => Err("usage: tophat payload status|garbage|verify|prepare".to_string()),
     }
 }
 
@@ -536,11 +574,19 @@ fn cmd_catalog(args: &[String]) -> Result<(), String> {
         Some("references") => {
             let path = args
                 .get(1)
-                .ok_or("usage: tophat catalog references <catalog.json>")?;
+                .ok_or("usage: tophat catalog references <catalog.json> [sidecar-dir]")?;
+            let sidecar_dir = args.get(2).map(std::path::PathBuf::from);
             let (references, error) =
                 catalog::load_catalog_references(std::path::Path::new(path));
             for reference in &references {
                 println!("{} -> {}", reference.payload_id, reference.profile.version_name);
+                if let Some(directory) = &sidecar_dir {
+                    std::fs::create_dir_all(directory)
+                        .map_err(|e| format!("create {}: {e}", directory.display()))?;
+                    let sidecar_path = directory.join(format!("{}.json", reference.payload_id));
+                    std::fs::write(&sidecar_path, &reference.sidecar)
+                        .map_err(|e| format!("write {}: {e}", sidecar_path.display()))?;
+                }
             }
             if !error.is_empty() {
                 eprintln!("warning: {error}");

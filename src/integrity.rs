@@ -24,6 +24,12 @@ pub const GUEST_SPLIT_APK_HASH_KEY: &str = "arm64_v8a_split_apk";
 pub const GUEST_SPLIT_APK_FILE: &str = "split_config.x86_64.apk";
 #[cfg(target_arch = "x86_64")]
 pub const GUEST_SPLIT_APK_HASH_KEY: &str = "x86_64_split_apk";
+/// APK split-config name carrying the guest native libraries
+/// (Nightcap's compat::kGuestApkSplitName).
+#[cfg(target_arch = "aarch64")]
+pub const GUEST_APK_SPLIT_NAME: &str = "config.arm64_v8a";
+#[cfg(target_arch = "x86_64")]
+pub const GUEST_APK_SPLIT_NAME: &str = "config.x86_64";
 
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 
