@@ -9,8 +9,10 @@ external launcher. It is a sibling project of Ruststrap
 (<https://github.com/nemesisprojectstudios/Ruststrap>), which drives those
 launchers from the outside.
 
-Current state: milestone 1 (foundations + config subsystem). The roadmap
-lives in `docs/roadmap.md`.
+Current state: the milestone 2 payload pipeline is implemented. Milestone 3
+has runtime paths, activation, launch parsing and linker symbol policy; the
+Android runtime composition is still pending. The roadmap lives in
+`docs/roadmap.md`.
 
 ## Binding directives
 

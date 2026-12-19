@@ -77,6 +77,10 @@ Ruststrap wherever possible.
   `src/runtime/launch_uri.rs`): parse modern, direct, classic and WebView
   `launchGame` requests, enforce origin policy and inject user resolvers.
   CLI `tophat runtime launch-uri|launch-game`.
+- [x] Linker symbol policy (`src/runtime/linker.rs`): keep host-incompatible
+  Bionic exports out of other SONAMEs and block Roblox Crashpad JNI entry
+  points. Dynamic ELF loading and synthetic-library registration remain
+  pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. This proceeds incrementally through linker/Bionic shims, JNI,
   ELF loading and the remaining host bridges.

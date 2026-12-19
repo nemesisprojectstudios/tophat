@@ -10,9 +10,8 @@
 //! Tophat: a Rust port of the Nightcap Roblox launcher for Linux.
 //!
 //! Long-term goal: run Roblox's Android client on Linux without depending on
-//! an external launcher. Current state: milestone 1 — foundations plus the
-//! config subsystem (`tophat init`, `tophat config get/set/remove`).
-//! See docs/roadmap.md.
+//! an external launcher. Current state: the milestone 2 payload pipeline and
+//! milestone 3 runtime foundations. See docs/roadmap.md.
 
 // mimalloc keeps allocation churn from inflating resident memory on Windows;
 // on glibc it measured worse, so Linux keeps the system allocator (see

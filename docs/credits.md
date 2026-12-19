@@ -12,8 +12,9 @@ dependencies.
   payload store, payload integrity, APKPure provider, APK signature
   verification, APK bundle preparation, compatibility catalog, candidate
   approval, ZIP archive handling, Android manifest parsing, runtime paths,
-  launch URI parsing and the experience launch contract. Nightcap-specific
-  patches (e.g. RequestFollowUser) are ported as injected resolvers.
+  launch URI parsing, the experience launch contract and linker symbol
+  policy. Nightcap-specific patches (e.g. RequestFollowUser) are ported as
+  injected resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep
   their original MPL-2.0 SPDX headers: logger, memory, lock, progress, http,
   gamejoin, yamlcfg, paths, state. New Tophat code is Apache-2.0, matching

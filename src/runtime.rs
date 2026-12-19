@@ -12,6 +12,8 @@
 
 pub mod launch;
 pub mod launch_uri;
+#[allow(dead_code)]
+pub mod linker;
 pub mod paths;
 
 #[cfg(test)]
