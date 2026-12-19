@@ -19,6 +19,18 @@ md-5 = "0.11"
 # egui UI (glow renderer, never wgpu — see docs/memory.md). Layout patterns
 # reused from Ruststrap's src/ui.rs.
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+# APK signature verification (Nightcap's apk_signature.cc port): pure-Rust
+# crypto, no system OpenSSL dependency. See src/apksig.rs.
+rsa = "0.9"
+p256 = { version = "0.13", features = ["ecdsa"] }
+p384 = { version = "0.13", features = ["ecdsa"] }
+sha2 = { version = "0.10", features = ["oid"] }
+x509-parser = "0.16"
+subtle = "2"
+
+[dev-dependencies]
+rand = "0.8"
+rcgen = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 # mimalloc measured lower resident memory on Windows; on glibc it reserved more

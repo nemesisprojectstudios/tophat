@@ -22,6 +22,8 @@
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[allow(dead_code)]
+mod apksig;
+#[allow(dead_code)]
 mod config;
 #[allow(dead_code)]
 mod deployment;
