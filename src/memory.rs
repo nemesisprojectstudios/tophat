@@ -212,9 +212,10 @@ pub fn working_set_mb() -> u64 {
         };
         // SAFETY: `c` is a correctly sized PROCESS_MEMORY_COUNTERS for this call.
         if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 {
-            return (c.working_set / (1024 * 1024)) as u64;
+            (c.working_set / (1024 * 1024)) as u64
+        } else {
+            0
         }
-        return 0;
     }
     #[cfg(not(windows))]
     {
