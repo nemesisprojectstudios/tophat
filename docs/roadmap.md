@@ -119,8 +119,13 @@ Ruststrap wherever possible.
   `src/runtime/elf_mapper.rs`): ELF entry/type, dependencies, SONAME, legacy
   init/fini functions, and init/fini arrays read after relocation. The real
   payload exposed 10 dependencies, `libroblox.so`, 2,361 initializers and three
-  finalizers; initializer pointers were verified inside the mapping. Calls are
-  still pending.
+  finalizers; initializer pointers were verified inside the mapping.
+- [x] Guest startup composition (`src/runtime/guest.rs`, `src/elfid.rs`):
+  bounded named dynamic-symbol lookup, executable-address and host-CPU
+  validation, Nightcap's default constructor skip, explicit constructor replay,
+  `JNI_OnLoad` invocation with JNI-version validation, and reverse finalization.
+  A synthetic x86-64 guest verified the calls; real Roblox code remains
+  unexecuted pending live testing.
 - [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
   opaque VM/environment/object/method/string handles, class and method
   interning, stable class/string storage, native-method registration,
@@ -153,7 +158,8 @@ Incremental ports, each behind tests and benchmarks:
 3. [ ] JNI dispatch surface the client touches (safe model, ABI layouts and
    initial host callbacks are implemented; guest dispatch remains)
 4. [ ] ELF entry-point and initialization composition for `libroblox.so`
-   (Unix mapping and relocated metadata are implemented; calls are not yet made)
+   (guest startup and synthetic calls are implemented; real payload validation
+   and the remaining runtime bridges are pending)
 5. [ ] Graphics presentation (Vulkan/OpenGL), audio, input, webview
 
 Mocktail is ~3,600 C/C++ files plus ~400 assembly (`.S`) files; expect this

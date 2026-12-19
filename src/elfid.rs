@@ -718,6 +718,26 @@ impl ElfFile {
             .map_err(|_| "dynamic string is not valid UTF-8".to_string())
     }
 
+    /// Find a dynamic symbol by name using a bounded symbol-table walk.
+    pub fn dynamic_symbol_named(&self, name: &str) -> Result<Option<DynamicSymbol>, String> {
+        let Some(count) = self.dynamic_symbol_count()? else {
+            return Err(format!(
+                "{} has no bounded dynamic symbol count",
+                self.display
+            ));
+        };
+        if count > MAX_DYNAMIC_SYMBOLS as usize {
+            return Err(format!("{} has too many dynamic symbols", self.display));
+        }
+        for index in 0..count {
+            let symbol = self.dynamic_symbol(index as u32)?;
+            if symbol.name == name {
+                return Ok(Some(symbol));
+            }
+        }
+        Ok(None)
+    }
+
     /// Read one ELF dynamic symbol and resolve its name through DT_STRTAB.
     pub fn dynamic_symbol(&self, index: u32) -> Result<DynamicSymbol, String> {
         let expected_size = if self.is_64 { 24 } else { 16 };
@@ -1174,6 +1194,11 @@ mod tests {
         assert_eq!(symbol.size, 32);
         assert_eq!(symbol.info, 0x12);
         assert_eq!(symbol.section_index, 1);
+        assert_eq!(
+            elf.dynamic_symbol_named("foo").unwrap().unwrap().value,
+            0x5678
+        );
+        assert!(elf.dynamic_symbol_named("missing").unwrap().is_none());
         assert!(elf.dynamic_symbol(2).is_err());
         assert!(elf.dynamic_string(5).is_err());
         let _ = std::fs::remove_file(&path);

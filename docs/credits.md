@@ -17,8 +17,8 @@ dependencies.
   command-line parsing, ELF program-header and dynamic-table inspection,
   Android packed relocations, sparse/executable ELF loading, relocated runtime
   metadata, the safe JNI class/method/thread, object/reference, field, array
-  and string contracts, JNI ABI layouts, and the live host-side JNI callback
-  runtime.
+  and string contracts, JNI ABI layouts, the live host-side JNI callback
+  runtime, and Nightcap-compatible guest startup/constructor policy.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep

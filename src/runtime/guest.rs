@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Guest library composition and Nightcap-compatible startup policy.
+//!
+//! Mapping and relocation are kept separate from calling guest code. The
+//! default policy skips Roblox's native constructors, as Nightcap does, and
+//! initialization resolves and calls only `JNI_OnLoad`. Constructor replay and
+//! finalization require an explicit policy.
+
+#![cfg(all(unix, target_pointer_width = "64"))]
+
+use std::ffi::c_void;
+
+use crate::elfid::{DynamicSymbol, ElfFile, GUEST_ELF_MACHINE, PT_LOAD, SHN_ABS, SHN_UNDEF};
+
+use super::elf_mapper::{ExecutableElf, RuntimeMetadata};
+use super::jni_ffi::JavaVm;
+use super::jni_runtime::JniRuntime;
+use super::jnivm::JNI_VERSION_1_6;
+
+const PF_X: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ConstructorPolicy {
+    #[default]
+    Skip,
+    RunAll,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InitializationReport {
+    pub constructors_run: usize,
+    pub jni_version: i32,
+}
+
+pub struct GuestLibrary {
+    executable: ExecutableElf,
+    jni: JniRuntime,
+    machine: u16,
+    executable_ranges: Vec<(u64, u64)>,
+    jni_on_load: Option<u64>,
+    policy: ConstructorPolicy,
+    constructors_called: bool,
+    initialized: bool,
+}
+
+impl GuestLibrary {
+    pub fn load<F>(elf: &ElfFile, resolver: F) -> Result<GuestLibrary, String>
+    where
+        F: FnMut(&str, &DynamicSymbol) -> Result<Option<u64>, String>,
+    {
+        Self::load_with_policy(elf, resolver, ConstructorPolicy::Skip)
+    }
+
+    pub fn load_with_policy<F>(
+        elf: &ElfFile,
+        resolver: F,
+        policy: ConstructorPolicy,
+    ) -> Result<GuestLibrary, String>
+    where
+        F: FnMut(&str, &DynamicSymbol) -> Result<Option<u64>, String>,
+    {
+        let executable = ExecutableElf::map(elf, resolver)?;
+        let executable_ranges = executable_ranges(elf, executable.load_bias())?;
+        let jni_on_load = symbol_address(
+            elf,
+            executable.load_bias(),
+            "JNI_OnLoad",
+            &executable_ranges,
+        )?;
+        Ok(GuestLibrary {
+            executable,
+            jni: JniRuntime::new()?,
+            machine: elf.machine,
+            executable_ranges,
+            jni_on_load,
+            policy,
+            constructors_called: false,
+            initialized: false,
+        })
+    }
+
+    pub fn jni(&self) -> &JniRuntime {
+        &self.jni
+    }
+
+    pub fn metadata(&self) -> Option<&RuntimeMetadata> {
+        self.executable.metadata()
+    }
+
+    pub fn executable(&self) -> &ExecutableElf {
+        &self.executable
+    }
+
+    pub fn resolve_symbol(&self, elf: &ElfFile, name: &str) -> Result<Option<u64>, String> {
+        symbol_address(
+            elf,
+            self.executable.load_bias(),
+            name,
+            &self.executable_ranges,
+        )
+    }
+
+    pub fn initialize(&mut self) -> Result<InitializationReport, String> {
+        if self.initialized {
+            return Err("guest library is already initialized".to_string());
+        }
+        let mut constructors_run = 0;
+        if self.policy == ConstructorPolicy::RunAll {
+            let metadata = self
+                .executable
+                .metadata()
+                .ok_or_else(|| "guest metadata is unavailable".to_string())?;
+            if let Some(initializer) = metadata.legacy_initializer {
+                self.call_void(initializer)?;
+                constructors_run += 1;
+            }
+            for initializer in metadata.initializers.clone() {
+                self.call_void(initializer)?;
+                constructors_run += 1;
+            }
+            self.constructors_called = true;
+        }
+        let jni_on_load = self
+            .jni_on_load
+            .ok_or_else(|| "JNI_OnLoad symbol not found".to_string())?;
+        self.ensure_callable(jni_on_load)?;
+        let function: unsafe extern "C" fn(*mut JavaVm, *mut c_void) -> i32 =
+            unsafe { std::mem::transmute(jni_on_load) };
+        let jni_version = unsafe { function(self.jni.java_vm_ptr(), std::ptr::null_mut()) };
+        if jni_version != JNI_VERSION_1_6 {
+            return Err(format!(
+                "JNI_OnLoad returned unsupported JNI version {jni_version:#x}"
+            ));
+        }
+        self.initialized = true;
+        Ok(InitializationReport {
+            constructors_run,
+            jni_version,
+        })
+    }
+
+    pub fn finalize(&mut self) -> Result<usize, String> {
+        if !self.constructors_called {
+            return Ok(0);
+        }
+        let metadata = self
+            .executable
+            .metadata()
+            .ok_or_else(|| "guest metadata is unavailable".to_string())?;
+        let mut finalizers_run = 0;
+        for finalizer in metadata
+            .finalizers
+            .iter()
+            .rev()
+            .copied()
+            .collect::<Vec<_>>()
+        {
+            self.call_void(finalizer)?;
+            finalizers_run += 1;
+        }
+        if let Some(finalizer) = metadata.legacy_finalizer {
+            self.call_void(finalizer)?;
+            finalizers_run += 1;
+        }
+        self.constructors_called = false;
+        self.initialized = false;
+        Ok(finalizers_run)
+    }
+
+    fn ensure_callable(&self, address: u64) -> Result<(), String> {
+        if self.machine != GUEST_ELF_MACHINE {
+            return Err(format!(
+                "guest ELF machine {} does not match host machine {}",
+                self.machine, GUEST_ELF_MACHINE
+            ));
+        }
+        if address == 0
+            || !self
+                .executable_ranges
+                .iter()
+                .any(|(start, end)| address >= *start && address < *end)
+        {
+            return Err(format!(
+                "guest function address {address:#x} is not executable"
+            ));
+        }
+        Ok(())
+    }
+
+    fn call_void(&self, address: u64) -> Result<(), String> {
+        self.ensure_callable(address)?;
+        let function: unsafe extern "C" fn() = unsafe { std::mem::transmute(address) };
+        unsafe { function() };
+        Ok(())
+    }
+}
+
+fn executable_ranges(elf: &ElfFile, load_bias: u64) -> Result<Vec<(u64, u64)>, String> {
+    let mut ranges = Vec::new();
+    for header in elf.program_headers()? {
+        if header.segment_type != PT_LOAD || header.flags & PF_X == 0 || header.memory_size == 0 {
+            continue;
+        }
+        let start = load_bias
+            .checked_add(header.virtual_address)
+            .ok_or_else(|| "guest executable address is invalid".to_string())?;
+        let end = start
+            .checked_add(header.memory_size)
+            .ok_or_else(|| "guest executable range is invalid".to_string())?;
+        ranges.push((start, end));
+    }
+    if ranges.is_empty() {
+        return Err("guest ELF has no executable PT_LOAD segment".to_string());
+    }
+    Ok(ranges)
+}
+
+fn symbol_address(
+    elf: &ElfFile,
+    load_bias: u64,
+    name: &str,
+    ranges: &[(u64, u64)],
+) -> Result<Option<u64>, String> {
+    let Some(symbol) = elf.dynamic_symbol_named(name)? else {
+        return Ok(None);
+    };
+    if symbol.section_index == SHN_UNDEF || symbol.section_index == SHN_ABS || symbol.value == 0 {
+        return Ok(None);
+    }
+    let address = load_bias
+        .checked_add(symbol.value)
+        .ok_or_else(|| format!("guest symbol {name} address is invalid"))?;
+    if !ranges
+        .iter()
+        .any(|(start, end)| address >= *start && address < *end)
+    {
+        return Err(format!(
+            "guest symbol {name} is not in an executable segment"
+        ));
+    }
+    Ok(Some(address))
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::elfid::PT_LOAD;
+
+    const DT_NULL: u64 = 0;
+    const DT_HASH: u64 = 4;
+    const DT_STRTAB: u64 = 5;
+    const DT_SYMTAB: u64 = 6;
+    const DT_STRSZ: u64 = 10;
+    const DT_SYMENT: u64 = 11;
+    const DT_INIT: u64 = 12;
+    const DT_FINI: u64 = 13;
+
+    fn synthetic_guest() -> Vec<u8> {
+        let dynamic_offset = 176u64;
+        let dynamic_size = 8 * 16;
+        let strings_offset = dynamic_offset + dynamic_size;
+        let strings = b"\0JNI_OnLoad\0";
+        let hash_offset = strings_offset + strings.len() as u64;
+        let symbols_offset = hash_offset + 8;
+        let code_offset = symbols_offset + 48;
+        let finalizer_offset = code_offset + 6;
+        let file_length = finalizer_offset + 1;
+        let mut bytes = vec![0u8; file_length as usize];
+        bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[16..18].copy_from_slice(&3u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&62u16.to_le_bytes());
+        bytes[0x18..0x20].copy_from_slice(&code_offset.to_le_bytes());
+        bytes[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        bytes[0x34..0x36].copy_from_slice(&64u16.to_le_bytes());
+        bytes[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        bytes[0x38..0x3a].copy_from_slice(&2u16.to_le_bytes());
+
+        let mut program_header = |index: usize, kind: u32, flags: u32, offset: u64, size: u64| {
+            let base = 64 + index * 56;
+            bytes[base..base + 4].copy_from_slice(&kind.to_le_bytes());
+            bytes[base + 4..base + 8].copy_from_slice(&flags.to_le_bytes());
+            bytes[base + 8..base + 16].copy_from_slice(&offset.to_le_bytes());
+            bytes[base + 16..base + 24].copy_from_slice(&offset.to_le_bytes());
+            bytes[base + 24..base + 32].copy_from_slice(&offset.to_le_bytes());
+            bytes[base + 32..base + 40].copy_from_slice(&size.to_le_bytes());
+            bytes[base + 40..base + 48].copy_from_slice(&size.to_le_bytes());
+            bytes[base + 48..base + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+        };
+        program_header(0, PT_LOAD, 5, 0, file_length);
+        program_header(1, 2, 4, dynamic_offset, dynamic_size);
+
+        let entries = [
+            (DT_STRTAB, strings_offset),
+            (DT_STRSZ, strings.len() as u64),
+            (DT_SYMTAB, symbols_offset),
+            (DT_SYMENT, 24),
+            (DT_HASH, hash_offset),
+            (DT_INIT, code_offset),
+            (DT_FINI, finalizer_offset),
+            (DT_NULL, 0),
+        ];
+        for (index, (tag, value)) in entries.into_iter().enumerate() {
+            let base = dynamic_offset as usize + index * 16;
+            bytes[base..base + 8].copy_from_slice(&tag.to_le_bytes());
+            bytes[base + 8..base + 16].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[strings_offset as usize..hash_offset as usize].copy_from_slice(strings);
+        bytes[hash_offset as usize..hash_offset as usize + 4].copy_from_slice(&1u32.to_le_bytes());
+        bytes[hash_offset as usize + 4..hash_offset as usize + 8]
+            .copy_from_slice(&2u32.to_le_bytes());
+        let symbol = symbols_offset as usize + 24;
+        bytes[symbol..symbol + 4].copy_from_slice(&1u32.to_le_bytes());
+        bytes[symbol + 4] = 0x12;
+        bytes[symbol + 6..symbol + 8].copy_from_slice(&1u16.to_le_bytes());
+        bytes[symbol + 8..symbol + 16].copy_from_slice(&code_offset.to_le_bytes());
+        bytes[symbol + 16..symbol + 24].copy_from_slice(&6u64.to_le_bytes());
+        bytes[code_offset as usize..finalizer_offset as usize]
+            .copy_from_slice(&[0xb8, 0x06, 0x00, 0x01, 0x00, 0xc3]);
+        bytes[finalizer_offset as usize] = 0xc3;
+        bytes
+    }
+
+    #[test]
+    fn synthetic_guest_initializes_and_finalizes_without_roblox_code() {
+        let path = std::env::temp_dir().join(format!("tophat-guest-{}.so", std::process::id()));
+        std::fs::write(&path, synthetic_guest()).unwrap();
+        let elf = ElfFile::open(&path).unwrap();
+        let mut guest = GuestLibrary::load(&elf, |_, _| Ok(None)).unwrap();
+        let report = guest.initialize().unwrap();
+        assert_eq!(report.constructors_run, 0);
+        assert_eq!(report.jni_version, JNI_VERSION_1_6);
+        assert_eq!(guest.finalize().unwrap(), 0);
+        drop(guest);
+
+        let elf = ElfFile::open(&path).unwrap();
+        let mut guest =
+            GuestLibrary::load_with_policy(&elf, |_, _| Ok(None), ConstructorPolicy::RunAll)
+                .unwrap();
+        let report = guest.initialize().unwrap();
+        assert_eq!(report.constructors_run, 1);
+        assert_eq!(report.jni_version, JNI_VERSION_1_6);
+        assert_eq!(guest.finalize().unwrap(), 1);
+        assert!(guest.initialize().is_ok());
+        let _ = std::fs::remove_file(path);
+    }
+}
