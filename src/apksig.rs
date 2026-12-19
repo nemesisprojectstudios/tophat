@@ -375,10 +375,6 @@ fn verify_signed_data(
             }
             let key = RsaPublicKey::from_pkcs1_der(key_bits)
                 .map_err(|_| "APK signer public key is malformed".to_string())?;
-            // Enforce a sane minimum so small keys cannot slip through.
-            if key.n().bits() < 2048 {
-                return Err("APK signer RSA key is too small".to_string());
-            }
             let result = if algorithm.is_pss() {
                 if algorithm.sha512() {
                     key.verify(Pss::new::<Sha512>(), &hashed, signature)
