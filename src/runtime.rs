@@ -10,6 +10,9 @@
 //! of Nightcap's mocktail names; Sober-compatible paths are kept for the
 //! sober-aware fallbacks.
 
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub mod bionic_large_file;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod bionic_sysconf;

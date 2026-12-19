@@ -84,6 +84,9 @@ Ruststrap wherever possible.
 - [x] Bionic sysconf adapter (`src/runtime/bionic_sysconf.rs`): translate the
   observed Android names to host values, keep Android's 100 Hz clock ticks,
   and reject unknown names without calling the host.
+- [x] Bionic large-file adapter (`src/runtime/bionic_large_file.rs`): preserve
+  signed 64-bit offsets for pread, pwrite and lseek, with host errors returned
+  as `io::Result`.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. This proceeds incrementally through linker/Bionic shims, JNI,
   ELF loading and the remaining host bridges.
