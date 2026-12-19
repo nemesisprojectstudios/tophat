@@ -39,8 +39,14 @@ Ruststrap wherever possible.
 - [x] Payload integrity verification (`src/integrity.rs`, ported from
   Nightcap's `payload_integrity.cc`): layout and metadata schema checks,
   SHA-256 of libraries/APKs/asset tree. CLI `tophat payload verify <dir>`.
-- [ ] Canary probation and candidate approval (Nightcap's
-  `candidate_approval`/`readiness_canary`).
+- [x] Candidate approval receipts (`src/approval.rs` + pure-Rust ELF build-ID
+  reader `src/elfid.rs`, ported from Nightcap's `candidate_approval.cc`):
+  immutable generations, canary attestations, activation validation.
+  CLI `tophat approval create|validate`.
+- [ ] Readiness canary spawn (Nightcap's `readiness_canary.cc`): deferred
+  until the Android runtime exists (milestone 3) — it spawns the runtime
+  binary and validates its graphics logs, and depends on the compatibility
+  catalog / host ABI deriver.
 - [x] Roblox version/channel resolution (ported from Ruststrap's
   `deployment.rs`; CLI `tophat version [channel]`). Uses the public
   WindowsPlayer deployment info because the Android endpoint is not
