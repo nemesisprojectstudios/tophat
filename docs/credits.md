@@ -13,7 +13,8 @@ dependencies.
   verification, APK bundle preparation, compatibility catalog, candidate
   approval, ZIP archive handling, Android manifest parsing, runtime paths,
   launch URI parsing, the experience launch contract, linker symbol policy
-  and registry, and the Bionic sysconf and large-file adapters. Nightcap-specific patches (e.g.
+  and registry, the Bionic sysconf and large-file adapters, and runtime
+  command-line parsing. Nightcap-specific patches (e.g.
   RequestFollowUser) are ported as injected resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep
   their original MPL-2.0 SPDX headers: logger, memory, lock, progress, http,

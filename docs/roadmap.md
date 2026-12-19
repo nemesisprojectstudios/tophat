@@ -87,6 +87,9 @@ Ruststrap wherever possible.
 - [x] Bionic large-file adapter (`src/runtime/bionic_large_file.rs`): preserve
   signed 64-bit offsets for pread, pwrite and lseek, with host errors returned
   as `io::Result`.
+- [x] Runtime command-line parser (`src/runtime/command_line.rs`): typed run,
+  help, version and settings modes; launch URI/JSON handling; injected share
+  links; launch-ticket scrubbing; and Tophat environment overrides.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. This proceeds incrementally through linker/Bionic shims, JNI,
   ELF loading and the remaining host bridges.
