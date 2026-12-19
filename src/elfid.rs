@@ -719,6 +719,7 @@ impl ElfFile {
     }
 
     /// Find a dynamic symbol by name using a bounded symbol-table walk.
+    #[cfg(any(unix, test))]
     pub fn dynamic_symbol_named(&self, name: &str) -> Result<Option<DynamicSymbol>, String> {
         let Some(count) = self.dynamic_symbol_count()? else {
             return Err(format!(
