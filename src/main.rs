@@ -22,6 +22,8 @@
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[allow(dead_code)]
+mod androidmanifest;
+
 mod apksig;
 
 mod approval;
@@ -97,6 +99,8 @@ Usage:
                                   Extract one entry (no clobbering)
   tophat zip extract-prefix <arc> <prefix> <dest> [max]
                                   Extract all entries under a prefix
+  tophat apk identity <archive.apk>
+                                  Print the APK's manifest identity
   tophat version [channel]        Print the latest client version for a
                                   channel (default: production)
   tophat --help                   Show this help
@@ -444,6 +448,34 @@ fn cmd_zip(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// APK inspection commands built on the ZIP reader and AXML parser.
+fn cmd_apk(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("identity") => {
+            let archive = args
+                .get(1)
+                .ok_or("usage: tophat apk identity <archive.apk>")?;
+            let xml = ziparchive::read_zip_entry(
+                std::path::Path::new(archive),
+                "AndroidManifest.xml",
+                16 * 1024 * 1024,
+            )?;
+            let identity = androidmanifest::parse_android_manifest(&xml);
+            if !identity.is_ok() {
+                return Err(identity.error);
+            }
+            println!("package: {}", identity.package_name);
+            println!("versionName: {}", identity.version_name);
+            println!("versionCode: {}", identity.version_code);
+            if !identity.split_name.is_empty() {
+                println!("split: {}", identity.split_name);
+            }
+            Ok(())
+        }
+        _ => Err("usage: tophat apk identity <archive.apk>".to_string()),
+    }
+}
+
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -467,6 +499,7 @@ fn real_main() -> Result<(), String> {
         Some("provider") => cmd_provider(&args[1..]),
         Some("approval") => cmd_approval(&args[1..]),
         Some("zip") => cmd_zip(&args[1..]),
+        Some("apk") => cmd_apk(&args[1..]),
         Some("version") => cmd_version(&args[1..]),
         Some(other) => Err(format!("Unrecognized argument: {other}")),
         None => {
