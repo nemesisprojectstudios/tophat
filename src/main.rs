@@ -116,6 +116,7 @@ Usage:
                                   Extract all entries under a prefix
   tophat apk identity <archive.apk>
                                   Print the APK's manifest identity
+  tophat elf validate <library.so> Validate ELF program headers and unwind metadata
   tophat catalog list <catalog.json>
                                   List default-supported payload profiles
   tophat catalog find <catalog.json> <version> [code]
@@ -564,6 +565,22 @@ fn cmd_zip(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn cmd_elf(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("validate") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: tophat elf validate <library.so>")?;
+            let elf = elfid::ElfFile::open(std::path::Path::new(path))?;
+            let headers = elf.program_headers()?;
+            elf.validate_program_headers()?;
+            println!("program headers: {}", headers.len());
+            Ok(())
+        }
+        _ => Err("usage: tophat elf validate <library.so>".to_string()),
+    }
+}
+
 /// APK inspection commands built on the ZIP reader and AXML parser.
 fn cmd_apk(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
@@ -794,6 +811,7 @@ fn real_main() -> Result<(), String> {
         Some("approval") => cmd_approval(&args[1..]),
         Some("zip") => cmd_zip(&args[1..]),
         Some("apk") => cmd_apk(&args[1..]),
+        Some("elf") => cmd_elf(&args[1..]),
         Some("catalog") => cmd_catalog(&args[1..]),
         Some("runtime") => cmd_runtime(&args[1..]),
         Some("version") => cmd_version(&args[1..]),

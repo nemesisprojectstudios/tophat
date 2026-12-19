@@ -15,6 +15,9 @@ const SHT_NOTE: u32 = 7;
 const SHT_DYNSYM: u32 = 11;
 const NT_GNU_BUILD_ID: u64 = 3;
 const SHN_UNDEF: u16 = 0;
+pub const PT_GNU_EH_FRAME: u32 = 0x6474e550;
+const MAX_PROGRAM_HEADERS: usize = 1024;
+const MAX_PROGRAM_HEADER_SIZE: usize = 4096;
 
 /// Guest CPU identifiers (Nightcap's compat::kGuestElfMachine).
 #[cfg(target_arch = "aarch64")]
@@ -32,11 +35,26 @@ struct SectionHeader {
     entry_size: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramHeader {
+    pub segment_type: u32,
+    pub flags: u32,
+    pub offset: u64,
+    pub virtual_address: u64,
+    pub physical_address: u64,
+    pub file_size: u64,
+    pub memory_size: u64,
+    pub alignment: u64,
+}
+
 pub struct ElfFile {
     file: std::fs::File,
     little_endian: bool,
     is_64: bool,
     pub machine: u16,
+    program_offset: u64,
+    program_entry_size: usize,
+    program_count: usize,
     section_offset: u64,
     section_entry_size: usize,
     section_count: usize,
@@ -79,47 +97,53 @@ impl ElfFile {
             value
         };
         let machine = uint(&ident[18..20]) as u16;
-        let (section_offset, section_entry_size, section_count, section_names_index) =
-            if is_64 {
-                (
-                    uint(&ident[0x28..0x30]),
-                    uint(&ident[0x3a..0x3c]) as usize,
-                    uint(&ident[0x3c..0x3e]) as usize,
-                    uint(&ident[0x3e..0x40]) as usize,
-                )
-            } else {
-                // ELF32 header fields live in the first 52 bytes
-                (
-                    uint(&ident[0x20..0x24]),
-                    uint(&ident[0x2e..0x30]) as usize,
-                    uint(&ident[0x30..0x32]) as usize,
-                    uint(&ident[0x32..0x34]) as usize,
-                )
-            };
-        if section_offset == 0 || section_entry_size == 0 {
-            return Ok(ElfFile {
-                file,
-                little_endian,
-                is_64,
-                machine,
-                section_offset,
-                section_entry_size,
-                section_count: 0,
-                section_names_index: 0,
-                display: display.clone(),
-            });
-        }
+        let (
+            program_offset,
+            program_entry_size,
+            program_count,
+            section_offset,
+            section_entry_size,
+            section_count,
+            section_names_index,
+        ) = if is_64 {
+            (
+                uint(&ident[0x20..0x28]),
+                uint(&ident[0x36..0x38]) as usize,
+                uint(&ident[0x38..0x3a]) as usize,
+                uint(&ident[0x28..0x30]),
+                uint(&ident[0x3a..0x3c]) as usize,
+                uint(&ident[0x3c..0x3e]) as usize,
+                uint(&ident[0x3e..0x40]) as usize,
+            )
+        } else {
+            // ELF32 header fields live in the first 52 bytes
+            (
+                uint(&ident[0x1c..0x20]),
+                uint(&ident[0x2a..0x2c]) as usize,
+                uint(&ident[0x2c..0x2e]) as usize,
+                uint(&ident[0x20..0x24]),
+                uint(&ident[0x2e..0x30]) as usize,
+                uint(&ident[0x30..0x32]) as usize,
+                uint(&ident[0x32..0x34]) as usize,
+            )
+        };
         let mut elf = ElfFile {
             file,
             little_endian,
             is_64,
             machine,
+            program_offset,
+            program_entry_size,
+            program_count,
             section_offset,
             section_entry_size,
             section_count,
             section_names_index,
             display: display.clone(),
         };
+        if section_offset == 0 || section_entry_size == 0 {
+            return Ok(elf);
+        }
         // Extended numbering: e_shnum == 0 / e_shstrndx == SHN_XINDEX (0xffff)
         // store the real values in section header 0.
         if section_count == 0 || section_names_index == 0xffff {
@@ -136,6 +160,74 @@ impl ElfFile {
 
     pub fn is_64(&self) -> bool {
         self.is_64
+    }
+
+    pub fn program_headers(&self) -> Result<Vec<ProgramHeader>, String> {
+        if self.program_count == 0 {
+            return Ok(Vec::new());
+        }
+        let expected_size = if self.is_64 { 56 } else { 32 };
+        if self.program_offset == 0
+            || self.program_entry_size < expected_size
+            || self.program_entry_size > MAX_PROGRAM_HEADER_SIZE
+            || self.program_count > MAX_PROGRAM_HEADERS
+        {
+            return Err(format!(
+                "{} has invalid program header metadata",
+                self.display
+            ));
+        }
+        let mut headers = Vec::with_capacity(self.program_count);
+        for index in 0..self.program_count {
+            let offset = self
+                .program_offset
+                .checked_add((index * self.program_entry_size) as u64)
+                .ok_or_else(|| format!("{} has invalid program headers", self.display))?;
+            let mut raw = vec![0u8; self.program_entry_size];
+            self.read_at(offset, &mut raw).map_err(|_| {
+                format!("{} is not a well-formed ELF object", self.display)
+            })?;
+            let uint = |bytes: &[u8]| self.uint(bytes);
+            let header = if self.is_64 {
+                ProgramHeader {
+                    segment_type: uint(&raw[0..4]) as u32,
+                    flags: uint(&raw[4..8]) as u32,
+                    offset: uint(&raw[8..16]),
+                    virtual_address: uint(&raw[16..24]),
+                    physical_address: uint(&raw[24..32]),
+                    file_size: uint(&raw[32..40]),
+                    memory_size: uint(&raw[40..48]),
+                    alignment: uint(&raw[48..56]),
+                }
+            } else {
+                ProgramHeader {
+                    segment_type: uint(&raw[0..4]) as u32,
+                    flags: uint(&raw[24..28]) as u32,
+                    offset: uint(&raw[4..8]) as u64,
+                    virtual_address: uint(&raw[8..12]) as u64,
+                    physical_address: uint(&raw[12..16]) as u64,
+                    file_size: uint(&raw[16..20]) as u64,
+                    memory_size: uint(&raw[20..24]) as u64,
+                    alignment: uint(&raw[28..32]) as u64,
+                }
+            };
+            headers.push(header);
+        }
+        Ok(headers)
+    }
+
+    pub fn validate_program_headers(&self) -> Result<(), String> {
+        if self.program_offset == 0 || self.program_count == 0 {
+            return Err("loaded Android ELF has invalid program headers".to_string());
+        }
+        let headers = self.program_headers()?;
+        if !headers
+            .iter()
+            .any(|header| header.segment_type == PT_GNU_EH_FRAME)
+        {
+            return Err("loaded Android ELF has no PT_GNU_EH_FRAME".to_string());
+        }
+        Ok(())
     }
 
     fn uint(&self, bytes: &[u8]) -> u64 {
@@ -432,6 +524,55 @@ mod tests {
             read_elf_build_id(&path).unwrap(),
             "abababababababababababababababababababab"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn synthetic_program_elf(segment_type: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; 64 + 56];
+        bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[18..20].copy_from_slice(&62u16.to_le_bytes());
+        bytes[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        bytes[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        bytes[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
+        bytes[64..68].copy_from_slice(&segment_type.to_le_bytes());
+        bytes[68..72].copy_from_slice(&4u32.to_le_bytes());
+        bytes[112..120].copy_from_slice(&0x1000u64.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn reads_and_validates_program_headers() {
+        let path = write_temp("program", &synthetic_program_elf(PT_GNU_EH_FRAME));
+        let elf = ElfFile::open(&path).unwrap();
+        let headers = elf.program_headers().unwrap();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].segment_type, PT_GNU_EH_FRAME);
+        assert_eq!(headers[0].flags, 4);
+        assert_eq!(headers[0].alignment, 0x1000);
+        elf.validate_program_headers().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rejects_missing_or_invalid_program_headers() {
+        let path = write_temp("no-eh-frame", &synthetic_program_elf(1));
+        let elf = ElfFile::open(&path).unwrap();
+        assert!(elf
+            .validate_program_headers()
+            .unwrap_err()
+            .contains("no PT_GNU_EH_FRAME"));
+        let _ = std::fs::remove_file(&path);
+
+        let mut bytes = synthetic_program_elf(PT_GNU_EH_FRAME);
+        bytes[0x38..0x3a].copy_from_slice(&0u16.to_le_bytes());
+        let path = write_temp("no-program-headers", &bytes);
+        let elf = ElfFile::open(&path).unwrap();
+        assert!(elf
+            .validate_program_headers()
+            .unwrap_err()
+            .contains("invalid program headers"));
         let _ = std::fs::remove_file(&path);
     }
 

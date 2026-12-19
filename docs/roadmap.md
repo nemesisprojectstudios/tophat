@@ -90,6 +90,9 @@ Ruststrap wherever possible.
 - [x] Runtime command-line parser (`src/runtime/command_line.rs`): typed run,
   help, version and settings modes; launch URI/JSON handling; injected share
   links; launch-ticket scrubbing; and Tophat environment overrides.
+- [x] ELF program-header inspection (`src/elfid.rs`): bounded ELF32/ELF64
+  program-header reads and `PT_GNU_EH_FRAME` validation. CLI
+  `tophat elf validate <library.so>`; validated on the real Roblox library.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. This proceeds incrementally through linker/Bionic shims, JNI,
   ELF loading and the remaining host bridges.

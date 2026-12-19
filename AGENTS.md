@@ -11,9 +11,9 @@ launchers from the outside.
 
 Current state: the milestone 2 payload pipeline is implemented. Milestone 3
 has runtime paths, activation, launch parsing, linker symbol policy and
-registry, the Bionic sysconf and large-file adapters, and runtime command-line
-parsing; Android runtime composition is still pending. The roadmap lives in
-`docs/roadmap.md`.
+registry, the Bionic sysconf and large-file adapters, runtime command-line
+parsing, and ELF program-header inspection; Android runtime composition is
+still pending. The roadmap lives in `docs/roadmap.md`.
 
 ## Binding directives
 
