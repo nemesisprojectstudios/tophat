@@ -28,6 +28,8 @@ mod apksig;
 
 mod approval;
 #[allow(dead_code)]
+mod catalog;
+
 mod config;
 #[allow(dead_code)]
 mod deployment;
@@ -101,6 +103,12 @@ Usage:
                                   Extract all entries under a prefix
   tophat apk identity <archive.apk>
                                   Print the APK's manifest identity
+  tophat catalog list <catalog.json>
+                                  List default-supported payload profiles
+  tophat catalog find <catalog.json> <version> [code]
+                                  Find a supported profile
+  tophat catalog references <catalog.json>
+                                  List host-ABI sidecar references
   tophat version [channel]        Print the latest client version for a
                                   channel (default: production)
   tophat --help                   Show this help
@@ -476,6 +484,76 @@ fn cmd_apk(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Compatibility catalog inspection (supported payloads and sidecars).
+fn cmd_catalog(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("list") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: tophat catalog list <catalog.json>")?;
+            let profiles = catalog::load_compatibility_catalog(std::path::Path::new(path))?;
+            let preferred = catalog::preferred_supported_profile(&profiles);
+            for profile in &profiles {
+                let marker = if preferred.as_ref() == Some(profile) {
+                    "*"
+                } else {
+                    " "
+                };
+                println!(
+                    "{marker} {} (code {}, build {})",
+                    profile.version_name, profile.version_code, profile.elf_build_id
+                );
+            }
+            Ok(())
+        }
+        Some("find") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: tophat catalog find <catalog.json> <version_name> [version_code]")?;
+            let version_name = args
+                .get(2)
+                .ok_or("usage: tophat catalog find <catalog.json> <version_name> [version_code]")?;
+            let version_code = args
+                .get(3)
+                .map(|code| {
+                    code.parse::<u64>()
+                        .map_err(|_| format!("invalid version code: {code}"))
+                })
+                .transpose()?
+                .unwrap_or(0);
+            let profiles = catalog::load_compatibility_catalog(std::path::Path::new(path))?;
+            match catalog::find_supported_profile(&profiles, version_name, version_code) {
+                Some(profile) => {
+                    println!(
+                        "{} (code {}, build {})",
+                        profile.version_name, profile.version_code, profile.elf_build_id
+                    );
+                    Ok(())
+                }
+                None => Err(format!("no supported profile for {version_name}")),
+            }
+        }
+        Some("references") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: tophat catalog references <catalog.json>")?;
+            let (references, error) =
+                catalog::load_catalog_references(std::path::Path::new(path));
+            for reference in &references {
+                println!("{} -> {}", reference.payload_id, reference.profile.version_name);
+            }
+            if !error.is_empty() {
+                eprintln!("warning: {error}");
+            }
+            if references.is_empty() && error.is_empty() {
+                return Err("compatibility manifest has no host-ABI references".to_string());
+            }
+            Ok(())
+        }
+        _ => Err("usage: tophat catalog list|find|references …".to_string()),
+    }
+}
+
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -500,6 +578,7 @@ fn real_main() -> Result<(), String> {
         Some("approval") => cmd_approval(&args[1..]),
         Some("zip") => cmd_zip(&args[1..]),
         Some("apk") => cmd_apk(&args[1..]),
+        Some("catalog") => cmd_catalog(&args[1..]),
         Some("version") => cmd_version(&args[1..]),
         Some(other) => Err(format!("Unrecognized argument: {other}")),
         None => {
