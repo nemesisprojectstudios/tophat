@@ -1350,6 +1350,7 @@ mod tests {
     fn startup_shims_and_filtered_host_fallback_resolve() {
         let mut registry = LinkerRegistry::new();
         registry.register_symbol("pthread_key_create", 0x999);
+        #[cfg(unix)]
         assert!(registry
             .resolve_symbol("libc.so", "sysconf", true)
             .is_some());
@@ -1357,11 +1358,13 @@ mod tests {
         assert!(registry
             .resolve_symbol("libc.so", "__register_atfork", true)
             .is_some());
+        #[cfg(unix)]
         assert!(registry
             .resolve_symbol_with("libroblox.so", "sysconf", true, |_| {
                 panic!("Bionic sysconf must not use the host fallback")
             })
             .is_some());
+        #[cfg(target_os = "linux")]
         assert!(registry
             .resolve_symbol("libc.so", "pthread_key_create", true)
             .is_some());
