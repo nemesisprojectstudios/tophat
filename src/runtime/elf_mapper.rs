@@ -8,8 +8,12 @@
 //! zeroes BSS and partial pages, and applies final permissions. No ELF entry
 //! point is called.
 
-use super::elf_loader::{LoadedElf, LoggedWrite};
-use crate::elfid::{DynamicArray, DynamicSymbol, ElfFile, ProgramHeader, PT_LOAD};
+use super::elf_loader::LoadedElf;
+#[cfg(unix)]
+use super::elf_loader::LoggedWrite;
+use crate::elfid::{DynamicArray, DynamicSymbol, ElfFile};
+#[cfg(unix)]
+use crate::elfid::{ProgramHeader, PT_LOAD};
 
 #[cfg(unix)]
 use std::ptr::NonNull;
