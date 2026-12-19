@@ -23,10 +23,14 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[allow(dead_code)]
 mod apksig;
+
+mod approval;
 #[allow(dead_code)]
 mod config;
 #[allow(dead_code)]
 mod deployment;
+
+mod elfid;
 #[allow(dead_code)]
 mod gamejoin;
 #[allow(dead_code)]
@@ -80,6 +84,10 @@ Usage:
                                   List download URLs for an exact version
   tophat provider fetch <ver> <dir> [code]
                                   Download an APK and verify its signature
+  tophat approval create <store> <payload-dir> <profile> <compat> <runtime> [log1] [log2]
+                                  Create an immutable approval generation
+  tophat approval validate <store> <activation.json> <payload-dir>
+                                  Validate an activation manifest
   tophat version [channel]        Print the latest client version for a
                                   channel (default: production)
   tophat --help                   Show this help
@@ -286,6 +294,61 @@ fn cmd_provider(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Candidate approval commands: create an immutable approval generation for
+/// a verified payload, or validate an activation manifest against it.
+fn cmd_approval(args: &[String]) -> Result<(), String> {
+    fn path_arg(args: &[String], index: usize, usage: &str) -> Result<std::path::PathBuf, String> {
+        args.get(index)
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| usage.to_string())
+    }
+
+    match args.first().map(String::as_str) {
+        Some("create") => {
+            const USAGE: &str = "usage: tophat approval create <store-root> <payload-dir> <profile.json> <compat.json> <runtime-binary> [log1] [log2]";
+            let payload_dir = path_arg(args, 2, USAGE)?;
+            let verified = integrity::verify_prepared_payload(&payload_dir);
+            if !verified.is_ok() {
+                return Err(verified.error);
+            }
+            let options = approval::CandidateApprovalOptions {
+                store_root: path_arg(args, 1, USAGE)?,
+                payload_directory: payload_dir,
+                profile: path_arg(args, 3, USAGE)?,
+                compatibility_manifest: path_arg(args, 4, USAGE)?,
+                runtime_binary: path_arg(args, 5, USAGE)?,
+                canary_logs: [
+                    args.get(6).map(std::path::PathBuf::from).unwrap_or_default(),
+                    args.get(7).map(std::path::PathBuf::from).unwrap_or_default(),
+                ],
+            };
+            let result = approval::create_candidate_approval(&options, &verified);
+            if !result.is_ok() {
+                return Err(result.error);
+            }
+            println!("generation: {}\nreceipt: {}", result.generation, result.receipt.display());
+            Ok(())
+        }
+        Some("validate") => {
+            const USAGE: &str = "usage: tophat approval validate <store-root> <activation.json> <payload-dir>";
+            let store_root = path_arg(args, 1, USAGE)?;
+            let activation_path = path_arg(args, 2, USAGE)?;
+            let payload_dir = path_arg(args, 3, USAGE)?;
+            let activation = std::fs::read(&activation_path)
+                .map_err(|e| format!("read {}: {e}", activation_path.display()))?;
+            let verified = integrity::verify_prepared_payload(&payload_dir);
+            if !verified.is_ok() {
+                return Err(verified.error);
+            }
+            let result =
+                approval::validate_candidate_approval(&store_root, &activation, &verified)?;
+            println!("approved generation: {}", result.generation);
+            Ok(())
+        }
+        _ => Err("usage: tophat approval create|validate …".to_string()),
+    }
+}
+
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -307,6 +370,7 @@ fn real_main() -> Result<(), String> {
         Some("launch") => cmd_launch(&args[1..]),
         Some("payload") => cmd_payload(&args[1..]),
         Some("provider") => cmd_provider(&args[1..]),
+        Some("approval") => cmd_approval(&args[1..]),
         Some("version") => cmd_version(&args[1..]),
         Some(other) => Err(format!("Unrecognized argument: {other}")),
         None => {

@@ -27,26 +27,55 @@ pub const GUEST_SPLIT_APK_HASH_KEY: &str = "x86_64_split_apk";
 
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 
-fn is_lower_hex(value: &str, size: usize) -> bool {
+pub(crate) fn is_lower_hex(value: &str, size: usize) -> bool {
     value.len() == size
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Lowercase hex, matching Nightcap's FormatHex.
-fn format_hex(data: &[u8]) -> String {
+/// Lowercase hex, optionally truncated to `max_chars` (0 = untruncated),
+/// matching Nightcap's FormatHex.
+fn format_hex(data: &[u8], max_chars: usize) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(data.len() * 2);
+    let limit = if max_chars > 0 && max_chars < data.len() * 2 {
+        max_chars
+    } else {
+        data.len() * 2
+    };
+    let mut hex = String::with_capacity(limit);
     for &byte in data {
+        if hex.len() >= limit {
+            break;
+        }
         hex.push(HEX[(byte >> 4) as usize] as char);
-        hex.push(HEX[(byte & 0x0f) as usize] as char);
+        if hex.len() < limit {
+            hex.push(HEX[(byte & 0x0f) as usize] as char);
+        }
     }
     hex
 }
 
+/// SHA-256 of a byte blob as lowercase hex.
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    hash_bytes_truncated(bytes, 64)
+}
+
+pub fn hash_bytes_truncated(bytes: &[u8], max_chars: usize) -> String {
+    format_hex(&Sha256::digest(bytes), max_chars)
+}
+
+/// Nightcap's HashText: SHA-256 of a text blob as lowercase hex.
+pub fn hash_text(text: &str) -> String {
+    hash_bytes(text.as_bytes())
+}
+
+pub fn hash_text_truncated(text: &str, max_chars: usize) -> String {
+    hash_bytes_truncated(text.as_bytes(), max_chars)
+}
+
 /// Opens read-only without following symlinks (O_NOFOLLOW where available).
-fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -83,7 +112,7 @@ pub fn hash_regular_file(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format_hex(&hasher.finalize()))
+    Ok(format_hex(&hasher.finalize(), 64))
 }
 
 /// Paths relative to `root`, with '/' separators (generic_string equivalent).
@@ -188,7 +217,7 @@ pub fn hash_asset_tree(root: &Path) -> Result<(usize, String), String> {
         tree.update(generic_relative(root, path).as_bytes());
         tree.update([0u8]);
     }
-    Ok((files.len(), format_hex(&tree.finalize())))
+    Ok((files.len(), format_hex(&tree.finalize(), 64)))
 }
 
 #[derive(Default, Debug, Clone, PartialEq)]
