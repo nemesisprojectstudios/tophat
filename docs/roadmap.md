@@ -52,6 +52,15 @@ Ruststrap wherever possible.
   WindowsPlayer deployment info because the Android endpoint is not
   publicly readable; the Android payload guid still comes from the APK.
 
+## Milestone 3 — Android runtime
+
+- [x] ZIP archive reading and safe extraction (`src/ziparchive.rs`, ported
+  from Nightcap's `zip_archive.cc`; flate2 + crc32fast, no minizip).
+  CLI `tophat zip list|read|extract|extract-prefix`. Validated on the real
+  Roblox APK.
+- [ ] Android manifest parsing (`android_manifest.cc`) and APK bundle
+  assembly (`apk_bundle.cc`).
+
 ## Milestone 3 — Android runtime (the hard part)
 
 Incremental ports, each behind tests and benchmarks:
