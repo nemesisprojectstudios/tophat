@@ -5,6 +5,8 @@
 //! Android and glibc assign different values to these names. The C ABI
 //! wrapper can map InvalidName to EINVAL and Host(errno) to the host error.
 
+use super::errno;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SysconfError {
     InvalidName,
@@ -50,6 +52,20 @@ pub fn bionic_sysconf(name: i32) -> Result<i64, SysconfError> {
     }
 }
 
+pub extern "C" fn bionic_sysconf_ffi(name: i32) -> libc::c_long {
+    match bionic_sysconf(name) {
+        Ok(value) => value as libc::c_long,
+        Err(SysconfError::InvalidName) => {
+            errno::set(libc::EINVAL);
+            -1
+        }
+        Err(SysconfError::Host(error)) => {
+            errno::set(error);
+            -1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +97,12 @@ mod tests {
     fn rejects_unknown_bionic_names() {
         assert_eq!(bionic_sysconf(0x7fff), Err(SysconfError::InvalidName));
         assert_eq!(bionic_sysconf(-1), Err(SysconfError::InvalidName));
+    }
+
+    #[test]
+    fn c_abi_preserves_values_and_errno() {
+        assert_eq!(bionic_sysconf_ffi(CLOCK_TICKS), 100);
+        assert_eq!(bionic_sysconf_ffi(0x7fff), -1);
+        assert_eq!(errno::last(), libc::EINVAL);
     }
 }

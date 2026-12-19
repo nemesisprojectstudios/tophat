@@ -86,7 +86,12 @@ Ruststrap wherever possible.
   and reject unknown names without calling the host.
 - [x] Bionic large-file adapter (`src/runtime/bionic_large_file.rs`): preserve
   signed 64-bit offsets for pread, pwrite and lseek, with host errors returned
-  as `io::Result`.
+  as `io::Result` and C ABI wrappers that preserve errno.
+- [x] Startup symbol resolution (`src/runtime/linker.rs`, `src/runtime/errno.rs`):
+  register per-SONAME sysconf/large-file shims, resolve registered exports before
+  an injected host fallback, apply legacy export filtering, and keep blocked
+  Roblox Crashpad JNI entry points unresolved. No process-global symbols are
+  registered.
 - [x] Runtime command-line parser (`src/runtime/command_line.rs`): typed run,
   help, version and settings modes; launch URI/JSON handling; injected share
   links; launch-ticket scrubbing; and Tophat environment overrides.
@@ -154,7 +159,8 @@ Ruststrap wherever possible.
 Incremental ports, each behind tests and benchmarks:
 
 1. [x] Runtime paths, active-payload activation and launch URI parsing
-2. [ ] libc/Bionic shim pieces needed at start-up
+2. [ ] libc/Bionic shim pieces needed at start-up (sysconf, large-file and
+   filtered registry resolution are implemented; remaining shims are pending)
 3. [ ] JNI dispatch surface the client touches (safe model, ABI layouts and
    initial host callbacks are implemented; guest dispatch remains)
 4. [ ] ELF entry-point and initialization composition for `libroblox.so`

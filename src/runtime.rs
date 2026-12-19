@@ -22,6 +22,9 @@ pub mod command_line;
 pub mod elf_loader;
 #[allow(dead_code)]
 pub mod elf_mapper;
+#[cfg(unix)]
+#[allow(dead_code)]
+pub mod errno;
 #[allow(dead_code)]
 pub mod guest;
 #[allow(dead_code)]

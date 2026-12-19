@@ -12,8 +12,9 @@ launchers from the outside.
 Current state: the milestone 2 payload pipeline is implemented. Milestone 3
 has runtime paths, activation, launch parsing, linker symbol policy and
 registry, the Bionic sysconf and large-file adapters, runtime command-line
-parsing, ELF program-header inspection, dynamic/relocation parsing, and
-sparse non-executable ELF memory images with dynamic relocation, Unix
+parsing, startup sysconf/large-file C ABI shims with filtered symbol resolution,
+ELF program-header inspection, dynamic/relocation parsing, and sparse
+non-executable ELF memory images with dynamic relocation, Unix
 executable ELF mapping with relocated entry/init metadata, a safe JNI core
 model with class/method registries, thread attachment, object/reference and
 field storage, boxed arrays, modified UTF-8 strings, C-compatible JNI ABI

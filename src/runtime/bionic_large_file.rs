@@ -5,8 +5,11 @@
 //! Android x86-64 uses signed 64-bit off64_t values. These wrappers keep that
 //! width explicit and return host errors instead of exposing a -1/errno ABI.
 
+use std::ffi::c_void;
 use std::io;
 use std::os::fd::RawFd;
+
+use super::errno;
 
 pub type BionicOff64 = i64;
 
@@ -51,6 +54,66 @@ pub fn bionic_lseek64(fd: RawFd, offset: BionicOff64, whence: i32) -> io::Result
         Err(io::Error::last_os_error())
     } else {
         Ok(result as BionicOff64)
+    }
+}
+
+fn ffi_error(error: io::Error) -> isize {
+    errno::set(error.raw_os_error().unwrap_or(libc::EIO));
+    -1
+}
+
+fn invalid_buffer() -> isize {
+    errno::set(libc::EINVAL);
+    -1
+}
+
+pub extern "C" fn bionic_pread64_ffi(
+    fd: RawFd,
+    buffer: *mut c_void,
+    count: usize,
+    offset: BionicOff64,
+) -> isize {
+    if count > isize::MAX as usize || (count != 0 && buffer.is_null()) {
+        return invalid_buffer();
+    }
+    let buffer = if count == 0 {
+        &mut []
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(buffer.cast::<u8>(), count) }
+    };
+    match bionic_pread64(fd, buffer, offset) {
+        Ok(read) => read as isize,
+        Err(error) => ffi_error(error),
+    }
+}
+
+pub extern "C" fn bionic_pwrite64_ffi(
+    fd: RawFd,
+    buffer: *const c_void,
+    count: usize,
+    offset: BionicOff64,
+) -> isize {
+    if count > isize::MAX as usize || (count != 0 && buffer.is_null()) {
+        return invalid_buffer();
+    }
+    let buffer = if count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), count) }
+    };
+    match bionic_pwrite64(fd, buffer, offset) {
+        Ok(written) => written as isize,
+        Err(error) => ffi_error(error),
+    }
+}
+
+pub extern "C" fn bionic_lseek64_ffi(fd: RawFd, offset: BionicOff64, whence: i32) -> BionicOff64 {
+    match bionic_lseek64(fd, offset, whence) {
+        Ok(position) => position,
+        Err(error) => {
+            errno::set(error.raw_os_error().unwrap_or(libc::EIO));
+            -1
+        }
     }
 }
 
@@ -101,6 +164,24 @@ mod tests {
         );
         assert_eq!(file.stream_position().unwrap(), sparse_offset as u64);
         assert!(bionic_pread64(fd, &mut readback, -1).is_err());
+
+        let mut ffi_readback = [0u8; 7];
+        assert_eq!(
+            bionic_pread64_ffi(
+                fd,
+                ffi_readback.as_mut_ptr().cast(),
+                ffi_readback.len(),
+                sparse_offset
+            ),
+            7
+        );
+        assert_eq!(&ffi_readback, payload);
+        assert_eq!(bionic_pread64_ffi(fd, std::ptr::null_mut(), 1, 0), -1);
+        assert_eq!(errno::last(), libc::EINVAL);
+        assert_eq!(
+            bionic_lseek64_ffi(fd, sparse_offset, libc::SEEK_SET),
+            sparse_offset
+        );
 
         drop(file);
         std::fs::remove_file(path).unwrap();

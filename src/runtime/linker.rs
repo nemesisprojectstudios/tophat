@@ -8,6 +8,11 @@
 
 use std::collections::HashMap;
 
+#[cfg(target_os = "linux")]
+use super::bionic_large_file::{bionic_lseek64_ffi, bionic_pread64_ffi, bionic_pwrite64_ffi};
+#[cfg(unix)]
+use super::bionic_sysconf::bionic_sysconf_ffi;
+
 pub type SymbolMap = HashMap<String, usize>;
 
 const CRASH_REPORT_PREFIX: &str = "Java_com_roblox_engine_jni_NativeSettingsInterface_";
@@ -139,15 +144,87 @@ pub fn legacy_exports_for_synthetic_library(
         .collect()
 }
 
-#[derive(Default)]
 pub struct LinkerRegistry {
     legacy_symbols: SymbolMap,
     synthetic_symbols: HashMap<String, SymbolMap>,
 }
 
+impl Default for LinkerRegistry {
+    fn default() -> Self {
+        let mut registry = LinkerRegistry {
+            legacy_symbols: HashMap::new(),
+            synthetic_symbols: HashMap::new(),
+        };
+        registry.register_startup_shims();
+        registry
+    }
+}
+
 impl LinkerRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn register_startup_shims(&mut self) {
+        #[cfg(unix)]
+        self.register_synthetic_symbol(
+            "libc.so",
+            "sysconf",
+            bionic_sysconf_ffi as *const () as usize,
+        );
+        #[cfg(target_os = "linux")]
+        {
+            self.register_synthetic_symbol(
+                "libc.so",
+                "pread64",
+                bionic_pread64_ffi as *const () as usize,
+            );
+            self.register_synthetic_symbol(
+                "libc.so",
+                "pwrite64",
+                bionic_pwrite64_ffi as *const () as usize,
+            );
+            self.register_synthetic_symbol(
+                "libc.so",
+                "lseek64",
+                bionic_lseek64_ffi as *const () as usize,
+            );
+        }
+    }
+
+    pub fn resolve_symbol(
+        &self,
+        soname: &str,
+        name: &str,
+        host_atoi_matches_bionic: bool,
+    ) -> Option<usize> {
+        if is_blocked_roblox_crash_report_native_symbol(name) {
+            return None;
+        }
+        self.exports_for_synthetic_library(soname, host_atoi_matches_bionic)
+            .get(name)
+            .copied()
+    }
+
+    pub fn resolve_symbol_with<F>(
+        &self,
+        soname: &str,
+        name: &str,
+        host_atoi_matches_bionic: bool,
+        mut host: F,
+    ) -> Option<usize>
+    where
+        F: FnMut(&str) -> Option<usize>,
+    {
+        if let Some(address) = self.resolve_symbol(soname, name, host_atoi_matches_bionic) {
+            return Some(address);
+        }
+        if is_blocked_roblox_crash_report_native_symbol(name)
+            || !may_expose_legacy_symbol(soname, name, host_atoi_matches_bionic)
+        {
+            return None;
+        }
+        host(name)
     }
 
     pub fn register_symbol(&mut self, name: &str, address: usize) {
@@ -306,5 +383,43 @@ mod tests {
         assert_eq!(exports.get("sharedName"), Some(&0x4));
         assert_eq!(exports.get("pthread_key_create"), Some(&0x5));
         assert_eq!(registry.legacy_symbols().get("sharedName"), Some(&0x3));
+    }
+
+    #[test]
+    fn startup_shims_and_filtered_host_fallback_resolve() {
+        let registry = LinkerRegistry::new();
+        assert!(registry
+            .resolve_symbol("libc.so", "sysconf", true)
+            .is_some());
+        #[cfg(target_os = "linux")]
+        assert!(registry
+            .resolve_symbol("libc.so", "pread64", true)
+            .is_some());
+
+        let mut host_called = false;
+        let address = registry.resolve_symbol_with("libandroid.so", "malloc", true, |name| {
+            host_called = true;
+            assert_eq!(name, "malloc");
+            Some(0x1234)
+        });
+        assert_eq!(address, Some(0x1234));
+        assert!(host_called);
+
+        let mut blocked_host_called = false;
+        let blocked =
+            registry.resolve_symbol_with("libandroid.so", "pthread_key_create", true, |_| {
+                blocked_host_called = true;
+                Some(0x5678)
+            });
+        assert_eq!(blocked, None);
+        assert!(!blocked_host_called);
+        assert_eq!(
+            registry.resolve_symbol(
+                "libc.so",
+                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeInitCrashpad",
+                true
+            ),
+            None
+        );
     }
 }
