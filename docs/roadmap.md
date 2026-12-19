@@ -13,11 +13,16 @@ Ruststrap wherever possible.
 - [x] Foundations reused from Ruststrap: logging, memory hygiene, paths,
   JSON state, instance lock, progress slot, HTTP agent, launch-URI parsing,
   YAML config editor — with unit tests.
-- [ ] CLI: subcommands for config get/set/remove against the launcher's
-  `config.yaml` (using `src/yamlcfg.rs`), state init, logging flags.
-- [ ] Config schema: the launcher's own `config.yaml` defaults, written once
-  and never overwritten (comments preserved by `yamlcfg`).
-- [ ] Minimal headless run mode: parse a launch URI, resolve paths, log.
+- [x] CLI: subcommands for config get/set/remove against the launcher's
+  `config.yaml` (using `src/yamlcfg.rs`), state init.
+- [x] Config schema: the launcher's own `config.yaml` defaults (Nightcap-based
+  schema), written once and never overwritten (comments preserved by
+  `yamlcfg`).
+- [x] egui UI shell reusing Ruststrap's layout: Home (status + log),
+  Fast Flags (fflags.json editor), Settings (Nightcap config options),
+  About. Launch buttons disabled until the runtime lands.
+- [x] Minimal headless run mode: `tophat launch [uri]` parses a launch URI
+  and logs the join data.
 
 ## Milestone 2 — Payload management
 

@@ -39,6 +39,7 @@ mod paths;
 mod progress;
 #[allow(dead_code)]
 mod state;
+mod ui;
 #[allow(dead_code)]
 mod yamlcfg;
 
@@ -52,10 +53,14 @@ fn help_text() -> String {
 Tophat v{} - a Rust port of the Nightcap Roblox launcher
 
 Usage:
+  tophat                          Open the UI (default with no arguments)
+  tophat --ui                     Open the UI
   tophat init                     Create config.yaml and state (idempotent)
   tophat config get <path>        Print a config value (dot-separated path)
   tophat config set <path> <val>  Set a config value
   tophat config remove <path>     Remove a config key (backend default)
+  tophat launch [uri]             Parse a Roblox launch URI and log the join
+                                  (runtime port pending, milestone 3)
   tophat --help                   Show this help
   tophat --version                Show version
 
@@ -107,6 +112,26 @@ fn cmd_config(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Parses a launch URI and reports the join data. The actual client launch
+/// arrives with the runtime port (milestone 3).
+fn cmd_launch(args: &[String]) -> Result<(), String> {
+    let uri = args.first().map(String::as_str).unwrap_or("");
+    if uri.is_empty() {
+        info("Launch requested: home screen (no URI)");
+        return Ok(());
+    }
+    let data = gamejoin::get_join_data(uri);
+    info(&format!(
+        "Launch URI parsed: type {:?}, place {:?}, job {:?}, access code {:?}",
+        data.join_type, data.place_id, data.job_id, data.access_code
+    ));
+    match gamejoin::build_experience_uri(&data) {
+        Some(experience) => info(&format!("Experience URI: {experience}")),
+        None => info("No joinable experience in this URI; opening home"),
+    }
+    Ok(())
+}
+
 fn real_main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -118,10 +143,20 @@ fn real_main() -> Result<(), String> {
             println!("tophat {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        Some("--ui") => {
+            memory::start_idle_releaser();
+            ui::run();
+            Ok(())
+        }
         Some("init") => cmd_init(),
         Some("config") => cmd_config(&args[1..]),
+        Some("launch") => cmd_launch(&args[1..]),
         Some(other) => Err(format!("Unrecognized argument: {other}")),
-        None => Err("no command given".to_string()),
+        None => {
+            memory::start_idle_releaser();
+            ui::run();
+            Ok(())
+        }
     }
 }
 
@@ -146,7 +181,7 @@ fn main() {
     }));
 
     if let Err(message) = real_main() {
-        if message.starts_with("Unrecognized") || message.starts_with("no command") {
+        if message.starts_with("Unrecognized") {
             eprintln!("{message}\n");
             eprintln!("{}", help_text());
             std::process::exit(USAGE_EXIT_CODE);
