@@ -122,8 +122,9 @@ Ruststrap wherever possible.
   finalizers; initializer pointers were verified inside the mapping. Calls are
   still pending.
 - [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
-  opaque VM/environment/method/string handles, class and method
-  interning, native-method registration, per-thread attach/detach state, JNI
+  opaque VM/environment/object/method/string handles, class and method
+  interning, stable class/string storage, native-method registration,
+  per-thread attach/detach state, JNI
   status/version constants, and Nightcap-compatible modified UTF-8/UTF-16
   conversion. Real function dispatch and guest calls remain pending.
 - [x] JNI C ABI layouts and inspection stubs (`src/runtime/jni_ffi.rs`): exact

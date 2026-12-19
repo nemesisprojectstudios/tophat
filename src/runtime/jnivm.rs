@@ -42,6 +42,7 @@ macro_rules! opaque_handle {
 
 opaque_handle!(JavaVmHandle);
 opaque_handle!(JniEnvHandle);
+opaque_handle!(JObjectHandle);
 opaque_handle!(JMethodId);
 opaque_handle!(JStringHandle);
 
@@ -89,9 +90,11 @@ impl Class {
 pub struct Vm {
     java_vm: JavaVmHandle,
     classes: HashMap<String, Class>,
+    class_handles: HashMap<JObjectHandle, String>,
+    class_keys: HashMap<String, JObjectHandle>,
     methods: HashMap<JMethodId, MethodDescriptor>,
     method_keys: HashMap<(String, String), JMethodId>,
-    strings: HashMap<JStringHandle, JString>,
+    strings: HashMap<JStringHandle, Box<JString>>,
     attachments: HashMap<ThreadId, JniEnvHandle>,
 }
 
@@ -100,6 +103,8 @@ impl Vm {
         Vm {
             java_vm: JavaVmHandle(allocate_handle()),
             classes: HashMap::new(),
+            class_handles: HashMap::new(),
+            class_keys: HashMap::new(),
             methods: HashMap::new(),
             method_keys: HashMap::new(),
             strings: HashMap::new(),
@@ -123,6 +128,21 @@ impl Vm {
 
     pub fn class_count(&self) -> usize {
         self.classes.len()
+    }
+
+    pub fn class_handle(&mut self, name: &str) -> JObjectHandle {
+        self.register_class(name);
+        if let Some(handle) = self.class_keys.get(name) {
+            return *handle;
+        }
+        let handle = JObjectHandle(allocate_handle());
+        self.class_keys.insert(name.to_string(), handle);
+        self.class_handles.insert(handle, name.to_string());
+        handle
+    }
+
+    pub fn class_name(&self, handle: JObjectHandle) -> Option<&str> {
+        self.class_handles.get(&handle).map(String::as_str)
     }
 
     pub fn get_method_id(
@@ -215,12 +235,12 @@ impl Vm {
 
     fn insert_string(&mut self, string: JString) -> JStringHandle {
         let handle = JStringHandle(allocate_handle());
-        self.strings.insert(handle, string);
+        self.strings.insert(handle, Box::new(string));
         handle
     }
 
     pub fn string(&self, handle: JStringHandle) -> Option<&JString> {
-        self.strings.get(&handle)
+        self.strings.get(&handle).map(Box::as_ref)
     }
 
     pub fn string_count(&self) -> usize {
@@ -282,6 +302,10 @@ mod tests {
         assert_eq!(vm.method_descriptor(first).unwrap().name, "run");
         assert_eq!(vm.method_descriptor(first).unwrap().signature, "()V");
         assert_eq!(vm.get_method_id("missing", "run", "()V"), Err(JNI_EINVAL));
+        let handle = vm.class_handle("example/First");
+        assert_eq!(vm.class_handle("example/First"), handle);
+        assert_eq!(vm.class_name(handle), Some("example/First"));
+        assert!(vm.class_name(JObjectHandle(999_999)).is_none());
     }
 
     #[test]
@@ -319,6 +343,11 @@ mod tests {
         assert_eq!(vm.string_count(), 2);
         assert_eq!(vm.string(first).unwrap().utf8(), "hello");
         assert_eq!(vm.string(second).unwrap().utf8(), "😀");
+        let chars = vm.string(first).unwrap().modified_utf8().as_ptr();
+        for index in 0..128 {
+            vm.new_string_utf(format!("string-{index}").as_bytes());
+        }
+        assert_eq!(vm.string(first).unwrap().modified_utf8().as_ptr(), chars);
         assert!(vm.string(JStringHandle(999_999)).is_none());
     }
 
