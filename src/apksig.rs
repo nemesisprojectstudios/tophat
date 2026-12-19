@@ -20,7 +20,6 @@ use std::path::Path;
 use serde::Deserialize;
 
 use rsa::pkcs1::DecodeRsaPublicKey;
-use rsa::traits::PublicKeyParts;
 use rsa::{Pss, RsaPublicKey};
 use sha2::{Digest, Sha256, Sha512};
 
