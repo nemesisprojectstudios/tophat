@@ -8,8 +8,9 @@ on an external launcher.
 **Status: milestone 2 payload pipeline implemented; milestone 3 runtime
 foundations underway.** The crate includes verified APK/payload handling,
 runtime paths and activation, launch parsing, command-line parsing, linker
-policy, and initial Bionic adapters. Android runtime composition remains
-pending; see [docs/roadmap.md](docs/roadmap.md).
+policy, initial Bionic adapters, and ELF dynamic/relocation inspection.
+Android runtime composition remains pending; see
+[docs/roadmap.md](docs/roadmap.md).
 
 Sibling project: [Ruststrap](https://github.com/nemesisprojectstudios/Ruststrap),
 which drives Mocktail/Nightcap/Sober from the outside. Tophat reuses much of
@@ -20,7 +21,8 @@ Ruststrap's foundation code.
 ```
 src/
   main.rs      CLI for payload, inspection and runtime commands
-  elfid.rs     pure-Rust ELF identity and program-header inspection
+  elfid.rs     pure-Rust ELF identity and dynamic-table inspection
+  android_reloc.rs  MIT-licensed Android APS2 relocation decoder
   runtime/     paths, launch parsing, command line and Bionic/linker shims
   logger.rs    rolling log file + in-memory ring (reused from Ruststrap)
   memory.rs    allocator tuning + idle memory release (reused; see docs/memory.md)

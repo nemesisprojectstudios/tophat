@@ -12,8 +12,9 @@ launchers from the outside.
 Current state: the milestone 2 payload pipeline is implemented. Milestone 3
 has runtime paths, activation, launch parsing, linker symbol policy and
 registry, the Bionic sysconf and large-file adapters, runtime command-line
-parsing, and ELF program-header inspection; Android runtime composition is
-still pending. The roadmap lives in `docs/roadmap.md`.
+parsing, ELF program-header inspection, and dynamic/relocation parsing;
+Android runtime composition is still pending. The roadmap lives in
+`docs/roadmap.md`.
 
 ## Binding directives
 
@@ -107,3 +108,5 @@ glibc Linux, do not use wgpu for UI, do not set `panic = "abort"`.
 - Files reused from Ruststrap keep their MPL-2.0 SPDX headers and remain
   MPL-2.0. Do not strip or change those headers. New files carry an
   Apache-2.0 SPDX header.
+- `src/android_reloc.rs` is MIT-licensed derived code from mcpelauncher-linker.
+  Keep its SPDX header and the full notice in `docs/credits.md`.

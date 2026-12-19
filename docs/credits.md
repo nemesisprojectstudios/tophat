@@ -14,7 +14,8 @@ dependencies.
   approval, ZIP archive handling, Android manifest parsing, runtime paths,
   launch URI parsing, the experience launch contract, linker symbol policy
   and registry, the Bionic sysconf and large-file adapters, and runtime
-  command-line parsing and ELF program-header validation. Nightcap-specific patches (e.g.
+  command-line parsing, ELF program-header and dynamic-table inspection, and
+  Android packed relocations. Nightcap-specific patches (e.g.
   RequestFollowUser) are ported as injected resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep
   their original MPL-2.0 SPDX headers: logger, memory, lock, progress, http,
@@ -37,3 +38,34 @@ dependency tree:
 
 All crates are pure Rust (flate2 uses the `rust_backend` miniz_oxide
 backend). No C library is linked into the launcher.
+
+## mcpelauncher-linker packed relocations
+
+`src/android_reloc.rs` is derived from the Android packed relocation and
+SLEB128 decoders in
+[Nightcap's mcpelauncher-linker](https://github.com/CoderDayton/nightcap/tree/main/third_party/mcpelauncher-linker).
+That project is distributed under the MIT License:
+
+```text
+MIT License
+
+Copyright (c) 2024 ChristopherHX and MCMrARM
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

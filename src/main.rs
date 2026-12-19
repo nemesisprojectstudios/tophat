@@ -21,6 +21,8 @@
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[allow(dead_code)]
+mod android_reloc;
+#[allow(dead_code)]
 mod androidmanifest;
 
 mod apksig;
@@ -117,6 +119,8 @@ Usage:
   tophat apk identity <archive.apk>
                                   Print the APK's manifest identity
   tophat elf validate <library.so> Validate ELF program headers and unwind metadata
+  tophat elf relocations <library.so>
+                                  Inspect dynamic and packed relocation tables
   tophat catalog list <catalog.json>
                                   List default-supported payload profiles
   tophat catalog find <catalog.json> <version> [code]
@@ -587,7 +591,47 @@ fn cmd_elf(args: &[String]) -> Result<(), String> {
             println!("program headers: {}", headers.len());
             Ok(())
         }
-        _ => Err("usage: tophat elf validate <library.so>".to_string()),
+        Some("relocations") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: tophat elf relocations <library.so>")?;
+            let elf = elfid::ElfFile::open(std::path::Path::new(path))?;
+            println!("dynamic entries: {}", elf.dynamic_entries()?.len());
+            for table in elf.relocation_tables()? {
+                println!(
+                    "{:?} file offset={} entries={}",
+                    table.kind, table.file_offset, table.count
+                );
+                if table.count > 0 {
+                    let relocation = elf.read_relocation(&table, 0)?;
+                    println!(
+                        "  first: offset={} info={} addend={}",
+                        relocation.offset, relocation.info, relocation.addend
+                    );
+                }
+            }
+            let mut packed_count = 0u64;
+            let mut first_packed = None;
+            elf.decode_android_relocations(|relocation| {
+                packed_count += 1;
+                if first_packed.is_none() {
+                    first_packed = Some(relocation);
+                }
+                Ok(())
+            })?;
+            println!("packed Android relocations: {packed_count}");
+            if let Some(relocation) = first_packed {
+                println!(
+                    "  first packed: offset={} symbol={} type={} addend={}",
+                    relocation.offset,
+                    relocation.symbol_index(elf.is_64()),
+                    relocation.relocation_type(elf.is_64()),
+                    relocation.addend
+                );
+            }
+            Ok(())
+        }
+        _ => Err("usage: tophat elf validate|relocations <library.so>".to_string()),
     }
 }
 

@@ -11,6 +11,8 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::android_reloc::Relocation;
+
 const SHT_NOTE: u32 = 7;
 const SHT_DYNSYM: u32 = 11;
 const NT_GNU_BUILD_ID: u64 = 3;
@@ -18,6 +20,26 @@ const SHN_UNDEF: u16 = 0;
 pub const PT_GNU_EH_FRAME: u32 = 0x6474e550;
 const MAX_PROGRAM_HEADERS: usize = 1024;
 const MAX_PROGRAM_HEADER_SIZE: usize = 4096;
+const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
+const DT_NULL: u64 = 0;
+const DT_PLTRELSZ: u64 = 2;
+const DT_RELA: u64 = 7;
+const DT_RELASZ: u64 = 8;
+const DT_RELAENT: u64 = 9;
+const DT_REL: u64 = 17;
+const DT_RELSZ: u64 = 18;
+const DT_RELENT: u64 = 19;
+const DT_PLTREL: u64 = 20;
+const DT_JMPREL: u64 = 23;
+const DT_RELRSZ: u64 = 35;
+const DT_RELR: u64 = 36;
+const DT_RELRENT: u64 = 37;
+const DT_ANDROID_RELA: u64 = 0x6000_0011;
+const DT_ANDROID_RELASZ: u64 = 0x6000_0012;
+const MAX_DYNAMIC_ENTRIES: usize = 4096;
+const MAX_RELOCATION_ENTRIES: usize = 16 * 1024 * 1024;
+const MAX_PACKED_RELOCATION_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Guest CPU identifiers (Nightcap's compat::kGuestElfMachine).
 #[cfg(target_arch = "aarch64")]
@@ -47,6 +69,29 @@ pub struct ProgramHeader {
     pub alignment: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DynamicEntry {
+    pub tag: u64,
+    pub value: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelocationTableKind {
+    Rela,
+    Rel,
+    PltRela,
+    PltRel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelocationTable {
+    pub kind: RelocationTableKind,
+    pub file_offset: u64,
+    pub virtual_address: u64,
+    pub entry_size: usize,
+    pub count: usize,
+}
+
 pub struct ElfFile {
     file: std::fs::File,
     little_endian: bool,
@@ -60,6 +105,42 @@ pub struct ElfFile {
     section_count: usize,
     section_names_index: usize,
     display: String,
+}
+
+fn dynamic_value(entries: &[DynamicEntry], tag: u64) -> Option<u64> {
+    entries
+        .iter()
+        .find(|entry| entry.tag == tag)
+        .map(|entry| entry.value)
+}
+
+fn file_offset_for_address(headers: &[ProgramHeader], address: u64) -> Option<u64> {
+    headers.iter().find_map(|header| {
+        if header.segment_type != PT_LOAD {
+            return None;
+        }
+        let delta = address.checked_sub(header.virtual_address)?;
+        if delta >= header.file_size {
+            return None;
+        }
+        header.offset.checked_add(delta)
+    })
+}
+
+fn relocation_entry_size(is_64: bool, kind: RelocationTableKind) -> u64 {
+    match (is_64, kind) {
+        (true, RelocationTableKind::Rela | RelocationTableKind::PltRela) => 24,
+        (true, RelocationTableKind::Rel | RelocationTableKind::PltRel) => 16,
+        (false, RelocationTableKind::Rela | RelocationTableKind::PltRela) => 12,
+        (false, RelocationTableKind::Rel | RelocationTableKind::PltRel) => 8,
+    }
+}
+
+fn relocation_has_addend(kind: RelocationTableKind) -> bool {
+    matches!(
+        kind,
+        RelocationTableKind::Rela | RelocationTableKind::PltRela
+    )
 }
 
 impl ElfFile {
@@ -227,6 +308,210 @@ impl ElfFile {
             return Err("loaded Android ELF has no PT_GNU_EH_FRAME".to_string());
         }
         Ok(())
+    }
+
+    pub fn dynamic_entries(&self) -> Result<Vec<DynamicEntry>, String> {
+        let dynamic = self
+            .program_headers()?
+            .into_iter()
+            .find(|header| header.segment_type == PT_DYNAMIC)
+            .ok_or_else(|| format!("{} has no PT_DYNAMIC segment", self.display))?;
+        let entry_size = if self.is_64 { 16 } else { 8 };
+        let dynamic_end = dynamic
+            .offset
+            .checked_add(dynamic.file_size)
+            .ok_or_else(|| format!("{} dynamic segment is invalid", self.display))?;
+        if dynamic.file_size == 0 || !dynamic.file_size.is_multiple_of(entry_size as u64) {
+            return Err(format!("{} dynamic segment is invalid", self.display));
+        }
+        let mut entries = Vec::new();
+        for index in 0..MAX_DYNAMIC_ENTRIES {
+            let offset = dynamic
+                .offset
+                .checked_add((index * entry_size) as u64)
+                .ok_or_else(|| format!("{} dynamic segment is invalid", self.display))?;
+            let end = offset
+                .checked_add(entry_size as u64)
+                .ok_or_else(|| format!("{} dynamic segment is invalid", self.display))?;
+            if end > dynamic_end {
+                break;
+            }
+            let mut raw = vec![0u8; entry_size];
+            self.read_at(offset, &mut raw)?;
+            let (tag, value) = if self.is_64 {
+                (self.uint(&raw[0..8]), self.uint(&raw[8..16]))
+            } else {
+                (self.uint(&raw[0..4]), self.uint(&raw[4..8]))
+            };
+            entries.push(DynamicEntry { tag, value });
+            if tag == DT_NULL {
+                return Ok(entries);
+            }
+        }
+        Err(format!("{} dynamic table has no DT_NULL", self.display))
+    }
+
+    fn make_relocation_table(
+        &self,
+        headers: &[ProgramHeader],
+        virtual_address: u64,
+        size: u64,
+        entry_size: u64,
+        kind: RelocationTableKind,
+    ) -> Result<RelocationTable, String> {
+        let expected_size = relocation_entry_size(self.is_64, kind);
+        if entry_size != expected_size || !size.is_multiple_of(expected_size) {
+            return Err(format!("{} has an invalid relocation table", self.display));
+        }
+        let count = size / expected_size;
+        if count > MAX_RELOCATION_ENTRIES as u64 {
+            return Err(format!("{} relocation table is too large", self.display));
+        }
+        let file_offset = file_offset_for_address(headers, virtual_address)
+            .ok_or_else(|| format!("{} relocation address is not file-backed", self.display))?;
+        Ok(RelocationTable {
+            kind,
+            file_offset,
+            virtual_address,
+            entry_size: expected_size as usize,
+            count: count as usize,
+        })
+    }
+
+    pub fn relocation_tables(&self) -> Result<Vec<RelocationTable>, String> {
+        let entries = self.dynamic_entries()?;
+        if entries
+            .iter()
+            .any(|entry| matches!(entry.tag, DT_RELR | DT_RELRSZ | DT_RELRENT))
+        {
+            return Err("RELR relocations are not supported yet".to_string());
+        }
+        let headers = self.program_headers()?;
+        let mut tables = Vec::new();
+        let standard = [
+            (DT_RELA, DT_RELASZ, DT_RELAENT, RelocationTableKind::Rela),
+            (DT_REL, DT_RELSZ, DT_RELENT, RelocationTableKind::Rel),
+        ];
+        for (address_tag, size_tag, entry_tag, kind) in standard {
+            let address = dynamic_value(&entries, address_tag);
+            let size = dynamic_value(&entries, size_tag);
+            let entry_size = dynamic_value(&entries, entry_tag);
+            if address.is_none() && size.is_none() {
+                continue;
+            }
+            let (address, size, entry_size) = match (address, size, entry_size) {
+                (Some(address), Some(size), Some(entry_size)) => (address, size, entry_size),
+                _ => {
+                    return Err(format!(
+                        "{} has an incomplete relocation table",
+                        self.display
+                    ))
+                }
+            };
+            if size != 0 {
+                tables.push(self.make_relocation_table(&headers, address, size, entry_size, kind)?);
+            }
+        }
+
+        let plt_address = dynamic_value(&entries, DT_JMPREL);
+        let plt_size = dynamic_value(&entries, DT_PLTRELSZ);
+        let plt_rel = dynamic_value(&entries, DT_PLTREL);
+        if plt_address.is_some() || plt_size.is_some() || plt_rel.is_some() {
+            let (address, size, kind) = match (plt_address, plt_size, plt_rel) {
+                (Some(address), Some(size), Some(DT_RELA)) => {
+                    (address, size, RelocationTableKind::PltRela)
+                }
+                (Some(address), Some(size), Some(DT_REL)) => {
+                    (address, size, RelocationTableKind::PltRel)
+                }
+                _ => {
+                    return Err(format!(
+                        "{} has an invalid PLT relocation table",
+                        self.display
+                    ))
+                }
+            };
+            if size != 0 {
+                tables.push(self.make_relocation_table(
+                    &headers,
+                    address,
+                    size,
+                    relocation_entry_size(self.is_64, kind),
+                    kind,
+                )?);
+            }
+        }
+        Ok(tables)
+    }
+
+    pub fn read_relocation(
+        &self,
+        table: &RelocationTable,
+        index: usize,
+    ) -> Result<Relocation, String> {
+        let expected_size = relocation_entry_size(self.is_64, table.kind) as usize;
+        if table.entry_size != expected_size || index >= table.count {
+            return Err("relocation index is out of bounds".to_string());
+        }
+        let offset = table
+            .file_offset
+            .checked_add((index * expected_size) as u64)
+            .ok_or_else(|| "relocation offset is invalid".to_string())?;
+        let mut raw = vec![0u8; expected_size];
+        self.read_at(offset, &mut raw)?;
+        let uint = |bytes: &[u8]| self.uint(bytes);
+        let (offset, info, addend) = if self.is_64 {
+            let addend = if relocation_has_addend(table.kind) {
+                Some(uint(&raw[16..24]) as i64)
+            } else {
+                None
+            };
+            (uint(&raw[0..8]), uint(&raw[8..16]), addend)
+        } else {
+            let addend = if relocation_has_addend(table.kind) {
+                Some(uint(&raw[8..12]) as u32 as i32 as i64)
+            } else {
+                None
+            };
+            (uint(&raw[0..4]) as u64, uint(&raw[4..8]) as u64, addend)
+        };
+        Ok(Relocation {
+            offset,
+            info,
+            addend: addend.unwrap_or(0),
+        })
+    }
+
+    pub fn android_packed_relocation_range(&self) -> Result<Option<(u64, u64)>, String> {
+        let entries = self.dynamic_entries()?;
+        let address = dynamic_value(&entries, DT_ANDROID_RELA);
+        let size = dynamic_value(&entries, DT_ANDROID_RELASZ);
+        match (address, size) {
+            (None, None) => Ok(None),
+            (Some(address), Some(size)) => {
+                if size == 0 || size > MAX_PACKED_RELOCATION_BYTES {
+                    return Err("packed Android relocation size is invalid".to_string());
+                }
+                let file_offset = file_offset_for_address(&self.program_headers()?, address)
+                    .ok_or_else(|| {
+                        "packed Android relocation address is not file-backed".to_string()
+                    })?;
+                Ok(Some((file_offset, size)))
+            }
+            _ => Err("packed Android relocation metadata is incomplete".to_string()),
+        }
+    }
+
+    pub fn decode_android_relocations<F>(&self, callback: F) -> Result<(), String>
+    where
+        F: FnMut(Relocation) -> Result<(), String>,
+    {
+        let Some((offset, size)) = self.android_packed_relocation_range()? else {
+            return Ok(());
+        };
+        let mut data = vec![0u8; size as usize];
+        self.read_at(offset, &mut data)?;
+        crate::android_reloc::decode_android_relocations(&data, callback)
     }
 
     fn uint(&self, bytes: &[u8]) -> u64 {
@@ -525,6 +810,79 @@ mod tests {
         bytes[68..72].copy_from_slice(&4u32.to_le_bytes());
         bytes[112..120].copy_from_slice(&0x1000u64.to_le_bytes());
         bytes
+    }
+
+    fn synthetic_dynamic_elf() -> Vec<u8> {
+        let mut bytes = vec![0u8; 64 + 2 * 56 + 4 * 16 + 2 * 24];
+        bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[18..20].copy_from_slice(&62u16.to_le_bytes());
+        bytes[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        bytes[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        bytes[0x38..0x3a].copy_from_slice(&2u16.to_le_bytes());
+
+        let file_size = bytes.len() as u64;
+        let mut program_header = |index: usize,
+                                  kind: u32,
+                                  flags: u32,
+                                  offset: u64,
+                                  virtual_address: u64,
+                                  file_size: u64,
+                                  memory_size: u64,
+                                  alignment: u64| {
+            let base = 64 + index * 56;
+            bytes[base..base + 4].copy_from_slice(&kind.to_le_bytes());
+            bytes[base + 4..base + 8].copy_from_slice(&flags.to_le_bytes());
+            bytes[base + 8..base + 16].copy_from_slice(&offset.to_le_bytes());
+            bytes[base + 16..base + 24].copy_from_slice(&virtual_address.to_le_bytes());
+            bytes[base + 24..base + 32].copy_from_slice(&virtual_address.to_le_bytes());
+            bytes[base + 32..base + 40].copy_from_slice(&file_size.to_le_bytes());
+            bytes[base + 40..base + 48].copy_from_slice(&memory_size.to_le_bytes());
+            bytes[base + 48..base + 56].copy_from_slice(&alignment.to_le_bytes());
+        };
+        program_header(0, PT_LOAD, 4, 0, 0, file_size, file_size, 0x1000);
+        program_header(1, PT_DYNAMIC, 4, 176, 176, 64, 64, 8);
+
+        let mut dynamic_entry = |index: usize, tag: u64, value: u64| {
+            let base = 176 + index * 16;
+            bytes[base..base + 8].copy_from_slice(&tag.to_le_bytes());
+            bytes[base + 8..base + 16].copy_from_slice(&value.to_le_bytes());
+        };
+        dynamic_entry(0, DT_RELA, 240);
+        dynamic_entry(1, DT_RELASZ, 48);
+        dynamic_entry(2, DT_RELAENT, 24);
+        dynamic_entry(3, DT_NULL, 0);
+
+        let mut relocation = |index: usize, offset: u64, info: u64, addend: i64| {
+            let base = 240 + index * 24;
+            bytes[base..base + 8].copy_from_slice(&offset.to_le_bytes());
+            bytes[base + 8..base + 16].copy_from_slice(&info.to_le_bytes());
+            bytes[base + 16..base + 24].copy_from_slice(&addend.to_le_bytes());
+        };
+        relocation(0, 0x1000, (1_u64 << 32) | 7, -5);
+        relocation(1, 0x2000, (2_u64 << 32) | 8, 9);
+        bytes
+    }
+
+    #[test]
+    fn reads_dynamic_and_plain_relocation_tables() {
+        let path = write_temp("dynamic", &synthetic_dynamic_elf());
+        let elf = ElfFile::open(&path).unwrap();
+        assert_eq!(elf.dynamic_entries().unwrap().len(), 4);
+        let tables = elf.relocation_tables().unwrap();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].kind, RelocationTableKind::Rela);
+        assert_eq!(tables[0].file_offset, 240);
+        assert_eq!(tables[0].count, 2);
+        let first = elf.read_relocation(&tables[0], 0).unwrap();
+        assert_eq!(first.offset, 0x1000);
+        assert_eq!(first.symbol_index(true), 1);
+        assert_eq!(first.relocation_type(true), 7);
+        assert_eq!(first.addend, -5);
+        assert_eq!(elf.read_relocation(&tables[0], 1).unwrap().addend, 9);
+        assert!(elf.android_packed_relocation_range().unwrap().is_none());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
