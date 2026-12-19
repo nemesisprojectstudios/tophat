@@ -493,9 +493,8 @@ fn make_request(
                 "RequestFollowUser resolution is not available",
             ));
         };
-        let resolved: ResolvedFollowUserPlace = resolver
-            .resolve_follow_user_place(fields.user_id)
-            .map_err(|status| status)?;
+        let resolved: ResolvedFollowUserPlace =
+            resolver.resolve_follow_user_place(fields.user_id)?;
         fields.place_id = resolved.place_id;
         if !resolved.game_instance_id.is_empty() {
             fields.game_instance_id = resolved.game_instance_id;
