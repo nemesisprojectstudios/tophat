@@ -1,0 +1,55 @@
+# Roadmap
+
+Goal: a Rust port of the Mocktail/Nightcap launcher that runs Roblox's
+Android client on Linux without an external launcher. Built minimal and
+light on resources (see [memory.md](memory.md)). Foundations are reused from
+Ruststrap wherever possible.
+
+## Milestone 1 — Launcher shell + config (current)
+
+- [x] Crate skeleton, CI (check/test on main, PRs, dispatch), release
+  workflow (all platforms on `v*` tags, `-experimental` tags are
+  pre-releases), first tag `v0.0.1-beta-experimental`.
+- [x] Foundations reused from Ruststrap: logging, memory hygiene, paths,
+  JSON state, instance lock, progress slot, HTTP agent, launch-URI parsing,
+  YAML config editor — with unit tests.
+- [ ] CLI: subcommands for config get/set/remove against the launcher's
+  `config.yaml` (using `src/yamlcfg.rs`), state init, logging flags.
+- [ ] Config schema: the launcher's own `config.yaml` defaults, written once
+  and never overwritten (comments preserved by `yamlcfg`).
+- [ ] Minimal headless run mode: parse a launch URI, resolve paths, log.
+
+## Milestone 2 — Payload management
+
+- [ ] APK download with signature and ABI checks (port Ruststrap's
+  streaming-download + MD5 helpers from `src/http.rs`).
+- [ ] Payload store with last-known-good fallback and recovery marker.
+- [ ] Roblox version/channel resolution (port from Ruststrap's
+  `deployment.rs`).
+
+## Milestone 3 — Android runtime (the hard part)
+
+Incremental ports, each behind tests and benchmarks:
+
+1. libc/Bionic shim pieces needed at start-up
+2. JNI surface the client touches
+3. ELF loading of `libroblox.so`
+4. Graphics presentation (Vulkan/OpenGL), audio, input, webview
+
+Mocktail is ~3,600 C/C++ files plus assembly; expect this milestone to take
+the longest. Do not start it before milestones 1–2 are usable.
+
+## Milestone 4 — Desktop experience
+
+- [ ] Minimal UI (egui/glow only if a window is genuinely needed; see
+  memory.md for the UI rules).
+- [ ] FastFlags editor (port from Ruststrap's `fastflags.rs`).
+- [ ] Roblox user settings editor (port from Ruststrap's `gbs.rs`).
+- [ ] Protocol handler / file associations where the platform allows.
+
+## Explicitly out of scope
+
+- Multi-instance launching (Roblox's terms prohibit it; Mocktail agrees).
+- A plugin/ecosystem system, custom asset packs, theming engines.
+- macOS or mobile targets; Linux and Windows x64 only, aarch64 Linux later
+  if there is demand.
