@@ -201,6 +201,20 @@ impl LinkerRegistry {
         if is_blocked_roblox_crash_report_native_symbol(name) {
             return None;
         }
+        if is_bionic_libc_only_symbol(name, host_atoi_matches_bionic) {
+            if let Some(address) = self
+                .synthetic_symbols
+                .get(soname)
+                .and_then(|symbols| symbols.get(name))
+            {
+                return Some(*address);
+            }
+            return self
+                .synthetic_symbols
+                .get("libc.so")
+                .and_then(|symbols| symbols.get(name))
+                .copied();
+        }
         self.exports_for_synthetic_library(soname, host_atoi_matches_bionic)
             .get(name)
             .copied()
@@ -219,9 +233,13 @@ impl LinkerRegistry {
         if let Some(address) = self.resolve_symbol(soname, name, host_atoi_matches_bionic) {
             return Some(address);
         }
-        if is_blocked_roblox_crash_report_native_symbol(name)
-            || !may_expose_legacy_symbol(soname, name, host_atoi_matches_bionic)
-        {
+        if is_blocked_roblox_crash_report_native_symbol(name) {
+            return None;
+        }
+        if is_bionic_libc_only_symbol(name, host_atoi_matches_bionic) {
+            return self.resolve_symbol("libc.so", name, host_atoi_matches_bionic);
+        }
+        if !may_expose_legacy_symbol(soname, name, host_atoi_matches_bionic) {
             return None;
         }
         host(name)
@@ -387,10 +405,20 @@ mod tests {
 
     #[test]
     fn startup_shims_and_filtered_host_fallback_resolve() {
-        let registry = LinkerRegistry::new();
+        let mut registry = LinkerRegistry::new();
+        registry.register_symbol("pthread_key_create", 0x999);
         assert!(registry
             .resolve_symbol("libc.so", "sysconf", true)
             .is_some());
+        assert!(registry
+            .resolve_symbol_with("libroblox.so", "sysconf", true, |_| {
+                panic!("Bionic sysconf must not use the host fallback")
+            })
+            .is_some());
+        assert_eq!(
+            registry.resolve_symbol("libc.so", "pthread_key_create", true),
+            None
+        );
         #[cfg(target_os = "linux")]
         assert!(registry
             .resolve_symbol("libc.so", "pread64", true)
@@ -412,6 +440,14 @@ mod tests {
                 Some(0x5678)
             });
         assert_eq!(blocked, None);
+        assert!(!blocked_host_called);
+        blocked_host_called = false;
+        let blocked_libc =
+            registry.resolve_symbol_with("libc.so", "pthread_key_create", true, |_| {
+                blocked_host_called = true;
+                Some(0x5678)
+            });
+        assert_eq!(blocked_libc, None);
         assert!(!blocked_host_called);
         assert_eq!(
             registry.resolve_symbol(

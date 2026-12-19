@@ -17,6 +17,7 @@ use super::elf_mapper::{ExecutableElf, RuntimeMetadata};
 use super::jni_ffi::JavaVm;
 use super::jni_runtime::JniRuntime;
 use super::jnivm::JNI_VERSION_1_6;
+use super::linker::LinkerRegistry;
 
 const PF_X: u32 = 1;
 
@@ -78,6 +79,27 @@ impl GuestLibrary {
             constructors_called: false,
             initialized: false,
         })
+    }
+
+    pub fn load_with_registry<F>(
+        elf: &ElfFile,
+        registry: &LinkerRegistry,
+        host_atoi_matches_bionic: bool,
+        mut host: F,
+    ) -> Result<GuestLibrary, String>
+    where
+        F: FnMut(&str) -> Option<usize>,
+    {
+        let soname = elf.soname()?.unwrap_or_else(|| "libroblox.so".to_string());
+        Self::load_with_policy(
+            elf,
+            |name, _| {
+                Ok(registry
+                    .resolve_symbol_with(&soname, name, host_atoi_matches_bionic, &mut host)
+                    .map(|address| address as u64))
+            },
+            ConstructorPolicy::Skip,
+        )
     }
 
     pub fn jni(&self) -> &JniRuntime {
@@ -328,7 +350,11 @@ mod tests {
         let path = std::env::temp_dir().join(format!("tophat-guest-{}.so", std::process::id()));
         std::fs::write(&path, synthetic_guest()).unwrap();
         let elf = ElfFile::open(&path).unwrap();
-        let mut guest = GuestLibrary::load(&elf, |_, _| Ok(None)).unwrap();
+        let registry = super::super::linker::LinkerRegistry::new();
+        let mut guest = GuestLibrary::load_with_registry(&elf, &registry, true, |_| {
+            panic!("synthetic guest has no external imports")
+        })
+        .unwrap();
         let report = guest.initialize().unwrap();
         assert_eq!(report.constructors_run, 0);
         assert_eq!(report.jni_version, JNI_VERSION_1_6);

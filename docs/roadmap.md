@@ -90,8 +90,9 @@ Ruststrap wherever possible.
 - [x] Startup symbol resolution (`src/runtime/linker.rs`, `src/runtime/errno.rs`):
   register per-SONAME sysconf/large-file shims, resolve registered exports before
   an injected host fallback, apply legacy export filtering, and keep blocked
-  Roblox Crashpad JNI entry points unresolved. No process-global symbols are
-  registered.
+  Roblox Crashpad JNI entry points unresolved. Bionic-only imports fall back only
+  to explicit synthetic shims, never legacy host entries. `GuestLibrary` accepts
+  this resolver; no process-global symbols are registered.
 - [x] Runtime command-line parser (`src/runtime/command_line.rs`): typed run,
   help, version and settings modes; launch URI/JSON handling; injected share
   links; launch-ticket scrubbing; and Tophat environment overrides.
