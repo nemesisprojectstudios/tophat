@@ -29,6 +29,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # fetch refs, not the raw SHA: fetch-by-SHA is refused for this
+          # private repository (actions/checkout default fetch-depth: 1)
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
