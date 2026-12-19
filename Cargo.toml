@@ -41,9 +41,9 @@ rcgen = "0.13"
 mimalloc = "0.1"
 libmimalloc-sys = { version = "0.1", features = ["extended"] }
 
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
-# malloc_trim/mallopt/prctl, so C-library allocations are handed back too;
-# see src/memory.rs and docs/memory.md
+[target.'cfg(unix)'.dependencies]
+# malloc_trim/mallopt/prctl (linux-gnu, src/memory.rs) and O_NOFOLLOW
+# hardened opens (src/integrity.rs); see docs/memory.md
 libc = "0.2"
 
 [profile.release]

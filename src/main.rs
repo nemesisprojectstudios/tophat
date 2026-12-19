@@ -31,6 +31,8 @@ mod deployment;
 mod gamejoin;
 #[allow(dead_code)]
 mod http;
+
+mod integrity;
 #[allow(dead_code)]
 mod lock;
 #[allow(dead_code)]
@@ -71,6 +73,8 @@ Usage:
                                   (runtime port pending, milestone 3)
   tophat payload status           Print the payload store state as JSON
   tophat payload garbage          Delete unreferenced payload trees
+  tophat payload verify <dir>     Verify a prepared payload tree against its
+                                  roblox_payload.json hashes
   tophat provider latest          Print the latest APKPure client version
   tophat provider urls <ver> [code]
                                   List download URLs for an exact version
@@ -165,7 +169,21 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             ));
             Ok(())
         }
-        _ => Err("usage: tophat payload status|garbage".to_string()),
+        Some("verify") => {
+            let dir = args
+                .get(1)
+                .ok_or("usage: tophat payload verify <directory>")?;
+            let result = integrity::verify_prepared_payload(std::path::Path::new(dir));
+            if !result.is_ok() {
+                return Err(result.error);
+            }
+            println!(
+                "payload {} verified ({} asset files)",
+                result.payload_id, result.metadata.asset_file_count
+            );
+            Ok(())
+        }
+        _ => Err("usage: tophat payload status|garbage|verify".to_string()),
     }
 }
 
