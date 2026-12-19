@@ -115,6 +115,12 @@ Ruststrap wherever possible.
   Windows returns an explicit unsupported error. The real payload mapped
   successfully and every mapped segment matched the relocated sparse-image
   hashes. No entry point is called.
+- [x] Relocated ELF runtime metadata (`RuntimeMetadata` in
+  `src/runtime/elf_mapper.rs`): ELF entry/type, dependencies, SONAME, legacy
+  init/fini functions, and init/fini arrays read after relocation. The real
+  payload exposed 10 dependencies, `libroblox.so`, 2,361 initializers and three
+  finalizers; initializer pointers were verified inside the mapping. Calls are
+  still pending.
 - [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
   opaque VM/environment/method/string handles, class and method
   interning, native-method registration, per-thread attach/detach state, JNI
@@ -138,7 +144,7 @@ Incremental ports, each behind tests and benchmarks:
 3. [ ] JNI dispatch surface the client touches (safe model and ABI layouts
    are implemented)
 4. [ ] ELF entry-point and initialization composition for `libroblox.so`
-   (Unix executable mapping is implemented; calls are not yet made)
+   (Unix mapping and relocated metadata are implemented; calls are not yet made)
 5. [ ] Graphics presentation (Vulkan/OpenGL), audio, input, webview
 
 Mocktail is ~3,600 C/C++ files plus ~400 assembly (`.S`) files; expect this

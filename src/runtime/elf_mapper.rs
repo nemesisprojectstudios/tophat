@@ -9,7 +9,7 @@
 //! point is called.
 
 use super::elf_loader::{LoadedElf, LoggedWrite};
-use crate::elfid::{DynamicSymbol, ElfFile, ProgramHeader, PT_LOAD};
+use crate::elfid::{DynamicArray, DynamicSymbol, ElfFile, ProgramHeader, PT_LOAD};
 
 #[cfg(unix)]
 use std::ptr::NonNull;
@@ -359,6 +359,7 @@ impl Reservation {
         self.protect(&headers)?;
         Ok(ExecutableElf {
             reservation: self,
+            metadata: RuntimeMetadata::default(),
             segment_count,
             memory_size,
         })
@@ -396,9 +397,84 @@ fn align_up(value: u64, page: u64) -> Result<u64, String> {
         .ok_or_else(|| "ELF page range is invalid".to_string())
 }
 
+fn runtime_metadata(
+    elf: &ElfFile,
+    image: &LoadedElf,
+    load_bias: u64,
+) -> Result<RuntimeMetadata, String> {
+    let pointer_size = if elf.is_64() { 8 } else { 4 };
+    let entry_point = if elf.entry_point() == 0 {
+        0
+    } else {
+        load_bias
+            .checked_add(elf.entry_point())
+            .ok_or_else(|| "ELF entry point address is invalid".to_string())?
+    };
+    Ok(RuntimeMetadata {
+        elf_type: elf.elf_type(),
+        entry_point,
+        initializers: read_dynamic_array(image, elf.initializer_array()?, pointer_size)?,
+        finalizers: read_dynamic_array(image, elf.finalizer_array()?, pointer_size)?,
+        legacy_initializer: relocated_optional(elf.legacy_initializer()?.unwrap_or(0), load_bias)?,
+        legacy_finalizer: relocated_optional(elf.legacy_finalizer()?.unwrap_or(0), load_bias)?,
+        needed_libraries: elf.needed_libraries()?,
+        soname: elf.soname()?,
+    })
+}
+
+fn read_dynamic_array(
+    image: &LoadedElf,
+    array: Option<DynamicArray>,
+    pointer_size: u64,
+) -> Result<Vec<u64>, String> {
+    let Some(array) = array else {
+        return Ok(Vec::new());
+    };
+    let mut values = Vec::with_capacity(array.count);
+    for index in 0..array.count {
+        let offset = (index as u64)
+            .checked_mul(pointer_size)
+            .ok_or_else(|| "ELF initializer array offset is invalid".to_string())?;
+        let address = array
+            .address
+            .checked_add(offset)
+            .ok_or_else(|| "ELF initializer array address is invalid".to_string())?;
+        let runtime_address = image
+            .load_bias()
+            .checked_add(address)
+            .ok_or_else(|| "ELF initializer runtime address is invalid".to_string())?;
+        values.push(image.read_uint(runtime_address, pointer_size as usize)?);
+    }
+    Ok(values)
+}
+
+fn relocated_optional(value: u64, load_bias: u64) -> Result<Option<u64>, String> {
+    if value == 0 {
+        return Ok(None);
+    }
+    load_bias
+        .checked_add(value)
+        .map(Some)
+        .ok_or_else(|| "ELF function address is invalid".to_string())
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RuntimeMetadata {
+    pub elf_type: u16,
+    pub entry_point: u64,
+    pub initializers: Vec<u64>,
+    pub finalizers: Vec<u64>,
+    pub legacy_initializer: Option<u64>,
+    pub legacy_finalizer: Option<u64>,
+    pub needed_libraries: Vec<String>,
+    pub soname: Option<String>,
+}
+
 pub struct ExecutableElf {
     #[cfg(unix)]
     reservation: Reservation,
+    #[cfg(unix)]
+    metadata: RuntimeMetadata,
     #[cfg(unix)]
     segment_count: usize,
     #[cfg(unix)]
@@ -416,8 +492,11 @@ impl ExecutableElf {
         let segment_count = image.segment_count();
         let memory_size = image.memory_size();
         let writes = image.relocate_recording(elf, &mut resolver)?;
+        let metadata = runtime_metadata(elf, &image, reservation.load_bias)?;
         drop(image);
-        reservation.commit(elf, writes, segment_count, memory_size)
+        let mut executable = reservation.commit(elf, writes, segment_count, memory_size)?;
+        executable.metadata = metadata;
+        Ok(executable)
     }
 
     #[cfg(not(unix))]
@@ -426,6 +505,17 @@ impl ExecutableElf {
         F: FnMut(&str, &DynamicSymbol) -> Result<Option<u64>, String>,
     {
         Err("executable ELF mapping is currently supported only on Unix".to_string())
+    }
+
+    pub fn metadata(&self) -> Option<&RuntimeMetadata> {
+        #[cfg(unix)]
+        {
+            Some(&self.metadata)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 
     pub fn base_address(&self) -> u64 {
@@ -492,6 +582,7 @@ mod tests {
     #[test]
     fn maps_relocated_bytes_and_applies_segment_permissions() {
         let mut bytes = synthetic_dynamic_symbols_elf();
+        bytes[16..18].copy_from_slice(&3u16.to_le_bytes());
         bytes[68..72].copy_from_slice(&5u32.to_le_bytes());
         bytes[104..112].copy_from_slice(&512u64.to_le_bytes());
         let path = std::env::temp_dir().join(format!("tophat-map-{}.elf", std::process::id()));
@@ -503,6 +594,13 @@ mod tests {
         assert_eq!(executable.segment_count(), 1);
         assert_eq!(executable.memory_size(), 512);
         assert!(executable.span() >= 512);
+        let metadata = executable.metadata().unwrap();
+        assert_eq!(metadata.elf_type, 3);
+        assert_eq!(metadata.entry_point, 0);
+        assert!(metadata.initializers.is_empty());
+        assert!(metadata.finalizers.is_empty());
+        assert!(metadata.needed_libraries.is_empty());
+        assert_eq!(metadata.soname, None);
         let mapped =
             unsafe { std::slice::from_raw_parts(executable.base_address() as *const u8, 512) };
         assert_eq!(&mapped[..4], b"\x7fELF");

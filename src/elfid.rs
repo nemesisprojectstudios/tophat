@@ -24,6 +24,7 @@ const MAX_PROGRAM_HEADERS: usize = 1024;
 const MAX_PROGRAM_HEADER_SIZE: usize = 4096;
 const PT_DYNAMIC: u32 = 2;
 const DT_NULL: u64 = 0;
+const DT_NEEDED: u64 = 1;
 const DT_PLTRELSZ: u64 = 2;
 const DT_HASH: u64 = 4;
 const DT_STRTAB: u64 = 5;
@@ -33,6 +34,13 @@ const DT_RELASZ: u64 = 8;
 const DT_RELAENT: u64 = 9;
 const DT_STRSZ: u64 = 10;
 const DT_SYMENT: u64 = 11;
+const DT_INIT: u64 = 12;
+const DT_FINI: u64 = 13;
+const DT_SONAME: u64 = 14;
+const DT_INIT_ARRAY: u64 = 25;
+const DT_FINI_ARRAY: u64 = 26;
+const DT_INIT_ARRAYSZ: u64 = 27;
+const DT_FINI_ARRAYSZ: u64 = 28;
 const DT_REL: u64 = 17;
 const DT_RELSZ: u64 = 18;
 const DT_RELENT: u64 = 19;
@@ -93,6 +101,12 @@ pub struct DynamicEntry {
     pub value: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DynamicArray {
+    pub address: u64,
+    pub count: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelocationTableKind {
     Rela,
@@ -114,6 +128,8 @@ pub struct ElfFile {
     file: std::fs::File,
     little_endian: bool,
     is_64: bool,
+    elf_type: u16,
+    entry_point: u64,
     pub machine: u16,
     program_offset: u64,
     program_entry_size: usize,
@@ -196,6 +212,12 @@ impl ElfFile {
             value
         };
         let machine = uint(&ident[18..20]) as u16;
+        let elf_type = uint(&ident[16..18]) as u16;
+        let entry_point = if is_64 {
+            uint(&ident[0x18..0x20])
+        } else {
+            uint(&ident[0x18..0x1c])
+        };
         let (
             program_offset,
             program_entry_size,
@@ -230,6 +252,8 @@ impl ElfFile {
             file,
             little_endian,
             is_64,
+            elf_type,
+            entry_point,
             machine,
             program_offset,
             program_entry_size,
@@ -263,6 +287,14 @@ impl ElfFile {
 
     pub fn little_endian(&self) -> bool {
         self.little_endian
+    }
+
+    pub fn elf_type(&self) -> u16 {
+        self.elf_type
+    }
+
+    pub fn entry_point(&self) -> u64 {
+        self.entry_point
     }
 
     pub(crate) fn file_len(&self) -> Result<u64, String> {
@@ -384,6 +416,64 @@ impl ElfFile {
             }
         }
         Err(format!("{} dynamic table has no DT_NULL", self.display))
+    }
+
+    pub fn needed_libraries(&self) -> Result<Vec<String>, String> {
+        self.dynamic_entries()?
+            .into_iter()
+            .filter(|entry| entry.tag == DT_NEEDED)
+            .map(|entry| self.dynamic_string(entry.value))
+            .collect()
+    }
+
+    pub fn soname(&self) -> Result<Option<String>, String> {
+        dynamic_value(&self.dynamic_entries()?, DT_SONAME)
+            .map(|offset| self.dynamic_string(offset))
+            .transpose()
+    }
+
+    pub fn initializer_array(&self) -> Result<Option<DynamicArray>, String> {
+        self.dynamic_array(DT_INIT_ARRAY, DT_INIT_ARRAYSZ)
+    }
+
+    pub fn finalizer_array(&self) -> Result<Option<DynamicArray>, String> {
+        self.dynamic_array(DT_FINI_ARRAY, DT_FINI_ARRAYSZ)
+    }
+
+    pub fn legacy_initializer(&self) -> Result<Option<u64>, String> {
+        Ok(dynamic_value(&self.dynamic_entries()?, DT_INIT))
+    }
+
+    pub fn legacy_finalizer(&self) -> Result<Option<u64>, String> {
+        Ok(dynamic_value(&self.dynamic_entries()?, DT_FINI))
+    }
+
+    fn dynamic_array(
+        &self,
+        address_tag: u64,
+        size_tag: u64,
+    ) -> Result<Option<DynamicArray>, String> {
+        let entries = self.dynamic_entries()?;
+        let address = dynamic_value(&entries, address_tag);
+        let size = dynamic_value(&entries, size_tag);
+        match (address, size) {
+            (None, None) => Ok(None),
+            (Some(address), Some(size)) => {
+                let pointer_size = if self.is_64 { 8 } else { 4 };
+                if size == 0 || !size.is_multiple_of(pointer_size) {
+                    return Err("ELF dynamic array size is invalid".to_string());
+                }
+                let count = size / pointer_size;
+                if count > MAX_DYNAMIC_ENTRIES as u64 {
+                    return Err("ELF dynamic array is too large".to_string());
+                }
+                Ok(Some(DynamicArray {
+                    address,
+                    count: count as usize,
+                }))
+            }
+            _ => Err("ELF dynamic array metadata is incomplete".to_string()),
+        }
     }
 
     fn make_relocation_table(
@@ -1086,6 +1176,37 @@ mod tests {
         assert_eq!(symbol.section_index, 1);
         assert!(elf.dynamic_symbol(2).is_err());
         assert!(elf.dynamic_string(5).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reads_header_and_dynamic_array_metadata() {
+        let mut bytes = synthetic_dynamic_symbols_elf();
+        bytes.resize(384, 0);
+        bytes[16..18].copy_from_slice(&3u16.to_le_bytes());
+        bytes[24..32].copy_from_slice(&0x5555u64.to_le_bytes());
+        bytes[96..104].copy_from_slice(&384u64.to_le_bytes());
+        bytes[104..112].copy_from_slice(&384u64.to_le_bytes());
+        bytes[208..216].copy_from_slice(&DT_INIT.to_le_bytes());
+        bytes[216..224].copy_from_slice(&0x1234u64.to_le_bytes());
+        bytes[224..232].copy_from_slice(&DT_INIT_ARRAYSZ.to_le_bytes());
+        bytes[232..240].copy_from_slice(&16u64.to_le_bytes());
+        bytes[240..248].copy_from_slice(&DT_INIT_ARRAY.to_le_bytes());
+        bytes[248..256].copy_from_slice(&336u64.to_le_bytes());
+        bytes[336..344].copy_from_slice(&0x1111u64.to_le_bytes());
+        bytes[344..352].copy_from_slice(&0x2222u64.to_le_bytes());
+        let path = write_temp("metadata", &bytes);
+        let elf = ElfFile::open(&path).unwrap();
+        assert_eq!(elf.elf_type(), 3);
+        assert_eq!(elf.entry_point(), 0x5555);
+        assert_eq!(elf.legacy_initializer().unwrap(), Some(0x1234));
+        assert_eq!(elf.legacy_finalizer().unwrap(), None);
+        let array = elf.initializer_array().unwrap().unwrap();
+        assert_eq!(array.address, 336);
+        assert_eq!(array.count, 2);
+        assert!(elf.finalizer_array().unwrap().is_none());
+        assert!(elf.needed_libraries().unwrap().is_empty());
+        assert_eq!(elf.soname().unwrap(), None);
         let _ = std::fs::remove_file(&path);
     }
 

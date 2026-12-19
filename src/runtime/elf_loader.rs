@@ -222,7 +222,7 @@ impl LoadedElf {
         Ok(())
     }
 
-    fn read_uint(&self, address: u64, width: usize) -> Result<u64, String> {
+    pub(crate) fn read_uint(&self, address: u64, width: usize) -> Result<u64, String> {
         if !matches!(width, 1 | 2 | 4 | 8) {
             return Err("invalid ELF integer width".to_string());
         }

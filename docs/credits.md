@@ -15,7 +15,8 @@ dependencies.
   launch URI parsing, the experience launch contract, linker symbol policy
   and registry, the Bionic sysconf and large-file adapters, and runtime
   command-line parsing, ELF program-header and dynamic-table inspection,
-  Android packed relocations, sparse ELF loading/relocation, and the safe JNI
+  Android packed relocations, sparse/executable ELF loading, relocated runtime
+  metadata, and the safe JNI
   class/method/thread, string contracts, and JNI ABI layouts.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
