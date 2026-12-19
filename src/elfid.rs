@@ -24,9 +24,14 @@ const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const DT_NULL: u64 = 0;
 const DT_PLTRELSZ: u64 = 2;
+const DT_HASH: u64 = 4;
+const DT_STRTAB: u64 = 5;
+const DT_SYMTAB: u64 = 6;
 const DT_RELA: u64 = 7;
 const DT_RELASZ: u64 = 8;
 const DT_RELAENT: u64 = 9;
+const DT_STRSZ: u64 = 10;
+const DT_SYMENT: u64 = 11;
 const DT_REL: u64 = 17;
 const DT_RELSZ: u64 = 18;
 const DT_RELENT: u64 = 19;
@@ -40,6 +45,8 @@ const DT_ANDROID_RELASZ: u64 = 0x6000_0012;
 const MAX_DYNAMIC_ENTRIES: usize = 4096;
 const MAX_RELOCATION_ENTRIES: usize = 16 * 1024 * 1024;
 const MAX_PACKED_RELOCATION_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DYNAMIC_STRING_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_DYNAMIC_SYMBOLS: u32 = 16 * 1024 * 1024;
 
 /// Guest CPU identifiers (Nightcap's compat::kGuestElfMachine).
 #[cfg(target_arch = "aarch64")]
@@ -55,6 +62,16 @@ struct SectionHeader {
     size: u64,
     link: u32,
     entry_size: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DynamicSymbol {
+    pub name: String,
+    pub value: u64,
+    pub size: u64,
+    pub info: u8,
+    pub other: u8,
+    pub section_index: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -535,6 +552,123 @@ impl ElfFile {
             .map_err(|_| format!("{} is not a well-formed ELF object", self.display))
     }
 
+    fn dynamic_symbol_count(&self) -> Result<Option<usize>, String> {
+        let symbol_size = if self.is_64 { 24 } else { 16 };
+        for index in 0..self.section_count {
+            let Some(header) = self.section_header(index) else {
+                continue;
+            };
+            if header.section_type != SHT_DYNSYM {
+                continue;
+            }
+            if header.entry_size < symbol_size
+                || header.entry_size == 0
+                || !header.size.is_multiple_of(header.entry_size)
+            {
+                return Err(format!(
+                    "{} has an invalid dynamic symbol table",
+                    self.display
+                ));
+            }
+            return Ok(Some((header.size / header.entry_size) as usize));
+        }
+
+        let entries = self.dynamic_entries()?;
+        if let Some(address) = dynamic_value(&entries, DT_HASH) {
+            let offset = file_offset_for_address(&self.program_headers()?, address)
+                .ok_or_else(|| "dynamic hash address is not file-backed".to_string())?;
+            let mut raw = [0u8; 8];
+            self.read_at(offset, &mut raw)?;
+            return Ok(Some(self.uint(&raw[4..8]) as usize));
+        }
+        Ok(None)
+    }
+
+    /// Read a bounded, NUL-terminated string from the dynamic string table.
+    pub fn dynamic_string(&self, offset: u64) -> Result<String, String> {
+        let entries = self.dynamic_entries()?;
+        let address = dynamic_value(&entries, DT_STRTAB)
+            .ok_or_else(|| format!("{} has no dynamic string table", self.display))?;
+        let size = dynamic_value(&entries, DT_STRSZ)
+            .ok_or_else(|| format!("{} has no dynamic string table size", self.display))?;
+        if size > MAX_DYNAMIC_STRING_BYTES || offset >= size {
+            return Err("dynamic string offset is out of bounds".to_string());
+        }
+        let file_offset = file_offset_for_address(&self.program_headers()?, address)
+            .ok_or_else(|| "dynamic string table is not file-backed".to_string())?;
+        let length = size - offset;
+        let string_offset = file_offset
+            .checked_add(offset)
+            .ok_or_else(|| "dynamic string offset is invalid".to_string())?;
+        let mut data = vec![0u8; length as usize];
+        self.read_at(string_offset, &mut data)?;
+        let end = data
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or_else(|| "dynamic string is not NUL-terminated".to_string())?;
+        String::from_utf8(data[..end].to_vec())
+            .map_err(|_| "dynamic string is not valid UTF-8".to_string())
+    }
+
+    /// Read one ELF dynamic symbol and resolve its name through DT_STRTAB.
+    pub fn dynamic_symbol(&self, index: u32) -> Result<DynamicSymbol, String> {
+        let expected_size = if self.is_64 { 24 } else { 16 };
+        let entries = self.dynamic_entries()?;
+        let address = dynamic_value(&entries, DT_SYMTAB)
+            .ok_or_else(|| format!("{} has no dynamic symbol table", self.display))?;
+        let entry_size = dynamic_value(&entries, DT_SYMENT).unwrap_or(expected_size);
+        if entry_size != expected_size {
+            return Err(format!(
+                "{} has an invalid dynamic symbol entry size",
+                self.display
+            ));
+        }
+        if let Some(count) = self.dynamic_symbol_count()? {
+            if index as usize >= count {
+                return Err("dynamic symbol index is out of bounds".to_string());
+            }
+        } else if index >= MAX_DYNAMIC_SYMBOLS {
+            return Err("dynamic symbol index is too large".to_string());
+        }
+        let relative = (index as u64)
+            .checked_mul(expected_size)
+            .ok_or_else(|| "dynamic symbol offset is invalid".to_string())?;
+        let virtual_address = address
+            .checked_add(relative)
+            .ok_or_else(|| "dynamic symbol address is invalid".to_string())?;
+        let file_offset = file_offset_for_address(&self.program_headers()?, virtual_address)
+            .ok_or_else(|| "dynamic symbol is not file-backed".to_string())?;
+        let mut raw = vec![0u8; expected_size as usize];
+        self.read_at(file_offset, &mut raw)?;
+        let (name_offset, info, other, section_index, value, size) = if self.is_64 {
+            (
+                self.uint(&raw[0..4]) as u32,
+                raw[4],
+                raw[5],
+                self.uint(&raw[6..8]) as u16,
+                self.uint(&raw[8..16]),
+                self.uint(&raw[16..24]),
+            )
+        } else {
+            (
+                self.uint(&raw[0..4]) as u32,
+                raw[12],
+                raw[13],
+                self.uint(&raw[14..16]) as u16,
+                self.uint(&raw[4..8]),
+                self.uint(&raw[8..12]),
+            )
+        };
+        Ok(DynamicSymbol {
+            name: self.dynamic_string(name_offset as u64)?,
+            value,
+            size,
+            info,
+            other,
+            section_index,
+        })
+    }
+
     fn section_header(&self, index: usize) -> Option<SectionHeader> {
         let mut raw = vec![0u8; self.section_entry_size];
         self.read_at(
@@ -863,6 +997,92 @@ mod tests {
         relocation(0, 0x1000, (1_u64 << 32) | 7, -5);
         relocation(1, 0x2000, (2_u64 << 32) | 8, 9);
         bytes
+    }
+
+    fn synthetic_dynamic_symbols_elf() -> Vec<u8> {
+        let mut bytes = vec![0u8; 336];
+        bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[18..20].copy_from_slice(&62u16.to_le_bytes());
+        bytes[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        bytes[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        bytes[0x38..0x3a].copy_from_slice(&2u16.to_le_bytes());
+        bytes[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+
+        let file_size = bytes.len() as u64;
+        let mut program_header = |index: usize, kind: u32, offset: u64, file_size: u64| {
+            let base = 64 + index * 56;
+            bytes[base..base + 4].copy_from_slice(&kind.to_le_bytes());
+            bytes[base + 4..base + 8].copy_from_slice(&4u32.to_le_bytes());
+            bytes[base + 8..base + 16].copy_from_slice(&offset.to_le_bytes());
+            bytes[base + 16..base + 24].copy_from_slice(&offset.to_le_bytes());
+            bytes[base + 24..base + 32].copy_from_slice(&offset.to_le_bytes());
+            bytes[base + 32..base + 40].copy_from_slice(&file_size.to_le_bytes());
+            bytes[base + 40..base + 48].copy_from_slice(&file_size.to_le_bytes());
+            bytes[base + 48..base + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+        };
+        program_header(0, PT_LOAD, 0, file_size);
+        program_header(1, PT_DYNAMIC, 176, 96);
+
+        let mut dynamic_entry = |index: usize, tag: u64, value: u64| {
+            let base = 176 + index * 16;
+            bytes[base..base + 8].copy_from_slice(&tag.to_le_bytes());
+            bytes[base + 8..base + 16].copy_from_slice(&value.to_le_bytes());
+        };
+        dynamic_entry(0, DT_STRTAB, 272);
+        dynamic_entry(1, DT_STRSZ, 5);
+        dynamic_entry(2, DT_SYMTAB, 288);
+        dynamic_entry(3, DT_SYMENT, 24);
+        dynamic_entry(4, DT_HASH, 280);
+        dynamic_entry(5, DT_NULL, 0);
+
+        bytes[272..277].copy_from_slice(b"\0foo\0");
+        bytes[280..284].copy_from_slice(&1u32.to_le_bytes());
+        bytes[284..288].copy_from_slice(&2u32.to_le_bytes());
+        bytes[288 + 24..288 + 28].copy_from_slice(&1u32.to_le_bytes());
+        bytes[288 + 24 + 4] = 0x12;
+        bytes[288 + 24 + 6..288 + 24 + 8].copy_from_slice(&1u16.to_le_bytes());
+        bytes[288 + 24 + 8..288 + 24 + 16].copy_from_slice(&0x5678u64.to_le_bytes());
+        bytes[288 + 24 + 16..288 + 24 + 24].copy_from_slice(&32u64.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn reads_dynamic_strings_and_symbols() {
+        let path = write_temp("symbols", &synthetic_dynamic_symbols_elf());
+        let elf = ElfFile::open(&path).unwrap();
+        assert_eq!(elf.dynamic_string(0).unwrap(), "");
+        assert_eq!(elf.dynamic_string(1).unwrap(), "foo");
+        let null = elf.dynamic_symbol(0).unwrap();
+        assert_eq!(null.name, "");
+        assert_eq!(null.section_index, SHN_UNDEF);
+        let symbol = elf.dynamic_symbol(1).unwrap();
+        assert_eq!(symbol.name, "foo");
+        assert_eq!(symbol.value, 0x5678);
+        assert_eq!(symbol.size, 32);
+        assert_eq!(symbol.info, 0x12);
+        assert_eq!(symbol.section_index, 1);
+        assert!(elf.dynamic_symbol(2).is_err());
+        assert!(elf.dynamic_string(5).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rejects_invalid_dynamic_strings() {
+        let mut bytes = synthetic_dynamic_symbols_elf();
+        bytes[273] = 0xff;
+        let path = write_temp("symbol-utf8", &bytes);
+        let elf = ElfFile::open(&path).unwrap();
+        assert!(elf.dynamic_string(1).unwrap_err().contains("UTF-8"));
+        let _ = std::fs::remove_file(&path);
+
+        let mut bytes = synthetic_dynamic_symbols_elf();
+        bytes[276] = b'x';
+        let path = write_temp("symbol-unterminated", &bytes);
+        let elf = ElfFile::open(&path).unwrap();
+        assert!(elf.dynamic_string(1).unwrap_err().contains("NUL"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

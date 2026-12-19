@@ -585,10 +585,12 @@ mod tests {
 
     #[test]
     fn environment_values_are_absolute_and_tophat_named() {
-        let mut options = CommandLineOptions::default();
-        options.vr_enabled = Some(false);
-        options.window_mode = WindowMode::Headless;
-        options.profile_trace_path = "session.json".to_string();
+        let options = CommandLineOptions {
+            vr_enabled: Some(false),
+            window_mode: WindowMode::Headless,
+            profile_trace_path: "session.json".to_string(),
+            ..Default::default()
+        };
         let values = command_line_environment(&options).unwrap();
         assert!(values.contains(&("TOPHAT_VR_ENABLED", "0".to_string())));
         assert!(values.contains(&("TOPHAT_HEADLESS", "1".to_string())));

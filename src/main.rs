@@ -604,9 +604,14 @@ fn cmd_elf(args: &[String]) -> Result<(), String> {
                 );
                 if table.count > 0 {
                     let relocation = elf.read_relocation(&table, 0)?;
+                    let symbol = elf.dynamic_symbol(relocation.symbol_index(elf.is_64()))?;
                     println!(
-                        "  first: offset={} info={} addend={}",
-                        relocation.offset, relocation.info, relocation.addend
+                        "  first: offset={} info={} addend={} symbol={} ({})",
+                        relocation.offset,
+                        relocation.info,
+                        relocation.addend,
+                        relocation.symbol_index(elf.is_64()),
+                        symbol.name
                     );
                 }
             }

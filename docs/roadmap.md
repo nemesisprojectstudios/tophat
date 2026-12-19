@@ -93,11 +93,13 @@ Ruststrap wherever possible.
 - [x] ELF program-header inspection (`src/elfid.rs`): bounded ELF32/ELF64
   program-header reads and `PT_GNU_EH_FRAME` validation. CLI
   `tophat elf validate <library.so>`; validated on the real Roblox library.
-- [x] ELF dynamic tables and Android APS2 packed relocations (`src/elfid.rs`,
-  `src/android_reloc.rs`): bounded dynamic entries, virtual-address mapping,
-  plain RELA/REL readers, and callback-based packed decoding. CLI
-  `tophat elf relocations <library.so>`; validated on the real Roblox library
-  (591,255 packed relocations). Memory loading remains pending.
+- [x] ELF dynamic tables, symbols and Android APS2 packed relocations
+  (`src/elfid.rs`, `src/android_reloc.rs`): bounded dynamic entries,
+  virtual-address mapping, plain RELA/REL readers, bounded dynamic-string and
+  symbol lookups, and callback-based packed decoding. CLI
+  `tophat elf relocations <library.so>` resolves symbol names; validated on the
+  real Roblox library (591,255 packed relocations and `__cxa_finalize` as the
+  first PLT symbol). Memory loading remains pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. This proceeds incrementally through linker/Bionic shims, JNI,
   ELF loading and the remaining host bridges.
