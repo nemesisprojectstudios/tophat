@@ -235,6 +235,7 @@ impl GuestLibrary {
                 constructors_run += 1;
             }
             self.constructors_called = true;
+            self.ensure_no_exception("guest constructors")?;
         }
         let jni_on_load = self
             .jni_on_load
@@ -245,6 +246,7 @@ impl GuestLibrary {
         self.jni.attach_current_thread()?;
         let jni_version = unsafe { function(self.jni.java_vm_ptr(), std::ptr::null_mut()) };
         self.jni.restore_functions()?;
+        self.ensure_no_exception("JNI_OnLoad")?;
         if jni_version != JNI_VERSION_1_6 {
             return Err(format!(
                 "JNI_OnLoad returned unsupported JNI version {jni_version:#x}"
@@ -272,6 +274,7 @@ impl GuestLibrary {
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void) };
+        self.ensure_no_exception(symbol)?;
         Ok(())
     }
 
@@ -291,6 +294,7 @@ impl GuestLibrary {
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, path) };
+        self.ensure_no_exception("nativeSetAssetPath")?;
         Ok(())
     }
 
@@ -340,7 +344,10 @@ impl GuestLibrary {
             *mut c_void,
             *mut c_void,
         ) -> i32 = unsafe { std::mem::transmute(address) };
-        Ok(unsafe { function(env, class.get() as *mut c_void, settings, overrides, group) })
+        let result =
+            unsafe { function(env, class.get() as *mut c_void, settings, overrides, group) };
+        self.ensure_no_exception("nativeInitClientSettings")?;
+        Ok(result)
     }
 
     pub fn call_post_client_settings(&mut self, elf: &ElfFile) -> Result<(), String> {
@@ -359,6 +366,7 @@ impl GuestLibrary {
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, exit_info_list) };
+        self.ensure_no_exception("nativePostClientSettingsLoadedInitialization3")?;
         Ok(())
     }
 
@@ -390,6 +398,7 @@ impl GuestLibrary {
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, params) };
+        self.ensure_no_exception("nativeAppBridgeV2InitWithParams")?;
         Ok(())
     }
 
@@ -441,6 +450,27 @@ impl GuestLibrary {
                 empty,
             )
         };
+        self.ensure_no_exception("nativeAppBridgeAppStart")?;
+        Ok(())
+    }
+
+    pub fn call_task_scheduler_foreground(&mut self, elf: &ElfFile) -> Result<(), String> {
+        let address = self
+            .resolve_symbol(
+                elf,
+                "Java_com_roblox_engine_jni_NativeGLInterface_setTaskSchedulerBackgroundMode",
+            )?
+            .ok_or_else(|| "setTaskSchedulerBackgroundMode symbol not found".to_string())?;
+        self.ensure_callable(address)?;
+        let class = self
+            .jni
+            .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
+        let env = self.jni.attach_current_thread()?;
+        let reason = self.jni.new_string_utf("ASMA.start")?;
+        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, u8, *mut c_void) =
+            unsafe { std::mem::transmute(address) };
+        unsafe { function(env, class.get() as *mut c_void, 0, reason) };
+        self.ensure_no_exception("setTaskSchedulerBackgroundMode")?;
         Ok(())
     }
 
@@ -462,6 +492,7 @@ impl GuestLibrary {
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, params) };
+        self.ensure_no_exception("nativeAppBridgeV2StartAppWithParams")?;
         Ok(())
     }
 
@@ -496,6 +527,7 @@ impl GuestLibrary {
             *mut c_void,
         ) = unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, empty, empty, empty, home) };
+        self.ensure_no_exception("nativeAppBridgeV2SendAppEventOnAppReady")?;
         Ok(())
     }
 
@@ -525,6 +557,13 @@ impl GuestLibrary {
         self.constructors_called = false;
         self.initialized = false;
         Ok(finalizers_run)
+    }
+
+    fn ensure_no_exception(&self, step: &str) -> Result<(), String> {
+        if self.jni.has_exception()? {
+            return Err(format!("{step} left a pending JNI exception"));
+        }
+        Ok(())
     }
 
     fn ensure_callable(&self, address: u64) -> Result<(), String> {

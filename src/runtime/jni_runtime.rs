@@ -228,6 +228,11 @@ impl JniRuntime {
             .map(|object| object.get() as *mut c_void)
     }
 
+    pub fn has_exception(&self) -> Result<bool, String> {
+        let vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        Ok(vm.has_exception())
+    }
+
     pub fn restore_functions(&self) -> Result<(), String> {
         restore_shared(&self.shared)
     }
@@ -2325,6 +2330,7 @@ mod tests {
             env
         );
         assert_eq!(pending, 1);
+        assert!(runtime.has_exception().unwrap());
         native_call!(
             runtime,
             EXCEPTION_CLEAR,
@@ -2337,6 +2343,7 @@ mod tests {
             unsafe extern "C" fn(*mut JniEnv) -> u8,
             env
         );
+        assert!(!runtime.has_exception().unwrap());
         assert_eq!(cleared, 0);
     }
 

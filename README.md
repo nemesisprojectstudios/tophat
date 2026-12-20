@@ -13,9 +13,10 @@ JNI/pseudo-Java runtime with synthetic dispatch tests and a Nightcap-compatible
 Android object graph. Opt-in local ELF dependency composition and an explicit
 `runtime initialize` live probe are implemented. The probe replays the payload
 constructors and runs the headless JNI startup sequence through app-bridge app
-start, V2 initialization, StartApp, Lua startup, and AppReady; the real Roblox
-2.749.1427 payload passed this check, including the Bionic `dl_iterate_phdr`
-bridge and destructor-safe pthread TLS cleanup.
+start, V2 initialization, task scheduler foreground, StartApp, Lua startup, and
+AppReady; the real Roblox 2.749.1427 payload passed this check, including the
+Bionic `dl_iterate_phdr` bridge and destructor-safe pthread TLS cleanup. Pending
+JNI exceptions are rejected after guest initialization and each startup call.
 Full guest lifecycle ownership and the remaining Roblox-specific host bridges
 remain pending. See [docs/roadmap.md](docs/roadmap.md).
 

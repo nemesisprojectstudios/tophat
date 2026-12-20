@@ -920,6 +920,7 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             guest.call_post_client_settings(&elf)?;
             guest.call_app_bridge_app_start(&elf)?;
             guest.call_app_bridge_init(&elf, &asset_path)?;
+            guest.call_task_scheduler_foreground(&elf)?;
             guest.call_start_app(&elf, &asset_path)?;
             guest.call_start_lua_app(&elf)?;
             guest.call_send_app_ready(&elf)?;
@@ -934,6 +935,7 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("post client settings: ok");
             println!("app bridge app start: ok");
             println!("app bridge init: ok");
+            println!("task scheduler foreground: ok");
             println!("app bridge start app: ok");
             println!("app bridge start lua app: ok");
             println!("app bridge send app ready: ok");
