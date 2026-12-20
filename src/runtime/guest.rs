@@ -13,6 +13,7 @@ use std::ffi::c_void;
 
 use crate::elfid::{DynamicSymbol, ElfFile, GUEST_ELF_MACHINE, PT_LOAD, SHN_ABS, SHN_UNDEF};
 
+use super::dependency::DependencySet;
 use super::elf_mapper::{ExecutableElf, RuntimeMetadata};
 use super::jni_ffi::JavaVm;
 use super::jni_runtime::JniRuntime;
@@ -36,6 +37,7 @@ pub struct InitializationReport {
 
 pub struct GuestLibrary {
     executable: ExecutableElf,
+    dependencies: DependencySet,
     jni: JniRuntime,
     machine: u16,
     executable_ranges: Vec<(u64, u64)>,
@@ -71,6 +73,7 @@ impl GuestLibrary {
         )?;
         Ok(GuestLibrary {
             executable,
+            dependencies: DependencySet::empty(),
             jni: JniRuntime::new()?,
             machine: elf.machine,
             executable_ranges,
@@ -110,6 +113,44 @@ impl GuestLibrary {
         Self::load_with_registry(elf, registry, host_atoi_matches_bionic, |name| {
             HostSymbolResolver.resolve(name)
         })
+    }
+
+    pub fn load_with_dependencies<F>(
+        elf: &ElfFile,
+        directory: &std::path::Path,
+        registry: &LinkerRegistry,
+        host_atoi_matches_bionic: bool,
+        mut host: F,
+    ) -> Result<GuestLibrary, String>
+    where
+        F: FnMut(&str) -> Option<usize>,
+    {
+        let dependencies = DependencySet::load(
+            elf,
+            directory,
+            registry,
+            host_atoi_matches_bionic,
+            &mut host,
+        )?;
+        let soname = elf.soname()?.unwrap_or_else(|| "libroblox.so".to_string());
+        let mut guest = Self::load_with_policy(
+            elf,
+            |name, _| {
+                if let Some(address) = dependencies.resolve_symbol(name) {
+                    return Ok(Some(address));
+                }
+                Ok(registry
+                    .resolve_symbol_with(&soname, name, host_atoi_matches_bionic, &mut host)
+                    .map(|address| address as u64))
+            },
+            ConstructorPolicy::Skip,
+        )?;
+        guest.dependencies = dependencies;
+        Ok(guest)
+    }
+
+    pub fn dependencies(&self) -> &DependencySet {
+        &self.dependencies
     }
 
     pub fn jni(&self) -> &JniRuntime {

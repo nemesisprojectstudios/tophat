@@ -57,6 +57,9 @@ pub mod bionic_stdio;
 pub mod bionic_sysconf;
 #[allow(dead_code)]
 pub mod command_line;
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[allow(dead_code)]
+pub mod dependency;
 #[allow(dead_code)]
 pub mod display_size;
 #[allow(dead_code)]

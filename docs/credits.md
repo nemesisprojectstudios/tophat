@@ -18,8 +18,9 @@ dependencies.
   media, system and fail-closed graphics stubs, runtime command-line parsing,
   ELF program-header and dynamic-table inspection,
   Android packed relocations, sparse/executable ELF loading, relocated runtime
-  metadata, the safe JNI class/method/thread, object/reference, field, array
-  and string contracts, JNI ABI layouts, the live host-side JNI callback
+  metadata, local ELF dependency-ordered mapping, the safe JNI
+  class/method/thread, object/reference, field, array and string contracts,
+  JNI ABI layouts, the live host-side JNI callback
   runtime and pseudo-Java dispatch, direct-buffer/critical-array adapters,
   Nightcap-compatible display/window size handoff, the non-sensitive Roblox
   JNI constant/singleton bridge, and Nightcap-compatible guest

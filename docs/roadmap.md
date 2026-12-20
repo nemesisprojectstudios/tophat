@@ -133,6 +133,14 @@ Ruststrap wherever possible.
   VM/environment table restoration afterward, and reverse finalization. A
   synthetic x86-64 guest verified the calls and deliberate table replacement;
   real Roblox code remains unexecuted pending live testing.
+- [x] Local ELF dependency composition (`src/runtime/dependency.rs`): map
+  regular local `DT_NEEDED` libraries dependency-first, resolve their exported
+  symbols into later mappings, retain filtered host/synthetic fallback for
+  system libraries, and reject cycles, links, unsafe names and incompatible
+  ELF identities. `GuestLibrary::load_with_dependencies` keeps this opt-in;
+  `tophat runtime initialize <library.so>` is the explicit live-test path and
+  calls only the default `JNI_OnLoad` startup policy. No real Roblox code was
+  executed during development.
 - [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
   opaque VM/environment/object/method/string handles, class and method
   interning, stable class/string storage, native-method registration,
@@ -170,8 +178,10 @@ Ruststrap wherever possible.
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without
   calling guest code. Import resolution, mapping and relocation pass for the
-  inspected payload. Initialization remains a separate explicit step while
-  guest JNI dispatch and the remaining host bridges are completed.
+  inspected payload. The opt-in dependency loader and explicit `runtime
+  initialize` command are implemented, but real initialization remains a
+  separate live-test step while guest JNI dispatch and the remaining host
+  bridges are completed.
 
 ## Milestone 3 — Android runtime (the hard part)
 

@@ -9,9 +9,10 @@ on an external launcher.
 foundations underway.** The crate includes verified APK/payload handling,
 runtime paths and activation, launch parsing, command-line parsing, linker
 policy, Bionic adapters, ELF dynamic/relocation inspection, and a headless
-JNI/pseudo-Java runtime with synthetic dispatch tests. Android runtime
-composition and Roblox-specific host bridges remain pending; see
-[docs/roadmap.md](docs/roadmap.md).
+JNI/pseudo-Java runtime with synthetic dispatch tests. Opt-in local ELF
+dependency composition and an explicit `runtime initialize` live-test command
+are implemented; real Roblox initialization and the remaining Roblox-specific
+host bridges remain pending. See [docs/roadmap.md](docs/roadmap.md).
 
 Sibling project: [Ruststrap](https://github.com/nemesisprojectstudios/Ruststrap),
 which drives Mocktail/Nightcap/Sober from the outside. Tophat reuses much of

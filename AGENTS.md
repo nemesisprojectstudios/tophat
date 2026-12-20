@@ -31,11 +31,14 @@ synthetic tests do not execute Roblox code. Nightcap-compatible display/window
 size handoff and a non-sensitive Roblox JNI bridge provide stable singleton
 Android objects, common constants, display dimensions and safe primitive
 results while preserving field/handler priority. Identity, attestation, audio,
-graphics and other unsupported calls remain fail-closed. `tophat runtime load`
-is an inspection-only map/relocate command and never calls `initialize`. The
-real Roblox payload currently passes import resolution, mapping and relocation;
-Android runtime composition and the remaining Roblox-specific JNI host bridges
-are still pending. The roadmap lives in `docs/roadmap.md`.
+graphics and other unsupported calls remain fail-closed. Local ELF dependencies
+are mapped dependency-first by the opt-in `GuestLibrary::load_with_dependencies`
+path, with cycle, link, path-traversal and ELF-identity checks. `tophat runtime
+load` remains inspection-only and never calls `initialize`; `tophat runtime
+initialize <library.so>` is the explicit live-test path for dependency mapping
+and `JNI_OnLoad`. The real Roblox payload currently passes import resolution,
+mapping and relocation, but real initialization and the remaining Roblox-specific
+JNI host bridges are still pending. The roadmap lives in `docs/roadmap.md`.
 
 ## Binding directives
 

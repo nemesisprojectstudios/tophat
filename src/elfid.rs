@@ -660,7 +660,7 @@ impl ElfFile {
             .map_err(|_| format!("{} is not a well-formed ELF object", self.display))
     }
 
-    fn dynamic_symbol_count(&self) -> Result<Option<usize>, String> {
+    pub fn dynamic_symbol_count(&self) -> Result<Option<usize>, String> {
         let symbol_size = if self.is_64 { 24 } else { 16 };
         for index in 0..self.section_count {
             let Some(header) = self.section_header(index) else {

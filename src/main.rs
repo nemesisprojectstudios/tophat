@@ -133,6 +133,8 @@ Usage:
   tophat runtime activate         Publish the active payload for the guest
   tophat runtime load <library.so>
                                   Map and relocate without calling guest code
+  tophat runtime initialize <library.so>
+                                  Explicit live test: map dependencies and call JNI_OnLoad
   tophat runtime launch-uri <uri> Parse a Roblox launch URI
   tophat runtime launch-game <json>
                                   Parse a WebView launchGame command
@@ -884,8 +886,35 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("constructors: {} (skipped)", metadata.initializers.len());
             Ok(())
         }
+        #[cfg(unix)]
+        Some("initialize") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: tophat runtime initialize <library.so>")?;
+            let elf = crate::elfid::ElfFile::open(std::path::Path::new(path))?;
+            let directory = std::path::Path::new(path)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let registry = runtime::linker::LinkerRegistry::new();
+            let mut guest = runtime::guest::GuestLibrary::load_with_dependencies(
+                &elf,
+                directory,
+                &registry,
+                true,
+                |name| runtime::linker::HostSymbolResolver.resolve(name),
+            )?;
+            let dependency_count = guest.dependencies().len();
+            let report = guest.initialize()?;
+            println!("library: {path}");
+            println!("dependencies: {dependency_count}");
+            println!("constructors run: {}", report.constructors_run);
+            println!("JNI version: {:#x}", report.jni_version);
+            Ok(())
+        }
         #[cfg(not(unix))]
-        Some("load") => Err("runtime load is unsupported on this platform".to_string()),
+        Some("load" | "initialize") => {
+            Err("runtime loading is unsupported on this platform".to_string())
+        }
         Some("launch-uri") => {
             let uri = args
                 .get(1)
@@ -915,7 +944,10 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("canonical: {}", request.canonical_json);
             Ok(())
         }
-        _ => Err("usage: tophat runtime paths|activate|load|launch-uri|launch-game".to_string()),
+        _ => Err(
+            "usage: tophat runtime paths|activate|load|initialize|launch-uri|launch-game"
+                .to_string(),
+        ),
     }
 }
 
