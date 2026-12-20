@@ -921,6 +921,8 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             guest.call_app_bridge_app_start(&elf)?;
             guest.call_app_bridge_init(&elf, &asset_path)?;
             guest.call_start_app(&elf, &asset_path)?;
+            guest.call_start_lua_app(&elf)?;
+            guest.call_send_app_ready(&elf)?;
             println!("library: {path}");
             println!("dependencies: {dependency_count}");
             println!("constructors run: {}", report.constructors_run);
@@ -933,6 +935,8 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("app bridge app start: ok");
             println!("app bridge init: ok");
             println!("app bridge start app: ok");
+            println!("app bridge start lua app: ok");
+            println!("app bridge send app ready: ok");
             let _ = std::io::Write::flush(&mut std::io::stdout());
             unsafe { libc::_exit(0) }
         }

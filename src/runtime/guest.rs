@@ -465,6 +465,40 @@ impl GuestLibrary {
         Ok(())
     }
 
+    pub fn call_start_lua_app(&mut self, elf: &ElfFile) -> Result<(), String> {
+        self.call_native_no_arg(
+            elf,
+            "Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeStartLuaAppDM",
+            "com/roblox/engine/jni/NativeGLInterface",
+        )
+    }
+
+    pub fn call_send_app_ready(&mut self, elf: &ElfFile) -> Result<(), String> {
+        let address = self
+            .resolve_symbol(
+                elf,
+                "Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeV2SendAppEventOnAppReady",
+            )?
+            .ok_or_else(|| "nativeAppBridgeV2SendAppEventOnAppReady symbol not found".to_string())?;
+        self.ensure_callable(address)?;
+        let class = self
+            .jni
+            .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
+        let env = self.jni.attach_current_thread()?;
+        let empty = self.jni.new_string_utf("")?;
+        let home = self.jni.new_string_utf("Home")?;
+        let function: unsafe extern "C" fn(
+            *mut JniEnv,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+        ) = unsafe { std::mem::transmute(address) };
+        unsafe { function(env, class.get() as *mut c_void, empty, empty, empty, home) };
+        Ok(())
+    }
+
     pub fn finalize(&mut self) -> Result<usize, String> {
         if !self.constructors_called {
             return Ok(0);
