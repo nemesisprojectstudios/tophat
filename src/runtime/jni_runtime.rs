@@ -2602,6 +2602,31 @@ mod tests {
             std::ptr::null()
         );
         assert_eq!(fallback, 42);
+        let long_signature = c"()J";
+        let long_getter = native_call!(
+            runtime,
+            GET_METHOD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            class,
+            getter_name.as_ptr(),
+            long_signature.as_ptr()
+        );
+        let long_fallback = native_call!(
+            runtime,
+            CALL_LONG_METHOD_A,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, *const JValue) -> i64,
+            env,
+            object,
+            long_getter,
+            std::ptr::null()
+        );
+        assert_eq!(long_fallback, 42);
 
         runtime
             .register_method_handler("example/Test", "answer", "()I", false, answer_handler)
@@ -3062,18 +3087,65 @@ fn named_field_value(
     }
 }
 
-fn field_value(value: FieldValue) -> JValue {
+fn integer_value(value: FieldValue) -> Option<i64> {
     match value {
-        FieldValue::Boolean(value) => JValue { z: value as u8 },
-        FieldValue::Byte(value) => JValue { b: value },
-        FieldValue::Char(value) => JValue { c: value },
-        FieldValue::Short(value) => JValue { s: value },
-        FieldValue::Int(value) => JValue { i: value },
-        FieldValue::Long(value) => JValue { j: value },
-        FieldValue::Float(value) => JValue { f: value },
-        FieldValue::Double(value) => JValue { d: value },
-        FieldValue::Object(value) => JValue {
-            l: value as *mut c_void,
+        FieldValue::Boolean(value) => Some(value as i64),
+        FieldValue::Byte(value) => Some(value as i64),
+        FieldValue::Char(value) => Some(value as i64),
+        FieldValue::Short(value) => Some(value as i64),
+        FieldValue::Int(value) => Some(value as i64),
+        FieldValue::Long(value) => Some(value),
+        FieldValue::Float(value) => Some(value as i64),
+        FieldValue::Double(value) => Some(value as i64),
+        FieldValue::Object(_) => None,
+    }
+}
+
+fn float_value(value: FieldValue) -> Option<f64> {
+    match value {
+        FieldValue::Boolean(value) => Some(value as u8 as f64),
+        FieldValue::Byte(value) => Some(value as f64),
+        FieldValue::Char(value) => Some(value as f64),
+        FieldValue::Short(value) => Some(value as f64),
+        FieldValue::Int(value) => Some(value as f64),
+        FieldValue::Long(value) => Some(value as f64),
+        FieldValue::Float(value) => Some(value as f64),
+        FieldValue::Double(value) => Some(value),
+        FieldValue::Object(_) => None,
+    }
+}
+
+fn field_value(value: FieldValue, kind: ParameterKind) -> JValue {
+    match kind {
+        ParameterKind::Boolean => JValue {
+            z: u8::from(integer_value(value).unwrap_or(0) != 0),
+        },
+        ParameterKind::Byte => JValue {
+            b: integer_value(value).unwrap_or(0) as i8,
+        },
+        ParameterKind::Char => JValue {
+            c: integer_value(value).unwrap_or(0) as u16,
+        },
+        ParameterKind::Short => JValue {
+            s: integer_value(value).unwrap_or(0) as i16,
+        },
+        ParameterKind::Int => JValue {
+            i: integer_value(value).unwrap_or(0) as i32,
+        },
+        ParameterKind::Long => JValue {
+            j: integer_value(value).unwrap_or(0),
+        },
+        ParameterKind::Float => JValue {
+            f: float_value(value).unwrap_or(0.0) as f32,
+        },
+        ParameterKind::Double => JValue {
+            d: float_value(value).unwrap_or(0.0),
+        },
+        ParameterKind::Object => match value {
+            FieldValue::Object(value) => JValue {
+                l: value as *mut c_void,
+            },
+            _ => JValue::zero(),
         },
     }
 }
@@ -3092,16 +3164,18 @@ fn dispatch_method(
     if let Some(handler) = method_handler(shared, method, is_static) {
         return unsafe { handler(env, receiver, args) };
     }
-    if return_kind(&signature).is_none() {
+    let Some(return_type) = return_kind(&signature) else {
         return JValue::zero();
-    }
+    };
     let value = shared.vm.lock().ok().and_then(|mut vm| {
         if let Some(value) = named_field_value(&vm, receiver, is_static, &name) {
             return Some(value);
         }
         super::jni_roblox::method_result(&mut vm, &name, &signature, is_static)
     });
-    value.map(field_value).unwrap_or_else(JValue::zero)
+    value
+        .map(|value| field_value(value, return_type))
+        .unwrap_or_else(JValue::zero)
 }
 
 fn dispatch_new_object(
