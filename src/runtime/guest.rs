@@ -257,22 +257,57 @@ impl GuestLibrary {
         })
     }
 
-    pub fn call_game_global_init(&mut self, elf: &ElfFile) -> Result<(), String> {
+    fn call_native_no_arg(
+        &mut self,
+        elf: &ElfFile,
+        symbol: &str,
+        class_name: &str,
+    ) -> Result<(), String> {
         let address = self
-            .resolve_symbol(
-                elf,
-                "Java_com_roblox_engine_jni_NativeGLInterface_nativeGameGlobalInit",
-            )?
-            .ok_or_else(|| "nativeGameGlobalInit symbol not found".to_string())?;
+            .resolve_symbol(elf, symbol)?
+            .ok_or_else(|| format!("{symbol} symbol not found"))?;
         self.ensure_callable(address)?;
-        let class = self
-            .jni
-            .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
+        let class = self.jni.class_handle(class_name)?;
         let env = self.jni.attach_current_thread()?;
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void) };
         Ok(())
+    }
+
+    pub fn call_set_asset_path(&mut self, elf: &ElfFile, path: &str) -> Result<(), String> {
+        let address = self
+            .resolve_symbol(
+                elf,
+                "Java_com_roblox_client_startup_MainGameActivity_nativeSetAssetPath",
+            )?
+            .ok_or_else(|| "nativeSetAssetPath symbol not found".to_string())?;
+        self.ensure_callable(address)?;
+        let class = self
+            .jni
+            .class_handle("com/roblox/client/startup/MainGameActivity")?;
+        let env = self.jni.attach_current_thread()?;
+        let path = self.jni.new_string_utf(path)?;
+        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
+            unsafe { std::mem::transmute(address) };
+        unsafe { function(env, class.get() as *mut c_void, path) };
+        Ok(())
+    }
+
+    pub fn call_game_global_init(&mut self, elf: &ElfFile) -> Result<(), String> {
+        self.call_native_no_arg(
+            elf,
+            "Java_com_roblox_engine_jni_NativeGLInterface_nativeGameGlobalInit",
+            "com/roblox/engine/jni/NativeGLInterface",
+        )
+    }
+
+    pub fn call_update_adapter_init(&mut self, elf: &ElfFile) -> Result<(), String> {
+        self.call_native_no_arg(
+            elf,
+            "Java_com_roblox_engine_jni_NativeGLInterface_nativeUpdateAdapterInit",
+            "com/roblox/engine/jni/NativeGLInterface",
+        )
     }
 
     pub fn call_init_client_settings(&mut self, elf: &ElfFile) -> Result<i32, String> {
@@ -324,6 +359,37 @@ impl GuestLibrary {
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, exit_info_list) };
+        Ok(())
+    }
+
+    pub fn call_app_bridge_init(&mut self, elf: &ElfFile, asset_path: &str) -> Result<(), String> {
+        let address = self
+            .resolve_symbol(
+                elf,
+                "Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeV2InitWithParams",
+            )?
+            .ok_or_else(|| "nativeAppBridgeV2InitWithParams symbol not found".to_string())?;
+        self.ensure_callable(address)?;
+        let class = self
+            .jni
+            .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
+        let env = self.jni.attach_current_thread()?;
+        let settings_json = std::env::var("MOCKTAIL_CLIENT_SETTINGS_JSON")
+            .unwrap_or_else(|_| SAFE_CLIENT_SETTINGS.to_string());
+        let fast_flags =
+            std::env::var("MOCKTAIL_FAST_FLAGS_JSON").unwrap_or_else(|_| "{}".to_string());
+        let app_params = std::env::var("MOCKTAIL_APP_PARAMS_JSON")
+            .unwrap_or_else(|_| "{\"launchMode\":\"headless\",\"placeId\":0}".to_string());
+        let params = self.jni.app_bridge_init_params(
+            &settings_json,
+            &fast_flags,
+            &app_params,
+            asset_path,
+            true,
+        )?;
+        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
+            unsafe { std::mem::transmute(address) };
+        unsafe { function(env, class.get() as *mut c_void, params) };
         Ok(())
     }
 

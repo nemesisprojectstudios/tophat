@@ -316,9 +316,167 @@ pub fn ensure_android_object_graph(vm: &mut Vm) -> Result<(), String> {
     Ok(())
 }
 
+pub fn ensure_app_bridge_init_params(
+    vm: &mut Vm,
+    client_settings: &str,
+    fast_flags: &str,
+    app_params: &str,
+    asset_path: &str,
+    headless: bool,
+) -> Result<JObjectHandle, String> {
+    const CLASS: &str = "com/roblox/engine/jni/autovalue/InitParams";
+    const PLATFORM_CLASS: &str = "com/roblox/engine/jni/model/PlatformParams";
+    let class = vm.class_handle(CLASS);
+    let params = vm
+        .allocate_object(class)
+        .map_err(|_| "cannot allocate InitParams".to_string())?;
+
+    macro_rules! set {
+        ($field:expr, $value:expr) => {
+            vm.set_instance_field_named(params.get(), CLASS, $field, $value)
+                .map_err(|_| format!("cannot initialize InitParams.{}", $field))?
+        };
+    }
+    let platform = vm
+        .singleton_object(PLATFORM_CLASS)
+        .ok_or_else(|| "cannot allocate PlatformParams".to_string())?;
+    macro_rules! set_platform {
+        ($field:expr, $value:expr) => {
+            vm.set_instance_field_named(platform.get(), PLATFORM_CLASS, $field, $value)
+                .map_err(|_| format!("cannot initialize PlatformParams.{}", $field))?
+        };
+    }
+
+    let surface = vm
+        .singleton_object("android/view/Surface")
+        .ok_or_else(|| "cannot allocate Surface".to_string())?;
+    let display = display_size::display_size();
+    let device_name =
+        std::env::var("MOCKTAIL_DEVICE_NAME").unwrap_or_else(|_| "Mocktail Headless".to_string());
+    set_platform!("surface", FieldValue::Object(surface.get()));
+    set_platform!("width", FieldValue::Int(display.width));
+    set_platform!("height", FieldValue::Int(display.height));
+    set_platform!("screenWidth", FieldValue::Int(display.width));
+    set_platform!("screenHeight", FieldValue::Int(display.height));
+    set_platform!("densityDpi", FieldValue::Int(160));
+    set_platform!("dpiScale", FieldValue::Float(1.0));
+    set_platform!("headless", FieldValue::Boolean(headless));
+    set_platform!("isHeadless", FieldValue::Boolean(headless));
+    set_platform!("isKeyboardDevice", FieldValue::Boolean(false));
+    set_platform!("isMouseDevice", FieldValue::Boolean(false));
+    set_platform!("isTouchDevice", FieldValue::Boolean(false));
+    for (field, value) in [
+        ("platform", "Android"),
+        ("deviceName", device_name.as_str()),
+        ("locale", "en_us"),
+        ("assetFolderPath", asset_path),
+    ] {
+        let value = vm.new_string_utf(value.as_bytes());
+        set_platform!(field, FieldValue::Object(value.get()));
+    }
+    set!("platformParams", FieldValue::Object(platform.get()));
+    set!("deviceParams", FieldValue::Object(0));
+
+    let objects = [
+        ("activity", "com/roblox/client/RobloxActivity"),
+        ("robloxActivity", "com/roblox/client/RobloxActivity"),
+        ("mainActivity", "com/roblox/client/RobloxActivity"),
+        ("vrContext", "com/roblox/client/RobloxActivity"),
+        ("context", "android/content/Context"),
+        ("applicationContext", "android/content/Context"),
+        ("assetManager", "android/content/res/AssetManager"),
+        ("assets", "android/content/res/AssetManager"),
+        ("resources", "android/content/res/Resources"),
+        ("classLoader", "java/lang/ClassLoader"),
+        ("packageManager", "android/content/pm/PackageManager"),
+        ("window", "android/view/Window"),
+        ("display", "android/view/Display"),
+        ("surface", "android/view/Surface"),
+        ("surfaceHolder", "android/view/SurfaceHolder"),
+        ("view", "android/view/View"),
+        ("decorView", "android/view/View"),
+        ("rootView", "android/view/View"),
+    ];
+    for (field, class_name) in objects {
+        let target = vm
+            .singleton_object(class_name)
+            .ok_or_else(|| format!("cannot allocate {class_name}"))?;
+        set!(field, FieldValue::Object(target.get()));
+    }
+
+    let app_version =
+        std::env::var("MOCKTAIL_ROBLOX_VERSION").unwrap_or_else(|_| "unknown".to_string());
+    let strings = [
+        ("baseURL", "https://www.roblox.com"),
+        ("userAgent", "Roblox/unknown (Linux; Android 33; Mocktail)"),
+        ("buildVariant", "googleProdRelease"),
+        ("packageName", "com.roblox.client"),
+        ("platformName", "Android"),
+        ("appVersion", app_version.as_str()),
+        ("deviceName", device_name.as_str()),
+        ("locale", "en_us"),
+        ("clientSettingsJson", client_settings),
+        ("clientSettings", client_settings),
+        ("fastFlagsJson", fast_flags),
+        ("fastFlags", fast_flags),
+        ("appParamsJson", app_params),
+        ("appParams", app_params),
+        ("launchParams", app_params),
+        ("assetPath", asset_path),
+    ];
+    for (field, value) in strings {
+        let value = vm.new_string_utf(value.as_bytes());
+        set!(field, FieldValue::Object(value.get()));
+    }
+
+    for (field, value) in [
+        ("isTablet", FieldValue::Boolean(false)),
+        ("isPotato", FieldValue::Boolean(false)),
+        ("isVrDevice", FieldValue::Boolean(false)),
+        ("screenWidth", FieldValue::Int(display.width)),
+        ("screenHeight", FieldValue::Int(display.height)),
+        ("densityDpi", FieldValue::Int(160)),
+        ("sdkVersion", FieldValue::Int(33)),
+        ("headless", FieldValue::Boolean(headless)),
+        ("isHeadless", FieldValue::Boolean(headless)),
+        ("isFirstInstall", FieldValue::Boolean(false)),
+        ("isLowMemoryDevice", FieldValue::Boolean(false)),
+    ] {
+        set!(field, value);
+    }
+    Ok(params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_bridge_params_include_platform_and_settings_state() {
+        let mut vm = Vm::new();
+        ensure_android_object_graph(&mut vm).unwrap();
+        let params = ensure_app_bridge_init_params(
+            &mut vm,
+            "{\"settings\":true}",
+            "{}",
+            "{\"launchMode\":\"headless\"}",
+            "/tmp/assets/content",
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            vm.instance_field_named(params.get(), "platformParams"),
+            Some(FieldValue::Object(value)) if value != 0
+        ));
+        assert_eq!(
+            vm.instance_field_named(params.get(), "headless"),
+            Some(FieldValue::Boolean(true))
+        );
+        assert!(matches!(
+            vm.instance_field_named(params.get(), "assetPath"),
+            Some(FieldValue::Object(value)) if value != 0
+        ));
+    }
 
     #[test]
     fn graph_links_and_display_fields_are_available_by_name() {

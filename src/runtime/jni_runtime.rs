@@ -197,6 +197,26 @@ impl JniRuntime {
             .map_err(|code| format!("cannot allocate {class_name}: {code}"))
     }
 
+    pub fn app_bridge_init_params(
+        &self,
+        client_settings: &str,
+        fast_flags: &str,
+        app_params: &str,
+        asset_path: &str,
+        headless: bool,
+    ) -> Result<*mut c_void, String> {
+        let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        super::jni_roblox_graph::ensure_app_bridge_init_params(
+            &mut vm,
+            client_settings,
+            fast_flags,
+            app_params,
+            asset_path,
+            headless,
+        )
+        .map(|object| object.get() as *mut c_void)
+    }
+
     pub fn restore_functions(&self) -> Result<(), String> {
         restore_shared(&self.shared)
     }

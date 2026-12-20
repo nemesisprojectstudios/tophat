@@ -296,7 +296,12 @@ pub fn method_result_with_args(
                     "/data/user/0/com.roblox.client/files"
                 }
                 "getString" | "optString" | "getProperty" | "getText" | "getCurrentText"
-                | "getPlaceholder" | "getHint" | "getLastRaw" => "",
+                | "getPlaceholder" | "getHint" | "getLastRaw" | "getUsername"
+                | "getDisplayName" | "getAlternateName" | "getLastLoggedInUser" => "",
+                "getLastLoggedInUserId" => "0",
+                "getPlatformName" => "Android",
+                "getFilesDir" => "/data/user/0/com.roblox.client/files",
+                "getPublicIPv4Addresseses" => "127.0.0.1",
                 _ => return object_result(vm, name, is_static),
             };
             return string_result(vm, value);
@@ -383,7 +388,17 @@ mod tests {
         let repeated = method_result(&mut vm, "getSurface", "()Landroid/view/Surface;", false)
             .expect("repeated surface");
         assert_eq!(surface, repeated);
-        assert!(method_result(&mut vm, "getUsername", "()Ljava/lang/String;", false).is_none());
+        let username = method_result(&mut vm, "getUsername", "()Ljava/lang/String;", false)
+            .expect("guest username");
+        let FieldValue::Object(username) = username else {
+            panic!("guest username must be an object");
+        };
+        let ResolvedHandle::String(username) =
+            vm.resolve_handle(username).expect("username handle")
+        else {
+            panic!("guest username must be a string");
+        };
+        assert_eq!(vm.string(username).expect("username").utf8(), "");
     }
 
     #[test]
