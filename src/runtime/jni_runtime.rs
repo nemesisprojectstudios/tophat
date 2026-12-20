@@ -130,8 +130,10 @@ impl JniRuntime {
         install_native_callbacks(&mut native_table)?;
         let mut invoke_table = JniInvokeInterface::zeroed();
         install_invoke_callbacks(&mut invoke_table)?;
+        let mut vm = Vm::new();
+        super::jni_roblox_graph::ensure_android_object_graph(&mut vm)?;
         let mut shared = Arc::new(JniShared {
-            vm: Mutex::new(Vm::new()),
+            vm: Mutex::new(vm),
             native_table,
             invoke_table,
             java_vm: UnsafeCell::new(JavaVm {

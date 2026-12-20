@@ -174,6 +174,13 @@ Ruststrap wherever possible.
   identity, attestation, audio, graphics and unsupported calls remain
   fail-closed. Synthetic tests cover constants, singleton identity and display
   results without executing Roblox code.
+- [x] Pseudo-Java Android object graph (`src/runtime/jni_roblox_graph.rs`):
+  initialize Nightcap's context/activity/window/surface/package/display links
+  and non-sensitive scalar/string state once per JNI VM. Named instance and
+  static field storage in `src/runtime/jnivm.rs` lets normal field IDs retrieve
+  those values across object signatures while preserving primitive type checks.
+  Identity, attestation, audio and graphics fields remain unset. Synthetic
+  tests cover graph links, field-ID lookup and display values.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without
@@ -192,8 +199,9 @@ Incremental ports, each behind tests and benchmarks:
    large-file, stdio, errno, fortify, locale, path, pthread, signal and
    host-libc adapters plus filtered registry resolution are implemented)
 3. [ ] JNI dispatch surface the client touches (generic safe model, ABI
-   layouts, host callbacks, dispatch and the non-sensitive Roblox bridge are
-   implemented; identity/attestation and remaining host bridges are pending)
+   layouts, host callbacks, dispatch, the non-sensitive Roblox bridge and
+   Android object graph are implemented; identity/attestation and remaining
+   host bridges are pending)
 4. [ ] ELF entry-point and initialization composition for `libroblox.so`
    (guest startup and synthetic calls are implemented; real payload validation
    and the remaining runtime bridges are pending)

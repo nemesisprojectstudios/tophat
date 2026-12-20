@@ -30,8 +30,11 @@ Nightcap's default constructor skip, explicit replay/finalization, validated
 synthetic tests do not execute Roblox code. Nightcap-compatible display/window
 size handoff and a non-sensitive Roblox JNI bridge provide stable singleton
 Android objects, common constants, display dimensions and safe primitive
-results while preserving field/handler priority. Identity, attestation, audio,
-graphics and other unsupported calls remain fail-closed. Local ELF dependencies
+results while preserving field/handler priority. Named instance/static fields
+and an eager Nightcap-compatible Android object graph provide stable context,
+window, surface, package and display relationships without signature-specific
+duplicates. Identity, attestation, audio, graphics and other unsupported calls
+remain fail-closed. Local ELF dependencies
 are mapped dependency-first by the opt-in `GuestLibrary::load_with_dependencies`
 path, with cycle, link, path-traversal and ELF-identity checks. `tophat runtime
 load` remains inspection-only and never calls `initialize`; `tophat runtime

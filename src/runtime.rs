@@ -78,6 +78,9 @@ pub mod guest;
 pub mod jni_ffi;
 #[allow(dead_code)]
 pub mod jni_roblox;
+#[cfg(target_pointer_width = "64")]
+#[allow(dead_code)]
+pub mod jni_roblox_graph;
 #[allow(dead_code)]
 pub mod jni_runtime;
 #[allow(dead_code)]

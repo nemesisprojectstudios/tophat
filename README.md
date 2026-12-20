@@ -9,8 +9,9 @@ on an external launcher.
 foundations underway.** The crate includes verified APK/payload handling,
 runtime paths and activation, launch parsing, command-line parsing, linker
 policy, Bionic adapters, ELF dynamic/relocation inspection, and a headless
-JNI/pseudo-Java runtime with synthetic dispatch tests. Opt-in local ELF
-dependency composition and an explicit `runtime initialize` live-test command
+JNI/pseudo-Java runtime with synthetic dispatch tests and a Nightcap-compatible
+Android object graph. Opt-in local ELF dependency composition and an explicit
+`runtime initialize` live-test command
 are implemented; real Roblox initialization and the remaining Roblox-specific
 host bridges remain pending. See [docs/roadmap.md](docs/roadmap.md).
 

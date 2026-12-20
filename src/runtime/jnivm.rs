@@ -215,6 +215,8 @@ pub struct Vm {
     fields: HashMap<JFieldId, FieldDescriptor>,
     field_keys: HashMap<(String, String, String, bool), JFieldId>,
     static_fields: HashMap<JFieldId, FieldValue>,
+    named_fields: HashMap<(String, String), FieldValue>,
+    named_static_fields: HashMap<(String, String), FieldValue>,
     pending_exception: Option<JObjectHandle>,
     attachments: HashMap<ThreadId, JniEnvHandle>,
 }
@@ -236,6 +238,8 @@ impl Vm {
             fields: HashMap::new(),
             field_keys: HashMap::new(),
             static_fields: HashMap::new(),
+            named_fields: HashMap::new(),
+            named_static_fields: HashMap::new(),
             pending_exception: None,
             attachments: HashMap::new(),
         }
@@ -553,25 +557,64 @@ impl Vm {
 
     pub fn instance_field(&self, raw: u64, field: JFieldId) -> Option<FieldValue> {
         let (object, descriptor) = self.field_object(raw, field)?;
-        Some(
-            self.objects
-                .get(&object)?
-                .fields
-                .get(&field)
-                .copied()
-                .unwrap_or_else(|| FieldValue::for_signature(&descriptor.signature)),
-        )
+        let default = FieldValue::for_signature(&descriptor.signature);
+        if let Some(value) = self
+            .named_fields
+            .get(&(descriptor.class_name.clone(), descriptor.name.clone()))
+            .filter(|value| std::mem::discriminant(*value) == std::mem::discriminant(&default))
+        {
+            return Some(*value);
+        }
+        if let Some(value) = self.objects.get(&object)?.fields.get(&field) {
+            return Some(*value);
+        }
+        Some(default)
     }
 
     pub fn instance_field_named(&self, raw: u64, name: &str) -> Option<FieldValue> {
         let ResolvedHandle::Object(object) = self.resolve_handle(raw)? else {
             return None;
         };
-        let class_name = self.class_name(self.objects.get(&object)?.class)?;
+        let class_name = self
+            .class_name(self.objects.get(&object)?.class)?
+            .to_string();
+        if let Some(value) = self
+            .named_fields
+            .get(&(class_name.clone(), name.to_string()))
+        {
+            return Some(*value);
+        }
         let field = self.fields.iter().find(|(_, descriptor)| {
             !descriptor.is_static && descriptor.class_name == class_name && descriptor.name == name
         })?;
         self.instance_field(raw, *field.0)
+    }
+
+    pub fn set_instance_field_named(
+        &mut self,
+        raw: u64,
+        class_name: &str,
+        name: &str,
+        value: FieldValue,
+    ) -> Result<(), i32> {
+        let ResolvedHandle::Object(object) = self.resolve_handle(raw).ok_or(JNI_EINVAL)? else {
+            return Err(JNI_EINVAL);
+        };
+        let actual_class = self
+            .class_name(self.objects.get(&object).ok_or(JNI_EINVAL)?.class)
+            .ok_or(JNI_EINVAL)?
+            .to_string();
+        if actual_class != class_name {
+            return Err(JNI_EINVAL);
+        }
+        if let FieldValue::Object(target) = value {
+            if target != 0 && self.resolve_handle(target).is_none() {
+                return Err(JNI_EINVAL);
+            }
+        }
+        self.named_fields
+            .insert((class_name.to_string(), name.to_string()), value);
+        Ok(())
     }
 
     pub fn set_instance_field(
@@ -602,6 +645,8 @@ impl Vm {
             .ok_or(JNI_EINVAL)?
             .fields
             .insert(field, value);
+        self.named_fields
+            .insert((descriptor.class_name, descriptor.name), value);
         Ok(())
     }
 
@@ -622,23 +667,60 @@ impl Vm {
 
     pub fn static_field(&self, class: u64, field: JFieldId) -> Option<FieldValue> {
         let (_, descriptor) = self.static_field_parts(class, field)?;
-        Some(
-            self.static_fields
-                .get(&field)
-                .copied()
-                .unwrap_or_else(|| FieldValue::for_signature(&descriptor.signature)),
-        )
+        let default = FieldValue::for_signature(&descriptor.signature);
+        if let Some(value) = self
+            .named_static_fields
+            .get(&(descriptor.class_name.clone(), descriptor.name.clone()))
+            .filter(|value| std::mem::discriminant(*value) == std::mem::discriminant(&default))
+        {
+            return Some(*value);
+        }
+        if let Some(value) = self.static_fields.get(&field) {
+            return Some(*value);
+        }
+        Some(default)
     }
 
     pub fn static_field_named(&self, class: u64, name: &str) -> Option<FieldValue> {
         let ResolvedHandle::Class(class_handle) = self.resolve_handle(class)? else {
             return None;
         };
-        let class_name = self.class_name(class_handle)?;
+        let class_name = self.class_name(class_handle)?.to_string();
+        if let Some(value) = self
+            .named_static_fields
+            .get(&(class_name.clone(), name.to_string()))
+        {
+            return Some(*value);
+        }
         let field = self.fields.iter().find(|(_, descriptor)| {
             descriptor.is_static && descriptor.class_name == class_name && descriptor.name == name
         })?;
         self.static_field(class, *field.0)
+    }
+
+    pub fn set_static_field_named(
+        &mut self,
+        class: u64,
+        class_name: &str,
+        name: &str,
+        value: FieldValue,
+    ) -> Result<(), i32> {
+        let ResolvedHandle::Class(class_handle) = self.resolve_handle(class).ok_or(JNI_EINVAL)?
+        else {
+            return Err(JNI_EINVAL);
+        };
+        let actual_class = self.class_name(class_handle).ok_or(JNI_EINVAL)?.to_string();
+        if actual_class != class_name {
+            return Err(JNI_EINVAL);
+        }
+        if let FieldValue::Object(target) = value {
+            if target != 0 && self.resolve_handle(target).is_none() {
+                return Err(JNI_EINVAL);
+            }
+        }
+        self.named_static_fields
+            .insert((class_name.to_string(), name.to_string()), value);
+        Ok(())
     }
 
     pub fn set_static_field(
@@ -662,6 +744,8 @@ impl Vm {
             return Err(JNI_EINVAL);
         }
         self.static_fields.insert(field, value);
+        self.named_static_fields
+            .insert((descriptor.class_name, descriptor.name), value);
         Ok(())
     }
 
@@ -904,6 +988,47 @@ mod tests {
         assert!(vm
             .set_object_array_element(bytes.get(), 0, object.get())
             .is_err());
+    }
+
+    #[test]
+    fn named_fields_survive_field_id_lookup_without_losing_types() {
+        let mut vm = Vm::new();
+        let class = vm.class_handle("example/Named");
+        let object = vm.allocate_object(class).unwrap();
+        vm.set_instance_field_named(
+            object.get(),
+            "example/Named",
+            "value",
+            FieldValue::Object(object.get()),
+        )
+        .unwrap();
+        let object_field = vm
+            .field_id("example/Named", "value", "Ljava/lang/String;", false)
+            .unwrap();
+        assert_eq!(
+            vm.instance_field(object.get(), object_field),
+            Some(FieldValue::Object(object.get()))
+        );
+        assert_eq!(
+            vm.instance_field_named(object.get(), "value"),
+            Some(FieldValue::Object(object.get()))
+        );
+
+        vm.set_instance_field_named(object.get(), "example/Named", "count", FieldValue::Int(9))
+            .unwrap();
+        let wrong_width = vm.field_id("example/Named", "count", "J", false).unwrap();
+        assert_eq!(
+            vm.instance_field(object.get(), wrong_width),
+            Some(FieldValue::Long(0))
+        );
+
+        vm.set_static_field_named(class.get(), "example/Named", "answer", FieldValue::Int(7))
+            .unwrap();
+        let static_field = vm.field_id("example/Named", "answer", "I", true).unwrap();
+        assert_eq!(
+            vm.static_field(class.get(), static_field),
+            Some(FieldValue::Int(7))
+        );
     }
 
     #[test]
