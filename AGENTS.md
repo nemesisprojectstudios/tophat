@@ -43,8 +43,8 @@ are mapped dependency-first by the opt-in `GuestLibrary::load_with_dependencies`
 path, with cycle, link, path-traversal and ELF-identity checks. `tophat runtime
 load` remains inspection-only and never calls `initialize`; `tophat runtime
 initialize <library.so>` is the explicit live-test path for dependency mapping,
-constructor replay and the headless startup sequence through app-bridge V2
-initialization. The real Roblox 2.749.1427 payload passes this probe (2,361
+constructor replay and the headless startup sequence through app-bridge app
+start and V2 initialization. The real Roblox 2.749.1427 payload passes this probe (2,361
 constructors and JNI 1.6), including its Bionic `dl_iterate_phdr` bridge and
 destructor-safe pthread TLS cleanup. The
 probe exits immediately after reporting because guest `atexit` ownership is not

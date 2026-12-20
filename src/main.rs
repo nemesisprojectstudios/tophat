@@ -918,6 +918,7 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             guest.call_update_adapter_init(&elf)?;
             let settings_result = guest.call_init_client_settings(&elf)?;
             guest.call_post_client_settings(&elf)?;
+            guest.call_app_bridge_app_start(&elf)?;
             guest.call_app_bridge_init(&elf, &asset_path)?;
             println!("library: {path}");
             println!("dependencies: {dependency_count}");
@@ -928,6 +929,7 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("update adapter init: ok");
             println!("init client settings: {settings_result}");
             println!("post client settings: ok");
+            println!("app bridge app start: ok");
             println!("app bridge init: ok");
             let _ = std::io::Write::flush(&mut std::io::stdout());
             unsafe { libc::_exit(0) }

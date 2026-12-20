@@ -133,8 +133,8 @@ Ruststrap wherever possible.
   VM/environment table restoration afterward, and reverse finalization. A
   synthetic x86-64 guest verified the calls and deliberate table replacement.
   The explicit live probe replays constructors and runs asset-path setup, global
-  and adapter init, client settings init, post-client settings and app-bridge V2
-  initialization for the real Roblox 2.749.1427 payload; `JNI_OnLoad` returned
+  and adapter init, client settings init, post-client settings, app-bridge app
+  start and V2 initialization for the real Roblox 2.749.1427 payload; `JNI_OnLoad` returned
   JNI 1.6. Pthread key cleanup supports destructor-time key access without
   re-entering destroyed Rust TLS. The probe exits immediately after reporting
   because guest `atexit` ownership is not implemented yet.
@@ -202,8 +202,8 @@ Ruststrap wherever possible.
   calling guest code. Import resolution, mapping and relocation pass for the
   inspected payload. The opt-in dependency loader and explicit `runtime
   initialize` command replays constructors and completes the headless startup
-  sequence through app-bridge V2 initialization on the real payload; full guest
-  lifecycle ownership, guest JNI dispatch and the remaining host bridges are
+  sequence through app-bridge app start and V2 initialization on the real payload;
+  full guest lifecycle ownership, guest JNI dispatch and the remaining host bridges are
   still being completed.
 
 ## Milestone 3 — Android runtime (the hard part)

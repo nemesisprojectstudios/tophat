@@ -393,6 +393,57 @@ impl GuestLibrary {
         Ok(())
     }
 
+    pub fn call_app_bridge_app_start(&mut self, elf: &ElfFile) -> Result<(), String> {
+        let address = self
+            .resolve_symbol(
+                elf,
+                "Java_com_roblox_engine_jni_NativeAppBridgeInterface_nativeAppBridgeAppStart__Ljava_lang_String_2Ljava_lang_String_2ZLjava_lang_String_2Ljava_lang_String_2Ljava_lang_String_2",
+            )?
+            .ok_or_else(|| "nativeAppBridgeAppStart symbol not found".to_string())?;
+        self.ensure_callable(address)?;
+        let class = self
+            .jni
+            .class_handle("com/roblox/engine/jni/NativeAppBridgeInterface")?;
+        let env = self.jni.attach_current_thread()?;
+        let base_url = self.jni.new_string_utf("https://www.roblox.com/")?;
+        let user_agent =
+            self.jni
+                .new_string_utf(&std::env::var("MOCKTAIL_USER_AGENT").unwrap_or_else(|_| {
+                    "Roblox/unknown (Linux; Android 33; Mocktail)".to_string()
+                }))?;
+        let android_id = self.jni.new_string_utf(
+            &std::env::var("MOCKTAIL_ANDROID_ID")
+                .unwrap_or_else(|_| "0000000000000000".to_string()),
+        )?;
+        let launch_source = self.jni.new_string_utf(
+            &std::env::var("MOCKTAIL_LAUNCH_SOURCE").unwrap_or_else(|_| "AppAndroidV".to_string()),
+        )?;
+        let empty = self.jni.new_string_utf("")?;
+        let function: unsafe extern "C" fn(
+            *mut JniEnv,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            u8,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+        ) = unsafe { std::mem::transmute(address) };
+        unsafe {
+            function(
+                env,
+                class.get() as *mut c_void,
+                base_url,
+                user_agent,
+                0,
+                android_id,
+                launch_source,
+                empty,
+            )
+        };
+        Ok(())
+    }
+
     pub fn finalize(&mut self) -> Result<usize, String> {
         if !self.constructors_called {
             return Ok(0);
