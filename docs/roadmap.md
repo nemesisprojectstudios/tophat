@@ -171,9 +171,12 @@ Ruststrap wherever possible.
   window/configuration stubs, and provide stable pseudo-Java singleton objects,
   common package/URL/locale constants, display dimensions and safe primitive
   results. Existing field values and registered handlers retain priority;
-  identity, attestation, audio, graphics and unsupported calls remain
-  fail-closed. Synthetic tests cover constants, singleton identity and display
-  results without executing Roblox code.
+  exact-signature argument handling covers service selection, feature queries,
+  identity hashes, native-helper lookup and dialog IDs, and numeric getter
+  results are coerced to the JNI return type. Identity, attestation, audio,
+  graphics and unsupported calls remain fail-closed. Synthetic tests cover
+  constants, singleton identity, display results and stateful argument handling
+  without executing Roblox code.
 - [x] Pseudo-Java Android object graph (`src/runtime/jni_roblox_graph.rs`):
   initialize Nightcap's context/activity/window/surface/package/display links
   and non-sensitive scalar/string state once per JNI VM. Named instance and

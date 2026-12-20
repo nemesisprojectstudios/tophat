@@ -3171,7 +3171,14 @@ fn dispatch_method(
         if let Some(value) = named_field_value(&vm, receiver, is_static, &name) {
             return Some(value);
         }
-        super::jni_roblox::method_result(&mut vm, &name, &signature, is_static)
+        super::jni_roblox::method_result_with_args(
+            &mut vm,
+            &name,
+            &signature,
+            is_static,
+            receiver as u64,
+            args,
+        )
     });
     value
         .map(|value| field_value(value, return_type))

@@ -10,11 +10,35 @@ use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::display_size;
-use super::jnivm::{FieldValue, JObjectHandle, Vm};
+use super::jni_ffi::JValue;
+use super::jnivm::{FieldValue, JObjectHandle, ResolvedHandle, Vm};
 
 fn result_type(signature: &str) -> Option<&str> {
     let end = signature.find(')')?;
     Some(&signature[end + 1..])
+}
+
+fn string_argument(vm: &Vm, args: *const JValue) -> Option<String> {
+    if args.is_null() {
+        return None;
+    }
+    let raw = unsafe { (*args).l as u64 };
+    let ResolvedHandle::String(string) = vm.resolve_handle(raw)? else {
+        return None;
+    };
+    Some(vm.string(string)?.utf8())
+}
+
+fn object_argument(args: *const JValue) -> Option<u64> {
+    if args.is_null() {
+        return None;
+    }
+    Some(unsafe { (*args).l as u64 })
+}
+
+fn receiver_class(vm: &Vm, receiver: u64) -> Option<String> {
+    let class = vm.object_class(receiver)?;
+    Some(vm.class_name(class)?.to_string())
 }
 
 fn string_result(vm: &mut Vm, value: &str) -> Option<FieldValue> {
@@ -96,7 +120,7 @@ fn object_class(name: &str, is_static: bool) -> Option<&'static str> {
         "getApplicationInfo" => Some("android/content/pm/ApplicationInfo"),
         "getPackageInfo" => Some("android/content/pm/PackageInfo"),
         "getWindow" => Some("android/view/Window"),
-        "getWindowManager" | "getSystemService" => Some("android/view/WindowManager"),
+        "getWindowManager" => Some("android/view/WindowManager"),
         "getDefaultDisplay" | "getDisplay" => Some("android/view/Display"),
         "getDecorView" | "getRootView" => Some("android/view/View"),
         "getHolder" => Some("android/view/SurfaceHolder"),
@@ -131,15 +155,132 @@ fn nano_time() -> i64 {
     START.get_or_init(Instant::now).elapsed().as_nanos() as i64
 }
 
+fn native_helper_result(vm: &mut Vm, receiver: u64) -> Option<FieldValue> {
+    if receiver == 0 {
+        return None;
+    }
+    let class_name = receiver_class(vm, receiver)?;
+    for field in ["nativeHelper", "H"] {
+        if let Some(FieldValue::Object(existing)) = vm.instance_field_named(receiver, field) {
+            if existing != 0 {
+                return Some(FieldValue::Object(existing));
+            }
+        }
+    }
+    let helper = vm.singleton_object("com/roblox/client/startup/NativeHelper")?;
+    for field in ["activity", "a"] {
+        vm.set_instance_field_named(
+            helper.get(),
+            "com/roblox/client/startup/NativeHelper",
+            field,
+            FieldValue::Object(receiver),
+        )
+        .ok()?;
+    }
+    for field in ["nativeHelper", "H"] {
+        vm.set_instance_field_named(
+            receiver,
+            &class_name,
+            field,
+            FieldValue::Object(helper.get()),
+        )
+        .ok()?;
+    }
+    Some(FieldValue::Object(helper.get()))
+}
+
+fn dialog_open_result(vm: &mut Vm, receiver: u64) -> Option<FieldValue> {
+    if receiver_class(vm, receiver)?
+        != "com/roblox/protocols/systemdialog/PlatformSystemDialogHandler"
+    {
+        return None;
+    }
+    let current = match vm.instance_field_named(receiver, "nextDialogId") {
+        Some(FieldValue::Int(value)) if value > 0 => value,
+        _ => 1,
+    };
+    let next = current.checked_add(1)?;
+    vm.set_instance_field_named(
+        receiver,
+        "com/roblox/protocols/systemdialog/PlatformSystemDialogHandler",
+        "nextDialogId",
+        FieldValue::Int(next),
+    )
+    .ok()?;
+    Some(FieldValue::Long(current as i64))
+}
+
+fn system_service_result(
+    vm: &mut Vm,
+    name: &str,
+    signature: &str,
+    args: *const JValue,
+) -> Option<FieldValue> {
+    if name != "getSystemService" || !signature.starts_with("(Ljava/lang/String;)") {
+        return None;
+    }
+    let service = string_argument(vm, args)?;
+    let class_name = match service.as_str() {
+        "window" => "android/view/WindowManager",
+        "display" => "android/hardware/display/DisplayManager",
+        "input_method" => "android/view/inputmethod/InputMethodManager",
+        "sensor" => "android/hardware/SensorManager",
+        "connectivity" => "android/net/ConnectivityManager",
+        "power" => "android/os/PowerManager",
+        "audio" => return None,
+        _ => "java/lang/Object",
+    };
+    singleton_result(vm, class_name)
+}
+
+fn resolved_dark_theme() -> bool {
+    std::env::var("MOCKTAIL_RESOLVED_THEME_INTERNAL")
+        .ok()
+        .as_deref()
+        != Some("Light")
+}
+
 pub fn method_result(
     vm: &mut Vm,
     name: &str,
     signature: &str,
     is_static: bool,
 ) -> Option<FieldValue> {
+    method_result_with_args(vm, name, signature, is_static, 0, std::ptr::null())
+}
+
+pub fn method_result_with_args(
+    vm: &mut Vm,
+    name: &str,
+    signature: &str,
+    is_static: bool,
+    receiver: u64,
+    args: *const JValue,
+) -> Option<FieldValue> {
     let result = result_type(signature)?;
     if result.starts_with('L') || result.starts_with('[') {
+        if name == "getSystemService" && signature.starts_with("(Ljava/lang/String;)") {
+            return system_service_result(vm, name, signature, args);
+        }
+        if name == "getNativeHelper" && !is_static {
+            return native_helper_result(vm, receiver);
+        }
         if result == "Ljava/lang/String;" {
+            if name == "getAppVersion" {
+                let value = std::env::var("MOCKTAIL_ROBLOX_VERSION")
+                    .unwrap_or_else(|_| "unknown".to_string());
+                return string_result(vm, &value);
+            }
+            if name == "getTheme" {
+                return string_result(
+                    vm,
+                    if resolved_dark_theme() {
+                        "Dark"
+                    } else {
+                        "Light"
+                    },
+                );
+            }
             let value = match name {
                 "getPackageName" => "com.roblox.client",
                 "getInstallerPackageName" => "com.android.vending",
@@ -161,6 +302,21 @@ pub fn method_result(
             return string_result(vm, value);
         }
         return object_result(vm, name, is_static);
+    }
+    if name == "identityHashCode" && signature == "(Ljava/lang/Object;)I" {
+        let mut value = object_argument(args).unwrap_or(0);
+        value ^= value >> 32;
+        value &= 0x7fff_ffff;
+        return Some(FieldValue::Int(if value == 0 { 1 } else { value as i32 }));
+    }
+    if name == "hasSystemFeature" && signature == "(Ljava/lang/String;)Z" {
+        return Some(FieldValue::Boolean(false));
+    }
+    if name == "open" && result == "J" {
+        return dialog_open_result(vm, receiver);
+    }
+    if name == "getSystemTheme" && result == "I" {
+        return Some(FieldValue::Int(if resolved_dark_theme() { 4 } else { 3 }));
     }
     match (name, result) {
         ("getScreenWidth", "I") => Some(FieldValue::Int(display_size::display_size().width)),
@@ -201,7 +357,9 @@ fn object_result(vm: &mut Vm, name: &str, is_static: bool) -> Option<FieldValue>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::jni_roblox_graph::ensure_android_object_graph;
     use crate::runtime::jnivm::ResolvedHandle;
+    use std::ffi::c_void;
 
     #[test]
     fn constants_and_singletons_use_the_vm_handle_model() {
@@ -242,6 +400,125 @@ mod tests {
         assert_eq!(
             method_result(&mut vm, "getDensityDpi", "()I", false),
             Some(FieldValue::Int(160))
+        );
+    }
+
+    #[test]
+    fn argument_aware_results_are_bounded_and_stateful() {
+        let mut vm = Vm::new();
+        ensure_android_object_graph(&mut vm).unwrap();
+        let service = vm.new_string_utf(b"window");
+        let service_arg = JValue {
+            l: service.get() as *mut c_void,
+        };
+        let window = method_result_with_args(
+            &mut vm,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            false,
+            0,
+            &service_arg,
+        );
+        let expected = vm.singleton_object("android/view/WindowManager").unwrap();
+        assert_eq!(window, Some(FieldValue::Object(expected.get())));
+
+        let audio = vm.new_string_utf(b"audio");
+        let audio_arg = JValue {
+            l: audio.get() as *mut c_void,
+        };
+        assert!(method_result_with_args(
+            &mut vm,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            false,
+            0,
+            &audio_arg,
+        )
+        .is_none());
+        assert_eq!(
+            method_result_with_args(
+                &mut vm,
+                "hasSystemFeature",
+                "(Ljava/lang/String;)Z",
+                false,
+                0,
+                &service_arg,
+            ),
+            Some(FieldValue::Boolean(false))
+        );
+
+        let activity = vm
+            .singleton_object("com/roblox/client/startup/MainGameActivity")
+            .unwrap();
+        let identity_arg = JValue {
+            l: activity.get() as *mut c_void,
+        };
+        let first_hash = method_result_with_args(
+            &mut vm,
+            "identityHashCode",
+            "(Ljava/lang/Object;)I",
+            true,
+            0,
+            &identity_arg,
+        );
+        let second_hash = method_result_with_args(
+            &mut vm,
+            "identityHashCode",
+            "(Ljava/lang/Object;)I",
+            true,
+            0,
+            &identity_arg,
+        );
+        assert_eq!(first_hash, second_hash);
+        assert!(matches!(first_hash, Some(FieldValue::Int(value)) if value != 0));
+
+        let helper = method_result_with_args(
+            &mut vm,
+            "getNativeHelper",
+            "()Lcom/roblox/client/startup/NativeHelper;",
+            false,
+            activity.get(),
+            std::ptr::null(),
+        );
+        let repeated = method_result_with_args(
+            &mut vm,
+            "getNativeHelper",
+            "()Lcom/roblox/client/startup/NativeHelper;",
+            false,
+            activity.get(),
+            std::ptr::null(),
+        );
+        assert_eq!(helper, repeated);
+        assert!(matches!(helper, Some(FieldValue::Object(value)) if value != 0));
+
+        let dialog = vm
+            .singleton_object("com/roblox/protocols/systemdialog/PlatformSystemDialogHandler")
+            .unwrap();
+        assert_eq!(
+            method_result_with_args(
+                &mut vm,
+                "open",
+                "()J",
+                false,
+                dialog.get(),
+                std::ptr::null()
+            ),
+            Some(FieldValue::Long(1))
+        );
+        assert_eq!(
+            method_result_with_args(
+                &mut vm,
+                "open",
+                "()J",
+                false,
+                dialog.get(),
+                std::ptr::null()
+            ),
+            Some(FieldValue::Long(2))
+        );
+        assert_eq!(
+            vm.instance_field_named(dialog.get(), "nextDialogId"),
+            Some(FieldValue::Int(3))
         );
     }
 }

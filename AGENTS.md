@@ -33,8 +33,10 @@ Android objects, common constants, display dimensions and safe primitive
 results while preserving field/handler priority. Named instance/static fields
 and an eager Nightcap-compatible Android object graph provide stable context,
 window, surface, package and display relationships without signature-specific
-duplicates. Identity, attestation, audio, graphics and other unsupported calls
-remain fail-closed. Local ELF dependencies
+duplicates. Exact-signature argument handling covers service selection, feature
+queries, identity hashes, native-helper lookup and dialog IDs; numeric getter
+results are coerced to the JNI return type. Identity, attestation, audio,
+graphics and other unsupported calls remain fail-closed. Local ELF dependencies
 are mapped dependency-first by the opt-in `GuestLibrary::load_with_dependencies`
 path, with cycle, link, path-traversal and ELF-identity checks. `tophat runtime
 load` remains inspection-only and never calls `initialize`; `tophat runtime
