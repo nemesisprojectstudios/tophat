@@ -3,9 +3,9 @@
 //! Guest library composition and Nightcap-compatible startup policy.
 //!
 //! Mapping and relocation are kept separate from calling guest code. The
-//! default policy skips Roblox's native constructors, as Nightcap does, and
-//! initialization resolves and calls only `JNI_OnLoad`. Constructor replay and
-//! finalization require an explicit policy.
+//! default policy skips Roblox's native constructors; an explicit policy can
+//! replay them for Nightcap-compatible interactive startup. Initialization
+//! resolves and calls `JNI_OnLoad`, and finalization requires an explicit call.
 
 #![cfg(all(unix, target_pointer_width = "64"))]
 
@@ -120,7 +120,28 @@ impl GuestLibrary {
         directory: &std::path::Path,
         registry: &LinkerRegistry,
         host_atoi_matches_bionic: bool,
+        host: F,
+    ) -> Result<GuestLibrary, String>
+    where
+        F: FnMut(&str) -> Option<usize>,
+    {
+        Self::load_with_dependencies_and_policy(
+            elf,
+            directory,
+            registry,
+            host_atoi_matches_bionic,
+            host,
+            ConstructorPolicy::Skip,
+        )
+    }
+
+    pub fn load_with_dependencies_and_policy<F>(
+        elf: &ElfFile,
+        directory: &std::path::Path,
+        registry: &LinkerRegistry,
+        host_atoi_matches_bionic: bool,
         mut host: F,
+        policy: ConstructorPolicy,
     ) -> Result<GuestLibrary, String>
     where
         F: FnMut(&str) -> Option<usize>,
@@ -143,7 +164,7 @@ impl GuestLibrary {
                     .resolve_symbol_with(&soname, name, host_atoi_matches_bionic, &mut host)
                     .map(|address| address as u64))
             },
-            ConstructorPolicy::Skip,
+            policy,
         )?;
         guest.dependencies = dependencies;
         Ok(guest)
@@ -459,6 +480,21 @@ mod tests {
         assert_eq!(report.constructors_run, 0);
         assert_eq!(report.jni_version, JNI_VERSION_1_6);
         assert_eq!(guest.finalize().unwrap(), 0);
+        drop(guest);
+
+        let elf = ElfFile::open(&path).unwrap();
+        let mut guest = GuestLibrary::load_with_dependencies_and_policy(
+            &elf,
+            path.parent().unwrap(),
+            &registry,
+            true,
+            |_| panic!("synthetic guest has no external imports"),
+            ConstructorPolicy::RunAll,
+        )
+        .unwrap();
+        let report = guest.initialize().unwrap();
+        assert_eq!(report.constructors_run, 1);
+        assert_eq!(guest.finalize().unwrap(), 1);
         drop(guest);
         let _ = std::fs::remove_file(path);
     }

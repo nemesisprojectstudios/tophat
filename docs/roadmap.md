@@ -131,17 +131,21 @@ Ruststrap wherever possible.
   validation, Nightcap's default constructor skip, explicit constructor replay,
   main-thread attachment, `JNI_OnLoad` invocation with JNI-version validation,
   VM/environment table restoration afterward, and reverse finalization. A
-  synthetic x86-64 guest verified the calls and deliberate table replacement;
-  real Roblox code remains unexecuted pending live testing.
+  synthetic x86-64 guest verified the calls and deliberate table replacement.
+  The explicit live probe replays constructors for the real Roblox 2.749.1427
+  payload: all 2,361 constructors ran and `JNI_OnLoad` returned JNI 1.6. The
+  probe exits immediately after reporting because guest `atexit` ownership is
+  not implemented yet.
 - [x] Local ELF dependency composition (`src/runtime/dependency.rs`): map
   regular local `DT_NEEDED` libraries dependency-first, resolve their exported
   symbols into later mappings, retain filtered host/synthetic fallback for
   system libraries, and reject cycles, links, unsafe names and incompatible
-  ELF identities. `GuestLibrary::load_with_dependencies` keeps this opt-in;
-  `tophat runtime initialize <library.so>` is the explicit live-test path and
-  calls only the default `JNI_OnLoad` startup policy. A synthetic end-to-end
-  test covers dependency construction, initialization and finalization. No real
-  Roblox code was executed during development.
+  ELF identities. `GuestLibrary::load_with_dependencies` keeps this opt-in and
+  preserves the default constructor-skip policy; the explicit
+  `tophat runtime initialize <library.so>` probe selects constructor replay
+  before calling `JNI_OnLoad`. A synthetic end-to-end test covers dependency
+  construction, initialization and finalization, including the explicit replay
+  policy. The real payload passed the probe as described above.
 - [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
   opaque VM/environment/object/method/string handles, class and method
   interning, stable class/string storage, native-method registration,
@@ -190,9 +194,9 @@ Ruststrap wherever possible.
   Roblox payload with the filtered host resolver and reports metadata without
   calling guest code. Import resolution, mapping and relocation pass for the
   inspected payload. The opt-in dependency loader and explicit `runtime
-  initialize` command are implemented, but real initialization remains a
-  separate live-test step while guest JNI dispatch and the remaining host
-  bridges are completed.
+  initialize` command replays constructors and completes `JNI_OnLoad` on the real
+  payload; full guest lifecycle ownership, guest JNI dispatch and the remaining
+  host bridges are still being completed.
 
 ## Milestone 3 — Android runtime (the hard part)
 

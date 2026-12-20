@@ -11,8 +11,9 @@ runtime paths and activation, launch parsing, command-line parsing, linker
 policy, Bionic adapters, ELF dynamic/relocation inspection, and a headless
 JNI/pseudo-Java runtime with synthetic dispatch tests and a Nightcap-compatible
 Android object graph. Opt-in local ELF dependency composition and an explicit
-`runtime initialize` live-test command
-are implemented; real Roblox initialization and the remaining Roblox-specific
+`runtime initialize` live probe are implemented. The probe replays the payload
+constructors and calls `JNI_OnLoad`; the real Roblox 2.749.1427 payload passed
+this check. Full guest lifecycle ownership and the remaining Roblox-specific
 host bridges remain pending. See [docs/roadmap.md](docs/roadmap.md).
 
 Sibling project: [Ruststrap](https://github.com/nemesisprojectstudios/Ruststrap),

@@ -134,7 +134,8 @@ Usage:
   tophat runtime load <library.so>
                                   Map and relocate without calling guest code
   tophat runtime initialize <library.so>
-                                  Explicit live test: map dependencies and call JNI_OnLoad
+                                  Live probe: replay constructors, call JNI_OnLoad,
+                                  then exit without running guest atexit handlers
   tophat runtime launch-uri <uri> Parse a Roblox launch URI
   tophat runtime launch-game <json>
                                   Parse a WebView launchGame command
@@ -896,12 +897,13 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."));
             let registry = runtime::linker::LinkerRegistry::new();
-            let mut guest = runtime::guest::GuestLibrary::load_with_dependencies(
+            let mut guest = runtime::guest::GuestLibrary::load_with_dependencies_and_policy(
                 &elf,
                 directory,
                 &registry,
                 true,
                 |name| runtime::linker::HostSymbolResolver.resolve(name),
+                runtime::guest::ConstructorPolicy::RunAll,
             )?;
             let dependency_count = guest.dependencies().len();
             let report = guest.initialize()?;
@@ -909,7 +911,8 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("dependencies: {dependency_count}");
             println!("constructors run: {}", report.constructors_run);
             println!("JNI version: {:#x}", report.jni_version);
-            Ok(())
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            unsafe { libc::_exit(0) }
         }
         #[cfg(not(unix))]
         Some("load" | "initialize") => {
