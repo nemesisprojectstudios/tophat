@@ -134,8 +134,8 @@ Usage:
   tophat runtime load <library.so>
                                   Map and relocate without calling guest code
   tophat runtime initialize <library.so>
-                                  Live probe: replay constructors, call JNI_OnLoad,
-                                  then exit without running guest atexit handlers
+                                  Live probe: replay constructors and run the
+                                  headless JNI startup sequence, then exit
   tophat runtime launch-uri <uri> Parse a Roblox launch URI
   tophat runtime launch-game <json>
                                   Parse a WebView launchGame command
@@ -907,10 +907,16 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             )?;
             let dependency_count = guest.dependencies().len();
             let report = guest.initialize()?;
+            guest.call_game_global_init(&elf)?;
+            let settings_result = guest.call_init_client_settings(&elf)?;
+            guest.call_post_client_settings(&elf)?;
             println!("library: {path}");
             println!("dependencies: {dependency_count}");
             println!("constructors run: {}", report.constructors_run);
             println!("JNI version: {:#x}", report.jni_version);
+            println!("game global init: ok");
+            println!("init client settings: {settings_result}");
+            println!("post client settings: ok");
             let _ = std::io::Write::flush(&mut std::io::stdout());
             unsafe { libc::_exit(0) }
         }

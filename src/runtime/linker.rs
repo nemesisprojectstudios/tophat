@@ -42,6 +42,8 @@ use super::bionic_sysconf::bionic_sysconf_ffi;
 use super::errno::bionic_errno_ffi;
 #[cfg(unix)]
 use super::graphics_stub;
+#[cfg(unix)]
+use super::guest_images;
 
 pub type SymbolMap = HashMap<String, usize>;
 
@@ -321,6 +323,11 @@ impl LinkerRegistry {
     }
 
     pub fn register_startup_shims(&mut self) {
+        #[cfg(unix)]
+        self.register_symbol(
+            "dl_iterate_phdr",
+            guest_images::dl_iterate_phdr_ffi as *const () as usize,
+        );
         #[cfg(unix)]
         self.register_synthetic_symbol(
             "libc.so",

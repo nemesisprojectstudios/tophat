@@ -23,8 +23,9 @@ dependencies.
   JNI ABI layouts, the live host-side JNI callback
   runtime and pseudo-Java dispatch, direct-buffer/critical-array adapters,
   Nightcap-compatible display/window size handoff, the non-sensitive Roblox
-  JNI constant/singleton bridge, the pseudo-Java Android object graph, and
-  Nightcap-compatible guest startup/constructor policy.
+  JNI constant/singleton bridge, the pseudo-Java Android object graph,
+  Bionic program-header iteration, and Nightcap-compatible guest
+  startup/constructor policy.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep

@@ -179,6 +179,24 @@ impl JniRuntime {
         attach_shared(&self.shared)
     }
 
+    pub fn class_handle(&self, name: &str) -> Result<JObjectHandle, String> {
+        let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        Ok(vm.class_handle(name))
+    }
+
+    pub fn new_string_utf(&self, value: &str) -> Result<*mut c_void, String> {
+        let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        Ok(vm.new_string_utf(value.as_bytes()).get() as *mut c_void)
+    }
+
+    pub fn allocate_object(&self, class_name: &str) -> Result<*mut c_void, String> {
+        let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        let class = vm.class_handle(class_name);
+        vm.allocate_object(class)
+            .map(|object| object.get() as *mut c_void)
+            .map_err(|code| format!("cannot allocate {class_name}: {code}"))
+    }
+
     pub fn restore_functions(&self) -> Result<(), String> {
         restore_shared(&self.shared)
     }
@@ -1954,6 +1972,18 @@ mod tests {
                 .function,
             dummy_native as *const () as usize
         );
+    }
+
+    #[test]
+    fn startup_handle_helpers_allocate_stable_handles() {
+        let runtime = JniRuntime::new().unwrap();
+        let class = runtime.class_handle("example/Startup").unwrap();
+        let string = runtime.new_string_utf("ready").unwrap();
+        let object = runtime.allocate_object("java/util/ArrayList").unwrap();
+        assert_ne!(class.get(), 0);
+        assert!(!string.is_null());
+        assert!(!object.is_null());
+        assert_eq!(runtime.class_handle("example/Startup").unwrap(), class);
     }
 
     #[test]

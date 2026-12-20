@@ -11,6 +11,8 @@
 use super::elf_loader::LoadedElf;
 #[cfg(unix)]
 use super::elf_loader::LoggedWrite;
+#[cfg(unix)]
+use super::guest_images::Registration;
 use crate::elfid::{DynamicArray, DynamicSymbol, ElfFile};
 #[cfg(unix)]
 use crate::elfid::{ProgramHeader, PT_LOAD};
@@ -362,6 +364,8 @@ impl Reservation {
         self.apply_writes(elf, &writes)?;
         self.protect(&headers)?;
         Ok(ExecutableElf {
+            #[cfg(unix)]
+            image_registration: None,
             reservation: self,
             metadata: RuntimeMetadata::default(),
             segment_count,
@@ -476,6 +480,8 @@ pub struct RuntimeMetadata {
 
 pub struct ExecutableElf {
     #[cfg(unix)]
+    image_registration: Option<Registration>,
+    #[cfg(unix)]
     reservation: Reservation,
     #[cfg(unix)]
     metadata: RuntimeMetadata,
@@ -500,6 +506,15 @@ impl ExecutableElf {
         drop(image);
         let mut executable = reservation.commit(elf, writes, segment_count, memory_size)?;
         executable.metadata = metadata;
+        #[cfg(unix)]
+        {
+            let name = elf.soname()?.unwrap_or_else(|| "libroblox.so".to_string());
+            executable.image_registration = Some(super::guest_images::register(
+                elf,
+                executable.load_bias(),
+                &name,
+            )?);
+        }
         Ok(executable)
     }
 

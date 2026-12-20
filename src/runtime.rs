@@ -74,6 +74,8 @@ pub mod errno;
 pub mod graphics_stub;
 #[allow(dead_code)]
 pub mod guest;
+#[cfg(unix)]
+pub mod guest_images;
 #[allow(dead_code)]
 pub mod jni_ffi;
 #[allow(dead_code)]

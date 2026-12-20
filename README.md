@@ -12,9 +12,10 @@ policy, Bionic adapters, ELF dynamic/relocation inspection, and a headless
 JNI/pseudo-Java runtime with synthetic dispatch tests and a Nightcap-compatible
 Android object graph. Opt-in local ELF dependency composition and an explicit
 `runtime initialize` live probe are implemented. The probe replays the payload
-constructors and calls `JNI_OnLoad`; the real Roblox 2.749.1427 payload passed
-this check. Full guest lifecycle ownership and the remaining Roblox-specific
-host bridges remain pending. See [docs/roadmap.md](docs/roadmap.md).
+constructors and runs the headless JNI startup sequence through post-client
+settings; the real Roblox 2.749.1427 payload passed this check, including the
+Bionic `dl_iterate_phdr` bridge. Full guest lifecycle ownership and the remaining
+Roblox-specific host bridges remain pending. See [docs/roadmap.md](docs/roadmap.md).
 
 Sibling project: [Ruststrap](https://github.com/nemesisprojectstudios/Ruststrap),
 which drives Mocktail/Nightcap/Sober from the outside. Tophat reuses much of

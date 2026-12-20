@@ -28,7 +28,8 @@ array access. Guest startup composition attaches the main thread, supports
 Nightcap's default constructor skip, explicit replay/finalization, validated
 `JNI_OnLoad` calls, and restores VM/environment function tables afterward;
 synthetic tests do not execute Roblox code, while the explicit real-payload
-probe replays constructors and validates `JNI_OnLoad`. Nightcap-compatible
+probe replays constructors and validates the headless startup sequence.
+Nightcap-compatible
 display/window size handoff and a non-sensitive Roblox JNI bridge provide
 stable singleton Android objects, common constants, display dimensions and safe primitive
 results while preserving field/handler priority. Named instance/static fields
@@ -42,11 +43,12 @@ are mapped dependency-first by the opt-in `GuestLibrary::load_with_dependencies`
 path, with cycle, link, path-traversal and ELF-identity checks. `tophat runtime
 load` remains inspection-only and never calls `initialize`; `tophat runtime
 initialize <library.so>` is the explicit live-test path for dependency mapping,
-constructor replay and `JNI_OnLoad`. The real Roblox 2.749.1427 payload passes
-this probe (2,361 constructors and JNI 1.6). The probe exits immediately after
-reporting because guest `atexit` ownership is not implemented yet; full guest
-lifecycle and the remaining Roblox-specific JNI host bridges are still pending.
-The roadmap lives in `docs/roadmap.md`.
+constructor replay and the headless startup sequence through post-client
+settings. The real Roblox 2.749.1427 payload passes this probe (2,361
+constructors and JNI 1.6), including its Bionic `dl_iterate_phdr` bridge. The
+probe exits immediately after reporting because guest `atexit` ownership is not
+implemented yet; full guest lifecycle and the remaining Roblox-specific JNI host
+bridges are still pending. The roadmap lives in `docs/roadmap.md`.
 
 ## Binding directives
 

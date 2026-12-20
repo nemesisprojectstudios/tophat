@@ -15,12 +15,33 @@ use crate::elfid::{DynamicSymbol, ElfFile, GUEST_ELF_MACHINE, PT_LOAD, SHN_ABS, 
 
 use super::dependency::DependencySet;
 use super::elf_mapper::{ExecutableElf, RuntimeMetadata};
-use super::jni_ffi::JavaVm;
+use super::jni_ffi::{JavaVm, JniEnv};
 use super::jni_runtime::JniRuntime;
 use super::jnivm::JNI_VERSION_1_6;
 use super::linker::{HostSymbolResolver, LinkerRegistry};
 
 const PF_X: u32 = 1;
+const SAFE_CLIENT_SETTINGS: &str = r#"{
+  "applicationSettings": {
+    "BeginScheduledFlagFetch3": "False",
+    "BeginScheduledFlagFetch5": "false",
+    "RetryFlagPrefetchOnBackgroundFailure": "false",
+    "FFlagEnableVersionCheckFromClientSettingsCDN": "False",
+    "FIntScheduledFlagFetchPeriodMinutes": "1000000",
+    "FIntScheduledFlagFetchPeriodFlexMinutes": "0",
+    "DFFlagFetchAndWriteFlagsAfterSuccessfulCachedFlagsLoad": "False",
+    "DFFlagWriteFlagCacheAfterDynamicFetch": "False",
+    "DFFlagWriteFlagCacheAfterFlagFetch": "False",
+    "DFFlagWriteFlagCacheAfterFlagFetch2": "False",
+    "DFFlagEnableAppPlatformQoSEmergencyOnStartup3": "False",
+    "DFFlagEnableAppPlatformQoSEmergencyOnFlagReload3": "False",
+    "DFFlagEnableAppPlatformQoSEmergencyOnFlagReload4": "False",
+    "FFlagAndroidEnableQoS": "False",
+    "FFlagEnableNetworkStatusObserving": "False",
+    "DFFlagDontReportAccumulatedStatsInHttpClientDestroy2": "True",
+    "FFlagEnableJNIAppbridgeStartMilestone": "False"
+  }
+}"#;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ConstructorPolicy {
@@ -234,6 +255,76 @@ impl GuestLibrary {
             constructors_run,
             jni_version,
         })
+    }
+
+    pub fn call_game_global_init(&mut self, elf: &ElfFile) -> Result<(), String> {
+        let address = self
+            .resolve_symbol(
+                elf,
+                "Java_com_roblox_engine_jni_NativeGLInterface_nativeGameGlobalInit",
+            )?
+            .ok_or_else(|| "nativeGameGlobalInit symbol not found".to_string())?;
+        self.ensure_callable(address)?;
+        let class = self
+            .jni
+            .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
+        let env = self.jni.attach_current_thread()?;
+        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void) =
+            unsafe { std::mem::transmute(address) };
+        unsafe { function(env, class.get() as *mut c_void) };
+        Ok(())
+    }
+
+    pub fn call_init_client_settings(&mut self, elf: &ElfFile) -> Result<i32, String> {
+        let address = self
+            .resolve_symbol(
+                elf,
+                "Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettings",
+            )?
+            .ok_or_else(|| "nativeInitClientSettings symbol not found".to_string())?;
+        self.ensure_callable(address)?;
+        let class = self
+            .jni
+            .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
+        let env = self.jni.attach_current_thread()?;
+        let settings_json = std::env::var("MOCKTAIL_CLIENT_SETTINGS_JSON")
+            .unwrap_or_else(|_| SAFE_CLIENT_SETTINGS.to_string());
+        let settings = self.jni.new_string_utf(&settings_json)?;
+        let overrides = self.jni.new_string_utf(
+            &std::env::var("MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON")
+                .unwrap_or_else(|_| "{}".to_string()),
+        )?;
+        let group = self.jni.new_string_utf(
+            &std::env::var("MOCKTAIL_CLIENT_SETTINGS_GROUP")
+                .unwrap_or_else(|_| "GoogleAndroidApp".to_string()),
+        )?;
+        let function: unsafe extern "C" fn(
+            *mut JniEnv,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+        ) -> i32 = unsafe { std::mem::transmute(address) };
+        Ok(unsafe { function(env, class.get() as *mut c_void, settings, overrides, group) })
+    }
+
+    pub fn call_post_client_settings(&mut self, elf: &ElfFile) -> Result<(), String> {
+        let address = self
+            .resolve_symbol(
+                elf,
+                "Java_com_roblox_engine_jni_NativeGLInterface_nativePostClientSettingsLoadedInitialization3",
+            )?
+            .ok_or_else(|| "nativePostClientSettingsLoadedInitialization3 symbol not found".to_string())?;
+        self.ensure_callable(address)?;
+        let class = self
+            .jni
+            .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
+        let env = self.jni.attach_current_thread()?;
+        let exit_info_list = self.jni.allocate_object("java/util/ArrayList")?;
+        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
+            unsafe { std::mem::transmute(address) };
+        unsafe { function(env, class.get() as *mut c_void, exit_info_list) };
+        Ok(())
     }
 
     pub fn finalize(&mut self) -> Result<usize, String> {
