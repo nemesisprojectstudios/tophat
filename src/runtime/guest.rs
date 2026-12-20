@@ -438,6 +438,32 @@ mod tests {
     }
 
     #[test]
+    fn dependency_constructor_runs_synthetic_jni_startup() {
+        let path = std::env::temp_dir().join(format!(
+            "tophat-guest-dependencies-{}.so",
+            std::process::id()
+        ));
+        std::fs::write(&path, synthetic_guest(false)).unwrap();
+        let elf = ElfFile::open(&path).unwrap();
+        let registry = super::super::linker::LinkerRegistry::new();
+        let mut guest = GuestLibrary::load_with_dependencies(
+            &elf,
+            path.parent().unwrap(),
+            &registry,
+            true,
+            |_| panic!("synthetic guest has no external imports"),
+        )
+        .unwrap();
+        assert!(guest.dependencies().is_empty());
+        let report = guest.initialize().unwrap();
+        assert_eq!(report.constructors_run, 0);
+        assert_eq!(report.jni_version, JNI_VERSION_1_6);
+        assert_eq!(guest.finalize().unwrap(), 0);
+        drop(guest);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn initialization_restores_tables_replaced_by_the_guest() {
         let path = std::env::temp_dir().join(format!(
             "tophat-guest-table-restore-{}.so",

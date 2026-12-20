@@ -139,8 +139,9 @@ Ruststrap wherever possible.
   system libraries, and reject cycles, links, unsafe names and incompatible
   ELF identities. `GuestLibrary::load_with_dependencies` keeps this opt-in;
   `tophat runtime initialize <library.so>` is the explicit live-test path and
-  calls only the default `JNI_OnLoad` startup policy. No real Roblox code was
-  executed during development.
+  calls only the default `JNI_OnLoad` startup policy. A synthetic end-to-end
+  test covers dependency construction, initialization and finalization. No real
+  Roblox code was executed during development.
 - [x] Safe JNI core model (`src/runtime/jnivm.rs`, `src/runtime/jni_string.rs`):
   opaque VM/environment/object/method/string handles, class and method
   interning, stable class/string storage, native-method registration,
