@@ -3093,11 +3093,12 @@ fn dispatch_method(
     if return_kind(&signature).is_none() {
         return JValue::zero();
     }
-    let value = shared
-        .vm
-        .lock()
-        .ok()
-        .and_then(|vm| named_field_value(&vm, receiver, is_static, &name));
+    let value = shared.vm.lock().ok().and_then(|mut vm| {
+        if let Some(value) = named_field_value(&vm, receiver, is_static, &name) {
+            return Some(value);
+        }
+        super::jni_roblox::method_result(&mut vm, &name, &signature, is_static)
+    });
     value.map(field_value).unwrap_or_else(JValue::zero)
 }
 

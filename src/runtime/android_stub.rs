@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
 
-use super::errno;
+use super::{display_size, errno};
 
 pub const ALOOPER_POLL_WAKE: i32 = -1;
 pub const ALOOPER_POLL_CALLBACK: i32 = -2;
@@ -144,11 +144,11 @@ pub extern "C" fn ANativeWindow_fromSurface(
 }
 
 pub extern "C" fn ANativeWindow_getWidth(_window: *mut c_void) -> i32 {
-    0
+    display_size::window_size().width
 }
 
 pub extern "C" fn ANativeWindow_getHeight(_window: *mut c_void) -> i32 {
-    0
+    display_size::window_size().height
 }
 
 pub extern "C" fn AHardwareBuffer_acquire(_buffer: *mut c_void) {}
@@ -188,11 +188,11 @@ pub extern "C" fn AConfiguration_getNavHidden(_configuration: *const c_void) -> 
 }
 
 pub extern "C" fn AConfiguration_getScreenHeightDp(_configuration: *const c_void) -> i32 {
-    0
+    display_size::window_size().height
 }
 
 pub extern "C" fn AConfiguration_getScreenWidthDp(_configuration: *const c_void) -> i32 {
-    0
+    display_size::window_size().width
 }
 
 pub unsafe extern "C" fn AConfiguration_getScreenSize(
@@ -200,11 +200,12 @@ pub unsafe extern "C" fn AConfiguration_getScreenSize(
     width: *mut i32,
     height: *mut i32,
 ) {
+    let size = display_size::window_size();
     if !width.is_null() {
-        *width = 0;
+        *width = size.width;
     }
     if !height.is_null() {
-        *height = 0;
+        *height = size.height;
     }
 }
 
@@ -317,8 +318,14 @@ mod tests {
             surface
         );
         assert!(!ANativeWindow_fromSurface(std::ptr::null_mut(), std::ptr::null_mut()).is_null());
-        assert_eq!(ANativeWindow_getWidth(surface), 0);
-        assert_eq!(ANativeWindow_getHeight(surface), 0);
+        assert_eq!(
+            ANativeWindow_getWidth(surface),
+            display_size::window_size().width
+        );
+        assert_eq!(
+            ANativeWindow_getHeight(surface),
+            display_size::window_size().height
+        );
         ANativeWindow_acquire(surface);
         ANativeWindow_release(surface);
         AHardwareBuffer_acquire(surface);
@@ -340,7 +347,8 @@ mod tests {
         let mut width = 1;
         let mut height = 1;
         unsafe { AConfiguration_getScreenSize(configuration, &mut width, &mut height) };
-        assert_eq!((width, height), (0, 0));
+        let size = display_size::window_size();
+        assert_eq!((width, height), (size.width, size.height));
         unsafe { AConfiguration_delete(configuration) };
 
         let manager = AAssetManager_fromJava(std::ptr::null_mut(), std::ptr::null_mut());

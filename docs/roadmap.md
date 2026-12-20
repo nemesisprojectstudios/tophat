@@ -157,6 +157,15 @@ Ruststrap wherever possible.
   Plain, `V` and `A` dispatch is implemented; x86-64 Linux variadic decoding
   is tested with register and stack arguments, while unsupported targets and
   malformed signatures fail closed.
+- [x] Nightcap display handoff and non-sensitive Roblox JNI bridge
+  (`src/runtime/display_size.rs`, `src/runtime/jni_roblox.rs`): parse
+  `WIDTHxHEIGHT` overrides with the 1920x1080 fallback, use them in Android
+  window/configuration stubs, and provide stable pseudo-Java singleton objects,
+  common package/URL/locale constants, display dimensions and safe primitive
+  results. Existing field values and registered handlers retain priority;
+  identity, attestation, audio, graphics and unsupported calls remain
+  fail-closed. Synthetic tests cover constants, singleton identity and display
+  results without executing Roblox code.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without
@@ -173,8 +182,8 @@ Incremental ports, each behind tests and benchmarks:
    large-file, stdio, errno, fortify, locale, path, pthread, signal and
    host-libc adapters plus filtered registry resolution are implemented)
 3. [ ] JNI dispatch surface the client touches (generic safe model, ABI
-   layouts, host callbacks and dispatch are implemented; Roblox-specific
-   pseudo-Java handlers and remaining host bridges are pending)
+   layouts, host callbacks, dispatch and the non-sensitive Roblox bridge are
+   implemented; identity/attestation and remaining host bridges are pending)
 4. [ ] ELF entry-point and initialization composition for `libroblox.so`
    (guest startup and synthetic calls are implemented; real payload validation
    and the remaining runtime bridges are pending)

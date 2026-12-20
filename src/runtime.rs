@@ -58,6 +58,8 @@ pub mod bionic_sysconf;
 #[allow(dead_code)]
 pub mod command_line;
 #[allow(dead_code)]
+pub mod display_size;
+#[allow(dead_code)]
 pub mod elf_loader;
 #[allow(dead_code)]
 pub mod elf_mapper;
@@ -71,6 +73,8 @@ pub mod graphics_stub;
 pub mod guest;
 #[allow(dead_code)]
 pub mod jni_ffi;
+#[allow(dead_code)]
+pub mod jni_roblox;
 #[allow(dead_code)]
 pub mod jni_runtime;
 #[allow(dead_code)]

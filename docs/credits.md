@@ -21,7 +21,9 @@ dependencies.
   metadata, the safe JNI class/method/thread, object/reference, field, array
   and string contracts, JNI ABI layouts, the live host-side JNI callback
   runtime and pseudo-Java dispatch, direct-buffer/critical-array adapters,
-  and Nightcap-compatible guest startup/constructor policy.
+  Nightcap-compatible display/window size handoff, the non-sensitive Roblox
+  JNI constant/singleton bridge, and Nightcap-compatible guest
+  startup/constructor policy.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep

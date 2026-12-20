@@ -209,6 +209,7 @@ pub struct Vm {
     method_keys: HashMap<(String, String), JMethodId>,
     strings: HashMap<JStringHandle, Box<JString>>,
     objects: HashMap<JObjectHandle, Object>,
+    singletons: HashMap<String, JObjectHandle>,
     arrays: HashMap<JArrayHandle, Box<Array>>,
     references: HashMap<JObjectHandle, Reference>,
     fields: HashMap<JFieldId, FieldDescriptor>,
@@ -229,6 +230,7 @@ impl Vm {
             method_keys: HashMap::new(),
             strings: HashMap::new(),
             objects: HashMap::new(),
+            singletons: HashMap::new(),
             arrays: HashMap::new(),
             references: HashMap::new(),
             fields: HashMap::new(),
@@ -461,6 +463,16 @@ impl Vm {
             },
         );
         Ok(handle)
+    }
+
+    pub fn singleton_object(&mut self, class_name: &str) -> Option<JObjectHandle> {
+        if let Some(object) = self.singletons.get(class_name) {
+            return Some(*object);
+        }
+        let class = self.class_handle(class_name);
+        let object = self.allocate_object(class).ok()?;
+        self.singletons.insert(class_name.to_string(), object);
+        Some(object)
     }
 
     pub fn object_class(&self, raw: u64) -> Option<JObjectHandle> {
