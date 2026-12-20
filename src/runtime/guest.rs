@@ -444,6 +444,27 @@ impl GuestLibrary {
         Ok(())
     }
 
+    pub fn call_start_app(&mut self, elf: &ElfFile, asset_path: &str) -> Result<(), String> {
+        let address = self
+            .resolve_symbol(
+                elf,
+                "Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeV2StartAppWithParams",
+            )?
+            .ok_or_else(|| "nativeAppBridgeV2StartAppWithParams symbol not found".to_string())?;
+        self.ensure_callable(address)?;
+        let class = self
+            .jni
+            .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
+        let env = self.jni.attach_current_thread()?;
+        let app_params = std::env::var("MOCKTAIL_APP_PARAMS_JSON")
+            .unwrap_or_else(|_| "{\"launchMode\":\"headless\",\"placeId\":0}".to_string());
+        let params = self.jni.start_app_params(&app_params, asset_path, true)?;
+        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
+            unsafe { std::mem::transmute(address) };
+        unsafe { function(env, class.get() as *mut c_void, params) };
+        Ok(())
+    }
+
     pub fn finalize(&mut self) -> Result<usize, String> {
         if !self.constructors_called {
             return Ok(0);

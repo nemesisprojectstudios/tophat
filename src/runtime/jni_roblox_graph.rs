@@ -316,27 +316,12 @@ pub fn ensure_android_object_graph(vm: &mut Vm) -> Result<(), String> {
     Ok(())
 }
 
-pub fn ensure_app_bridge_init_params(
+fn ensure_platform_params(
     vm: &mut Vm,
-    client_settings: &str,
-    fast_flags: &str,
-    app_params: &str,
     asset_path: &str,
     headless: bool,
 ) -> Result<JObjectHandle, String> {
-    const CLASS: &str = "com/roblox/engine/jni/autovalue/InitParams";
     const PLATFORM_CLASS: &str = "com/roblox/engine/jni/model/PlatformParams";
-    let class = vm.class_handle(CLASS);
-    let params = vm
-        .allocate_object(class)
-        .map_err(|_| "cannot allocate InitParams".to_string())?;
-
-    macro_rules! set {
-        ($field:expr, $value:expr) => {
-            vm.set_instance_field_named(params.get(), CLASS, $field, $value)
-                .map_err(|_| format!("cannot initialize InitParams.{}", $field))?
-        };
-    }
     let platform = vm
         .singleton_object(PLATFORM_CLASS)
         .ok_or_else(|| "cannot allocate PlatformParams".to_string())?;
@@ -374,6 +359,33 @@ pub fn ensure_app_bridge_init_params(
         let value = vm.new_string_utf(value.as_bytes());
         set_platform!(field, FieldValue::Object(value.get()));
     }
+    Ok(platform)
+}
+
+pub fn ensure_app_bridge_init_params(
+    vm: &mut Vm,
+    client_settings: &str,
+    fast_flags: &str,
+    app_params: &str,
+    asset_path: &str,
+    headless: bool,
+) -> Result<JObjectHandle, String> {
+    const CLASS: &str = "com/roblox/engine/jni/autovalue/InitParams";
+    let class = vm.class_handle(CLASS);
+    let params = vm
+        .allocate_object(class)
+        .map_err(|_| "cannot allocate InitParams".to_string())?;
+
+    macro_rules! set {
+        ($field:expr, $value:expr) => {
+            vm.set_instance_field_named(params.get(), CLASS, $field, $value)
+                .map_err(|_| format!("cannot initialize InitParams.{}", $field))?
+        };
+    }
+    let platform = ensure_platform_params(vm, asset_path, headless)?;
+    let display = display_size::display_size();
+    let device_name =
+        std::env::var("MOCKTAIL_DEVICE_NAME").unwrap_or_else(|_| "Mocktail Headless".to_string());
     set!("platformParams", FieldValue::Object(platform.get()));
     set!("deviceParams", FieldValue::Object(0));
 
@@ -447,9 +459,174 @@ pub fn ensure_app_bridge_init_params(
     Ok(params)
 }
 
+pub fn ensure_start_app_params(
+    vm: &mut Vm,
+    app_params: &str,
+    asset_path: &str,
+    headless: bool,
+) -> Result<JObjectHandle, String> {
+    const CLASS: &str = "com/roblox/engine/jni/autovalue/StartAppParams";
+    let class = vm.class_handle(CLASS);
+    let params = vm
+        .allocate_object(class)
+        .map_err(|_| "cannot allocate StartAppParams".to_string())?;
+    macro_rules! set {
+        ($field:expr, $value:expr) => {
+            vm.set_instance_field_named(params.get(), CLASS, $field, $value)
+                .map_err(|_| format!("cannot initialize StartAppParams.{}", $field))?
+        };
+    }
+
+    let platform = ensure_platform_params(vm, asset_path, headless)?;
+    let surface = vm
+        .singleton_object("android/view/Surface")
+        .ok_or_else(|| "cannot allocate Surface".to_string())?;
+    set!("surface", FieldValue::Object(surface.get()));
+    set!("platformParams", FieldValue::Object(platform.get()));
+
+    let objects = [
+        ("vrContext", "com/roblox/client/RobloxActivity"),
+        ("activity", "com/roblox/client/RobloxActivity"),
+        ("robloxActivity", "com/roblox/client/RobloxActivity"),
+        ("mainActivity", "com/roblox/client/RobloxActivity"),
+        ("context", "android/content/Context"),
+        ("applicationContext", "android/content/Context"),
+        ("assetManager", "android/content/res/AssetManager"),
+        ("assets", "android/content/res/AssetManager"),
+        ("resources", "android/content/res/Resources"),
+        ("classLoader", "java/lang/ClassLoader"),
+        ("packageManager", "android/content/pm/PackageManager"),
+        ("window", "android/view/Window"),
+        ("display", "android/view/Display"),
+        ("surfaceHolder", "android/view/SurfaceHolder"),
+        ("view", "android/view/View"),
+        ("decorView", "android/view/View"),
+        ("rootView", "android/view/View"),
+    ];
+    for (field, class_name) in objects {
+        let target = vm
+            .singleton_object(class_name)
+            .ok_or_else(|| format!("cannot allocate {class_name}"))?;
+        set!(field, FieldValue::Object(target.get()));
+    }
+
+    let display = display_size::display_size();
+    let window = display_size::window_size();
+    let app_version =
+        std::env::var("MOCKTAIL_ROBLOX_VERSION").unwrap_or_else(|_| "unknown".to_string());
+    let device_name =
+        std::env::var("MOCKTAIL_DEVICE_NAME").unwrap_or_else(|_| "Mocktail Linux".to_string());
+    let launch_mode = std::env::var("MOCKTAIL_LAUNCH_MODE")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| if headless { "headless" } else { "normal" }.to_string());
+    let theme =
+        std::env::var("MOCKTAIL_RESOLVED_THEME_INTERNAL").unwrap_or_else(|_| "Dark".to_string());
+    let membership_type = std::env::var("MOCKTAIL_ROBLOX_MEMBERSHIP_TYPE")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(0);
+    let strings = [
+        ("appStarterPlace", "rbxasset://places/Mobile.rbxl"),
+        ("appStarterScript", "LuaAppStarterScript"),
+        ("username", ""),
+        ("selectedTheme", theme.as_str()),
+        ("appParams", app_params),
+        ("appParamsJson", app_params),
+        ("launchParams", app_params),
+        ("launchMode", launch_mode.as_str()),
+        ("joinData", "{}"),
+        ("packageName", "com.roblox.client"),
+        ("platformName", "Android"),
+        ("appVersion", app_version.as_str()),
+        ("deviceName", device_name.as_str()),
+        ("locale", "en_us"),
+        ("baseUrl", "https://www.roblox.com"),
+        ("baseURL", "https://www.roblox.com"),
+        ("wwwBaseUrl", "https://www.roblox.com"),
+        ("apiBaseUrl", "https://apis.roblox.com"),
+        ("apiGatewayUrl", "https://apis.roblox.com"),
+        (
+            "clientSettingsUrl",
+            "https://clientsettingscdn.roblox.com/v2/settings-compressed/application/AndroidApp.zst",
+        ),
+        (
+            "settingsUrl",
+            "https://clientsettingscdn.roblox.com/v2/settings-compressed/application/AndroidApp.zst",
+        ),
+        ("clientSettingsBaseUrl", "https://clientsettingscdn.roblox.com"),
+        ("clientSettingsHost", "https://clientsettingscdn.roblox.com"),
+        ("ecsv2Url", "https://ecsv2.roblox.com/client/pbe"),
+        ("ecsUrl", "https://ecsv2.roblox.com/client/pbe"),
+        ("eventStreamUrl", "https://ecsv2.roblox.com/client/pbe"),
+        (
+            "telemetryUrl",
+            "https://apis.roblox.com/experience-signals-ingest/public/v1/events/single",
+        ),
+        (
+            "telemetryEndpoint",
+            "https://apis.roblox.com/experience-signals-ingest/public/v1/events/single",
+        ),
+        ("timeSpentUrl", "https://ecsv2.roblox.com/timespent/pbe"),
+    ];
+    for (field, value) in strings {
+        let value = vm.new_string_utf(value.as_bytes());
+        set!(field, FieldValue::Object(value.get()));
+    }
+
+    for (field, value) in [
+        ("appUserId", FieldValue::Long(0)),
+        ("isUnder13", FieldValue::Boolean(false)),
+        ("membershipType", FieldValue::Int(membership_type)),
+        ("width", FieldValue::Int(window.width)),
+        ("height", FieldValue::Int(window.height)),
+        ("screenWidth", FieldValue::Int(display.width)),
+        ("screenHeight", FieldValue::Int(display.height)),
+        ("densityDpi", FieldValue::Int(160)),
+        ("sdkVersion", FieldValue::Int(33)),
+        ("placeId", FieldValue::Int(0)),
+        ("headless", FieldValue::Boolean(headless)),
+        ("isHeadless", FieldValue::Boolean(headless)),
+        ("isFirstInstall", FieldValue::Boolean(false)),
+        ("isLowMemoryDevice", FieldValue::Boolean(false)),
+    ] {
+        set!(field, value);
+    }
+    Ok(params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_app_params_include_launch_and_platform_state() {
+        let mut vm = Vm::new();
+        ensure_android_object_graph(&mut vm).unwrap();
+        let params = ensure_start_app_params(
+            &mut vm,
+            "{\"launchMode\":\"headless\"}",
+            "/tmp/assets/content",
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            vm.instance_field_named(params.get(), "platformParams"),
+            Some(FieldValue::Object(value)) if value != 0
+        ));
+        assert!(matches!(
+            vm.instance_field_named(params.get(), "surface"),
+            Some(FieldValue::Object(value)) if value != 0
+        ));
+        assert_eq!(
+            vm.instance_field_named(params.get(), "appUserId"),
+            Some(FieldValue::Long(0))
+        );
+        assert_eq!(
+            vm.instance_field_named(params.get(), "headless"),
+            Some(FieldValue::Boolean(true))
+        );
+    }
 
     #[test]
     fn app_bridge_params_include_platform_and_settings_state() {

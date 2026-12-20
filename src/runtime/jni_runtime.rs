@@ -217,6 +217,17 @@ impl JniRuntime {
         .map(|object| object.get() as *mut c_void)
     }
 
+    pub fn start_app_params(
+        &self,
+        app_params: &str,
+        asset_path: &str,
+        headless: bool,
+    ) -> Result<*mut c_void, String> {
+        let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        super::jni_roblox_graph::ensure_start_app_params(&mut vm, app_params, asset_path, headless)
+            .map(|object| object.get() as *mut c_void)
+    }
+
     pub fn restore_functions(&self) -> Result<(), String> {
         restore_shared(&self.shared)
     }

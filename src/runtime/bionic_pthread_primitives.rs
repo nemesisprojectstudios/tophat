@@ -297,7 +297,7 @@ unsafe fn sem_dec(count: *mut c_void) -> i32 {
         if sem_value(old) < 0 {
             break;
         }
-        let desired = (old - SEM_ONE) & SEM_VALUE_MASK;
+        let desired = old.wrapping_sub(SEM_ONE) & SEM_VALUE_MASK;
         if cas_u32(
             count,
             &mut old,
@@ -430,6 +430,20 @@ mod tests {
             assert_eq!(bionic_sem_post_ffi(pointer), 0);
             assert_eq!(sem_value(load_u32(sem_count(pointer))), 1);
             assert_eq!(bionic_sem_destroy_ffi(pointer), 0);
+        }
+    }
+
+    #[test]
+    fn semaphore_decrement_from_zero_records_a_waiter() {
+        unsafe {
+            let mut storage = [0_u8; SEM_SIZE];
+            let pointer = storage.as_mut_ptr().cast();
+            assert_eq!(bionic_sem_init_ffi(pointer, 0, 0), 0);
+            let count = sem_count(pointer);
+            assert_eq!(sem_dec(count), 0);
+            assert_eq!(sem_value(load_u32(count)), -1);
+            assert_eq!(bionic_sem_post_ffi(pointer), 0);
+            assert_eq!(sem_value(load_u32(count)), 1);
         }
     }
 }
