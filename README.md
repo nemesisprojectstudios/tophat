@@ -14,11 +14,13 @@ Android object graph. Opt-in local ELF dependency composition and an explicit
 `runtime initialize` live probe are implemented. The probe replays the payload
 constructors and runs the headless JNI startup sequence through app-bridge app
 start, V2 initialization, task scheduler foreground, StartApp, Lua startup, and
-AppReady; the real Roblox 2.749.1427 payload passed this check, including the
-Bionic `dl_iterate_phdr` bridge and destructor-safe pthread TLS cleanup. Pending
-JNI exceptions are rejected after guest initialization and each startup call.
-Full guest lifecycle ownership and the remaining Roblox-specific host bridges
-remain pending. See [docs/roadmap.md](docs/roadmap.md).
+AppReady; the real Roblox 2.749.1427 payload passed this startup check, including
+the Bionic `dl_iterate_phdr` bridge and destructor-safe pthread TLS cleanup.
+Pending JNI exceptions are rejected after guest initialization and each startup
+call. Guest process-destructor ownership, idempotent finalization, and an
+active-payload `launch` path are implemented; real-payload teardown validation
+and the remaining Roblox-specific host bridges are still pending. See
+[docs/roadmap.md](docs/roadmap.md).
 
 Sibling project: [Ruststrap](https://github.com/nemesisprojectstudios/Ruststrap),
 which drives Mocktail/Nightcap/Sober from the outside. Tophat reuses much of

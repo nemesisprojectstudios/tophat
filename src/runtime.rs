@@ -10,6 +10,8 @@
 //! of Nightcap's mocktail names; Sober-compatible paths are kept for the
 //! sober-aware fallbacks.
 
+pub const DEFAULT_HEADLESS_APP_PARAMS: &str = "{\"launchMode\":\"headless\",\"placeId\":0}";
+
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod android_media;
@@ -76,6 +78,8 @@ pub mod graphics_stub;
 pub mod guest;
 #[cfg(unix)]
 pub mod guest_images;
+#[cfg(unix)]
+pub mod guest_lifecycle;
 #[allow(dead_code)]
 pub mod jni_ffi;
 #[allow(dead_code)]

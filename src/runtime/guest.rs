@@ -15,6 +15,7 @@ use crate::elfid::{DynamicSymbol, ElfFile, GUEST_ELF_MACHINE, PT_LOAD, SHN_ABS, 
 
 use super::dependency::DependencySet;
 use super::elf_mapper::{ExecutableElf, RuntimeMetadata};
+use super::guest_lifecycle::{GuestDestructor, GuestLifecycle};
 use super::jni_ffi::{JavaVm, JniEnv};
 use super::jni_runtime::JniRuntime;
 use super::jnivm::JNI_VERSION_1_6;
@@ -56,16 +57,26 @@ pub struct InitializationReport {
     pub jni_version: i32,
 }
 
+pub struct HeadlessStartupReport {
+    pub initialization: InitializationReport,
+    pub dependency_count: usize,
+    pub client_settings_result: i32,
+}
+
 pub struct GuestLibrary {
+    lifecycle: GuestLifecycle,
     executable: ExecutableElf,
     dependencies: DependencySet,
     jni: JniRuntime,
     machine: u16,
     executable_ranges: Vec<(u64, u64)>,
+    callable_ranges: Vec<(u64, u64)>,
     jni_on_load: Option<u64>,
+    jni_on_unload: Option<u64>,
     policy: ConstructorPolicy,
     constructors_called: bool,
     initialized: bool,
+    finalized: bool,
 }
 
 impl GuestLibrary {
@@ -86,22 +97,33 @@ impl GuestLibrary {
     {
         let executable = ExecutableElf::map(elf, resolver)?;
         let executable_ranges = executable_ranges(elf, executable.load_bias())?;
+        let lifecycle = GuestLifecycle::new(mapped_ranges(elf, executable.load_bias())?)?;
         let jni_on_load = symbol_address(
             elf,
             executable.load_bias(),
             "JNI_OnLoad",
             &executable_ranges,
         )?;
+        let jni_on_unload = symbol_address(
+            elf,
+            executable.load_bias(),
+            "JNI_OnUnload",
+            &executable_ranges,
+        )?;
         Ok(GuestLibrary {
+            lifecycle,
             executable,
             dependencies: DependencySet::empty(),
             jni: JniRuntime::new()?,
             machine: elf.machine,
+            callable_ranges: executable_ranges.clone(),
             executable_ranges,
             jni_on_load,
+            jni_on_unload,
             policy,
             constructors_called: false,
             initialized: false,
+            finalized: false,
         })
     }
 
@@ -187,6 +209,15 @@ impl GuestLibrary {
             },
             policy,
         )?;
+        let mut lifecycle_ranges = Vec::new();
+        for library in dependencies.libraries() {
+            lifecycle_ranges.extend(mapped_ranges(&library.elf, library.executable.load_bias())?);
+            guest.callable_ranges.extend(executable_ranges(
+                &library.elf,
+                library.executable.load_bias(),
+            )?);
+        }
+        guest.lifecycle.add_ranges(lifecycle_ranges)?;
         guest.dependencies = dependencies;
         Ok(guest)
     }
@@ -220,6 +251,7 @@ impl GuestLibrary {
         if self.initialized {
             return Err("guest library is already initialized".to_string());
         }
+        self.finalized = false;
         let mut constructors_run = 0;
         if self.policy == ConstructorPolicy::RunAll {
             let metadata = self
@@ -256,6 +288,32 @@ impl GuestLibrary {
         Ok(InitializationReport {
             constructors_run,
             jni_version,
+        })
+    }
+
+    pub fn start_headless(
+        &mut self,
+        elf: &ElfFile,
+        asset_path: &str,
+        app_params: &str,
+    ) -> Result<HeadlessStartupReport, String> {
+        let dependency_count = self.dependencies.len();
+        let initialization = self.initialize()?;
+        self.call_set_asset_path(elf, asset_path)?;
+        self.call_game_global_init(elf)?;
+        self.call_update_adapter_init(elf)?;
+        let client_settings_result = self.call_init_client_settings(elf)?;
+        self.call_post_client_settings(elf)?;
+        self.call_app_bridge_app_start(elf)?;
+        self.call_app_bridge_init(elf, asset_path, app_params)?;
+        self.call_task_scheduler_foreground(elf)?;
+        self.call_start_app(elf, asset_path, app_params)?;
+        self.call_start_lua_app(elf)?;
+        self.call_send_app_ready(elf)?;
+        Ok(HeadlessStartupReport {
+            initialization,
+            dependency_count,
+            client_settings_result,
         })
     }
 
@@ -370,7 +428,12 @@ impl GuestLibrary {
         Ok(())
     }
 
-    pub fn call_app_bridge_init(&mut self, elf: &ElfFile, asset_path: &str) -> Result<(), String> {
+    pub fn call_app_bridge_init(
+        &mut self,
+        elf: &ElfFile,
+        asset_path: &str,
+        app_params: &str,
+    ) -> Result<(), String> {
         let address = self
             .resolve_symbol(
                 elf,
@@ -386,12 +449,10 @@ impl GuestLibrary {
             .unwrap_or_else(|_| SAFE_CLIENT_SETTINGS.to_string());
         let fast_flags =
             std::env::var("MOCKTAIL_FAST_FLAGS_JSON").unwrap_or_else(|_| "{}".to_string());
-        let app_params = std::env::var("MOCKTAIL_APP_PARAMS_JSON")
-            .unwrap_or_else(|_| "{\"launchMode\":\"headless\",\"placeId\":0}".to_string());
         let params = self.jni.app_bridge_init_params(
             &settings_json,
             &fast_flags,
-            &app_params,
+            app_params,
             asset_path,
             true,
         )?;
@@ -474,7 +535,12 @@ impl GuestLibrary {
         Ok(())
     }
 
-    pub fn call_start_app(&mut self, elf: &ElfFile, asset_path: &str) -> Result<(), String> {
+    pub fn call_start_app(
+        &mut self,
+        elf: &ElfFile,
+        asset_path: &str,
+        app_params: &str,
+    ) -> Result<(), String> {
         let address = self
             .resolve_symbol(
                 elf,
@@ -486,9 +552,7 @@ impl GuestLibrary {
             .jni
             .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
         let env = self.jni.attach_current_thread()?;
-        let app_params = std::env::var("MOCKTAIL_APP_PARAMS_JSON")
-            .unwrap_or_else(|_| "{\"launchMode\":\"headless\",\"placeId\":0}".to_string());
-        let params = self.jni.start_app_params(&app_params, asset_path, true)?;
+        let params = self.jni.start_app_params(app_params, asset_path, true)?;
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, params) };
@@ -532,31 +596,94 @@ impl GuestLibrary {
     }
 
     pub fn finalize(&mut self) -> Result<usize, String> {
-        if !self.constructors_called {
+        if self.finalized {
             return Ok(0);
         }
-        let metadata = self
-            .executable
-            .metadata()
-            .ok_or_else(|| "guest metadata is unavailable".to_string())?;
+        let mut errors = Vec::new();
         let mut finalizers_run = 0;
-        for finalizer in metadata
-            .finalizers
-            .iter()
-            .rev()
-            .copied()
-            .collect::<Vec<_>>()
-        {
-            self.call_void(finalizer)?;
-            finalizers_run += 1;
+        if self.initialized {
+            if let Some(unload) = self.jni_on_unload {
+                if let Err(error) = self.call_jni_unload(unload) {
+                    errors.push(error);
+                }
+            }
         }
-        if let Some(finalizer) = metadata.legacy_finalizer {
-            self.call_void(finalizer)?;
-            finalizers_run += 1;
+        while let Some(destructor) = self.lifecycle.next_destructor() {
+            if let Err(error) = self.call_destructor(destructor) {
+                errors.push(error);
+            }
         }
-        self.constructors_called = false;
-        self.initialized = false;
-        Ok(finalizers_run)
+        if self.constructors_called {
+            let finalizers = self
+                .executable
+                .metadata()
+                .map(|metadata| (metadata.finalizers.clone(), metadata.legacy_finalizer));
+            match finalizers {
+                Some((finalizers, legacy_finalizer)) => {
+                    for finalizer in finalizers.into_iter().rev() {
+                        match self.call_void(finalizer) {
+                            Ok(()) => finalizers_run += 1,
+                            Err(error) => errors.push(error),
+                        }
+                        if let Err(error) = self.ensure_no_exception("guest finalizer") {
+                            errors.push(error);
+                        }
+                    }
+                    if let Some(finalizer) = legacy_finalizer {
+                        match self.call_void(finalizer) {
+                            Ok(()) => finalizers_run += 1,
+                            Err(error) => errors.push(error),
+                        }
+                        if let Err(error) = self.ensure_no_exception("guest finalizer") {
+                            errors.push(error);
+                        }
+                    }
+                }
+                None => errors.push("guest metadata is unavailable".to_string()),
+            }
+            self.constructors_called = false;
+        }
+        if self.initialized {
+            if let Err(error) = self.jni.restore_functions() {
+                errors.push(error);
+            }
+            if self.jni.current_environment().is_some() {
+                if let Err(error) = self.jni.detach_current_thread() {
+                    errors.push(error);
+                }
+            }
+            self.initialized = false;
+        }
+        self.finalized = true;
+        if errors.is_empty() {
+            Ok(finalizers_run)
+        } else {
+            Err(errors.remove(0))
+        }
+    }
+
+    fn call_destructor(&self, destructor: GuestDestructor) -> Result<(), String> {
+        self.ensure_callable(destructor.function as u64)?;
+        if destructor.with_argument {
+            let function: unsafe extern "C" fn(*mut c_void) =
+                unsafe { std::mem::transmute(destructor.function) };
+            unsafe { function(destructor.argument as *mut c_void) };
+        } else {
+            let function: unsafe extern "C" fn() =
+                unsafe { std::mem::transmute(destructor.function) };
+            unsafe { function() };
+        }
+        self.ensure_no_exception("guest destructor")
+    }
+
+    fn call_jni_unload(&self, address: u64) -> Result<(), String> {
+        self.ensure_callable(address)?;
+        self.jni.attach_current_thread()?;
+        let function: unsafe extern "C" fn(*mut JavaVm, *mut c_void) =
+            unsafe { std::mem::transmute(address) };
+        unsafe { function(self.jni.java_vm_ptr(), std::ptr::null_mut()) };
+        self.jni.restore_functions()?;
+        self.ensure_no_exception("JNI_OnUnload")
     }
 
     fn ensure_no_exception(&self, step: &str) -> Result<(), String> {
@@ -575,7 +702,7 @@ impl GuestLibrary {
         }
         if address == 0
             || !self
-                .executable_ranges
+                .callable_ranges
                 .iter()
                 .any(|(start, end)| address >= *start && address < *end)
         {
@@ -592,6 +719,32 @@ impl GuestLibrary {
         unsafe { function() };
         Ok(())
     }
+}
+
+impl Drop for GuestLibrary {
+    fn drop(&mut self) {
+        let _ = self.finalize();
+    }
+}
+
+fn mapped_ranges(elf: &ElfFile, load_bias: u64) -> Result<Vec<(u64, u64)>, String> {
+    let mut ranges = Vec::new();
+    for header in elf.program_headers()? {
+        if header.segment_type != PT_LOAD || header.memory_size == 0 {
+            continue;
+        }
+        let start = load_bias
+            .checked_add(header.virtual_address)
+            .ok_or_else(|| "guest mapping address is invalid".to_string())?;
+        let end = start
+            .checked_add(header.memory_size)
+            .ok_or_else(|| "guest mapping range is invalid".to_string())?;
+        ranges.push((start, end));
+    }
+    if ranges.is_empty() {
+        return Err("guest ELF has no mapped PT_LOAD segment".to_string());
+    }
+    Ok(ranges)
 }
 
 fn executable_ranges(elf: &ElfFile, load_bias: u64) -> Result<Vec<(u64, u64)>, String> {
@@ -797,6 +950,35 @@ mod tests {
         let report = guest.initialize().unwrap();
         assert_eq!(report.constructors_run, 1);
         assert_eq!(guest.finalize().unwrap(), 1);
+        drop(guest);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn finalization_drains_registered_destructors_once() {
+        let path = std::env::temp_dir().join(format!(
+            "tophat-guest-destructors-{}.so",
+            std::process::id()
+        ));
+        std::fs::write(&path, synthetic_guest(false)).unwrap();
+        let elf = ElfFile::open(&path).unwrap();
+        let mut guest =
+            GuestLibrary::load_with_policy(&elf, |_, _| Ok(None), ConstructorPolicy::RunAll)
+                .unwrap();
+        guest.initialize().unwrap();
+        let finalizer = guest.metadata().unwrap().legacy_finalizer.unwrap();
+        guest
+            .lifecycle
+            .push(GuestDestructor {
+                function: finalizer as usize,
+                argument: 0,
+                with_argument: false,
+            })
+            .unwrap();
+        assert_eq!(guest.lifecycle.len(), 1);
+        assert_eq!(guest.finalize().unwrap(), 1);
+        assert_eq!(guest.lifecycle.len(), 0);
+        assert_eq!(guest.finalize().unwrap(), 0);
         drop(guest);
         let _ = std::fs::remove_file(path);
     }

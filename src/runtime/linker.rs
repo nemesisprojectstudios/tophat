@@ -44,6 +44,8 @@ use super::errno::bionic_errno_ffi;
 use super::graphics_stub;
 #[cfg(unix)]
 use super::guest_images;
+#[cfg(unix)]
+use super::guest_lifecycle;
 
 pub type SymbolMap = HashMap<String, usize>;
 
@@ -249,7 +251,9 @@ fn is_bionic_libc_only_symbol(symbol_name: &str, host_atoi_matches_bionic: bool)
     if matches!(
         symbol_name,
         "__cmsg_nxthdr"
+            | "__cxa_atexit"
             | "__cxa_thread_atexit_impl"
+            | "atexit"
             | "__errno"
             | "__gnu_strerror_r"
             | "__readlink_chk"
@@ -328,6 +332,19 @@ impl LinkerRegistry {
             "dl_iterate_phdr",
             guest_images::dl_iterate_phdr_ffi as *const () as usize,
         );
+        #[cfg(unix)]
+        {
+            self.register_synthetic_symbol(
+                "libc.so",
+                "atexit",
+                guest_lifecycle::atexit_ffi as *const () as usize,
+            );
+            self.register_synthetic_symbol(
+                "libc.so",
+                "__cxa_atexit",
+                guest_lifecycle::cxa_atexit_ffi as *const () as usize,
+            );
+        }
         #[cfg(unix)]
         self.register_synthetic_symbol(
             "libc.so",
@@ -1371,6 +1388,14 @@ mod tests {
                 panic!("Bionic sysconf must not use the host fallback")
             })
             .is_some());
+        #[cfg(unix)]
+        for name in ["atexit", "__cxa_atexit"] {
+            assert!(registry
+                .resolve_symbol_with("libroblox.so", name, true, |_| {
+                    panic!("guest destructor registration must not use the host fallback")
+                })
+                .is_some());
+        }
         #[cfg(target_os = "linux")]
         assert!(registry
             .resolve_symbol("libc.so", "pthread_key_create", true)

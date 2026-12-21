@@ -179,6 +179,15 @@ impl JniRuntime {
         attach_shared(&self.shared)
     }
 
+    pub fn detach_current_thread(&self) -> Result<(), String> {
+        let result = unsafe { detach_current_thread_ffi(self.java_vm_ptr()) };
+        if result == JNI_OK {
+            Ok(())
+        } else {
+            Err(format!("JNI DetachCurrentThread failed: {result}"))
+        }
+    }
+
     pub fn class_handle(&self, name: &str) -> Result<JObjectHandle, String> {
         let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
         Ok(vm.class_handle(name))

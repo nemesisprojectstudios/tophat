@@ -86,8 +86,8 @@ Usage:
   tophat config get <path>        Print a config value (dot-separated path)
   tophat config set <path> <val>  Set a config value
   tophat config remove <path>     Remove a config key (backend default)
-  tophat launch [uri]             Parse a Roblox launch URI and log the join
-                                  (runtime port pending, milestone 3)
+  tophat launch [uri]             Launch the active payload with an optional
+                                  Roblox launch URI
   tophat payload status           Print the payload store state as JSON
   tophat payload garbage          Delete unreferenced payload trees
   tophat payload verify <dir>     Verify a prepared payload tree against its
@@ -134,8 +134,8 @@ Usage:
   tophat runtime load <library.so>
                                   Map and relocate without calling guest code
   tophat runtime initialize <library.so>
-                                  Live probe: replay constructors and run the
-                                  headless JNI startup sequence, then exit
+                                  Live probe: replay constructors, run the
+                                  headless JNI startup, finalize, and exit
   tophat runtime launch-uri <uri> Parse a Roblox launch URI
   tophat runtime launch-game <json>
                                   Parse a WebView launchGame command
@@ -192,24 +192,144 @@ fn cmd_config(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Parses a launch URI and reports the join data. The actual client launch
-/// arrives with the runtime port (milestone 3).
 fn cmd_launch(args: &[String]) -> Result<(), String> {
     let uri = args.first().map(String::as_str).unwrap_or("");
-    if uri.is_empty() {
+    let app_params = if uri.is_empty() {
         info("Launch requested: home screen (no URI)");
-        return Ok(());
+        runtime::DEFAULT_HEADLESS_APP_PARAMS.to_string()
+    } else {
+        let data = gamejoin::get_join_data(uri);
+        info(&format!(
+            "Launch URI parsed: type {:?}, place {:?}, job {:?}, access code {:?}",
+            data.join_type, data.place_id, data.job_id, data.access_code
+        ));
+        match gamejoin::build_experience_uri(&data) {
+            Some(experience) => {
+                info(&format!("Experience URI: {experience}"));
+                let mut request = runtime::launch::RobloxExperienceLaunchRequest::default();
+                let status = runtime::launch_uri::parse_roblox_launch_uri(uri, None, &mut request);
+                if !status.is_ok() {
+                    return Err(format!("{} [{:?}]", status.message(), status.code()));
+                }
+                request.canonical_json
+            }
+            None => {
+                info("No joinable experience in this URI; opening home");
+                runtime::DEFAULT_HEADLESS_APP_PARAMS.to_string()
+            }
+        }
+    };
+    launch_active_payload(&app_params)
+}
+
+#[cfg(unix)]
+static LAUNCH_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn request_launch_stop(_: libc::c_int) {
+    LAUNCH_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+struct LaunchSignalGuard {
+    interrupt: libc::sighandler_t,
+    terminate: libc::sighandler_t,
+}
+
+#[cfg(unix)]
+impl LaunchSignalGuard {
+    fn install() -> Result<LaunchSignalGuard, String> {
+        LAUNCH_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let interrupt = unsafe {
+            libc::signal(
+                libc::SIGINT,
+                request_launch_stop as *const () as libc::sighandler_t,
+            )
+        };
+        if interrupt == libc::SIG_ERR {
+            return Err("cannot install SIGINT launch handler".to_string());
+        }
+        let terminate = unsafe {
+            libc::signal(
+                libc::SIGTERM,
+                request_launch_stop as *const () as libc::sighandler_t,
+            )
+        };
+        if terminate == libc::SIG_ERR {
+            unsafe {
+                libc::signal(libc::SIGINT, interrupt);
+            }
+            return Err("cannot install SIGTERM launch handler".to_string());
+        }
+        Ok(LaunchSignalGuard {
+            interrupt,
+            terminate,
+        })
     }
-    let data = gamejoin::get_join_data(uri);
+
+    fn wait(&self) {
+        while LAUNCH_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+            unsafe {
+                libc::pause();
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LaunchSignalGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::signal(libc::SIGINT, self.interrupt);
+            libc::signal(libc::SIGTERM, self.terminate);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn launch_active_payload(app_params: &str) -> Result<(), String> {
+    let environment = runtime::ProcessEnvironment;
+    let paths = runtime::paths::RuntimePaths::from_environment(&environment, None);
+    let active = paths.resolve_active_payload();
+    if !active.is_ok() {
+        return Err(active.error);
+    }
+    if !active.active {
+        return Err("no active payload to launch".to_string());
+    }
+    let _signals = LaunchSignalGuard::install()?;
+    runtime::paths::export_runtime_path_environment(&paths)?;
+    runtime::paths::prepare_managed_payload_working_directory(&paths, &active)?;
+    let library = active.roblox_library.clone();
+    let asset_path = active.assets_content.to_string_lossy().into_owned();
+    let elf = crate::elfid::ElfFile::open(&library)?;
+    let directory = library
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let registry = runtime::linker::LinkerRegistry::new();
+    let mut guest = runtime::guest::GuestLibrary::load_with_dependencies_and_policy(
+        &elf,
+        directory,
+        &registry,
+        true,
+        |name| runtime::linker::HostSymbolResolver.resolve(name),
+        runtime::guest::ConstructorPolicy::RunAll,
+    )?;
+    let report = guest.start_headless(&elf, &asset_path, app_params)?;
     info(&format!(
-        "Launch URI parsed: type {:?}, place {:?}, job {:?}, access code {:?}",
-        data.join_type, data.place_id, data.job_id, data.access_code
+        "Launched {} with {} constructor(s)",
+        library.display(),
+        report.initialization.constructors_run
     ));
-    match gamejoin::build_experience_uri(&data) {
-        Some(experience) => info(&format!("Experience URI: {experience}")),
-        None => info("No joinable experience in this URI; opening home"),
-    }
+    _signals.wait();
+    let finalizers_run = guest.finalize()?;
+    info(&format!("Guest finalized: {finalizers_run} finalizer(s)"));
     Ok(())
+}
+
+#[cfg(not(unix))]
+fn launch_active_payload(_: &str) -> Result<(), String> {
+    Err("runtime loading is unsupported on this platform".to_string())
 }
 
 fn cmd_payload(args: &[String]) -> Result<(), String> {
@@ -905,33 +1025,26 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
                 |name| runtime::linker::HostSymbolResolver.resolve(name),
                 runtime::guest::ConstructorPolicy::RunAll,
             )?;
-            let dependency_count = guest.dependencies().len();
-            let report = guest.initialize()?;
             let asset_path = std::env::var("MOCKTAIL_ASSET_PATH").unwrap_or_else(|_| {
                 directory
                     .join("assets/content")
                     .to_string_lossy()
                     .into_owned()
             });
-            guest.call_set_asset_path(&elf, &asset_path)?;
-            guest.call_game_global_init(&elf)?;
-            guest.call_update_adapter_init(&elf)?;
-            let settings_result = guest.call_init_client_settings(&elf)?;
-            guest.call_post_client_settings(&elf)?;
-            guest.call_app_bridge_app_start(&elf)?;
-            guest.call_app_bridge_init(&elf, &asset_path)?;
-            guest.call_task_scheduler_foreground(&elf)?;
-            guest.call_start_app(&elf, &asset_path)?;
-            guest.call_start_lua_app(&elf)?;
-            guest.call_send_app_ready(&elf)?;
+            let app_params = std::env::var("MOCKTAIL_APP_PARAMS_JSON")
+                .unwrap_or_else(|_| runtime::DEFAULT_HEADLESS_APP_PARAMS.to_string());
+            let report = guest.start_headless(&elf, &asset_path, &app_params)?;
             println!("library: {path}");
-            println!("dependencies: {dependency_count}");
-            println!("constructors run: {}", report.constructors_run);
-            println!("JNI version: {:#x}", report.jni_version);
+            println!("dependencies: {}", report.dependency_count);
+            println!(
+                "constructors run: {}",
+                report.initialization.constructors_run
+            );
+            println!("JNI version: {:#x}", report.initialization.jni_version);
             println!("set asset path: ok");
             println!("game global init: ok");
             println!("update adapter init: ok");
-            println!("init client settings: {settings_result}");
+            println!("init client settings: {}", report.client_settings_result);
             println!("post client settings: ok");
             println!("app bridge app start: ok");
             println!("app bridge init: ok");
@@ -939,8 +1052,9 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("app bridge start app: ok");
             println!("app bridge start lua app: ok");
             println!("app bridge send app ready: ok");
-            let _ = std::io::Write::flush(&mut std::io::stdout());
-            unsafe { libc::_exit(0) }
+            let finalizers_run = guest.finalize()?;
+            println!("finalizers run: {finalizers_run}");
+            Ok(())
         }
         #[cfg(not(unix))]
         Some("load" | "initialize") => {

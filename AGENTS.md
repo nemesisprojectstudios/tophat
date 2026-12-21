@@ -48,9 +48,12 @@ start, V2 initialization, task scheduler foreground, StartApp, Lua startup, and
 AppReady. The real Roblox 2.749.1427 payload passes this probe (2,361 constructors
 and JNI 1.6), including its Bionic `dl_iterate_phdr` bridge and destructor-safe
 pthread TLS cleanup. Pending JNI exceptions are rejected after guest
-initialization and each startup call. The probe exits immediately after reporting
-because guest `atexit` ownership is not implemented yet; full guest lifecycle and
-the remaining Roblox-specific JNI host bridges are still pending. The roadmap lives in `docs/roadmap.md`.
+initialization and each startup call. Guest process-destructor ownership,
+idempotent finalization, and the active-payload `tophat launch` path are
+implemented; the probe now finalizes normally instead of calling `_exit`.
+Real-payload teardown validation, thread-local destructor ownership, full guest
+lifecycle coverage, and the remaining Roblox-specific JNI host bridges are still
+pending. The roadmap lives in `docs/roadmap.md`.
 
 ## Binding directives
 
