@@ -25,37 +25,6 @@ use super::jnivm::JNI_VERSION_1_6;
 use super::linker::{HostSymbolResolver, LinkerRegistry};
 
 const PF_X: u32 = 1;
-const SAFE_CLIENT_SETTINGS: &str = r#"{
-  "applicationSettings": {
-    "BeginScheduledFlagFetch3": "False",
-    "BeginScheduledFlagFetch5": "false",
-    "RetryFlagPrefetchOnBackgroundFailure": "false",
-    "FFlagEnableVersionCheckFromClientSettingsCDN": "False",
-    "FIntScheduledFlagFetchPeriodMinutes": "1000000",
-    "FIntScheduledFlagFetchPeriodFlexMinutes": "0",
-    "DFFlagFetchAndWriteFlagsAfterSuccessfulCachedFlagsLoad": "False",
-    "DFFlagWriteFlagCacheAfterDynamicFetch": "False",
-    "DFFlagWriteFlagCacheAfterFlagFetch": "False",
-    "DFFlagWriteFlagCacheAfterFlagFetch2": "False",
-    "DFFlagEnableAppPlatformQoSEmergencyOnStartup3": "False",
-    "DFFlagEnableAppPlatformQoSEmergencyOnFlagReload3": "False",
-    "DFFlagEnableAppPlatformQoSEmergencyOnFlagReload4": "False",
-    "FFlagAndroidEnableQoS": "False",
-    "FFlagEnableNetworkStatusObserving": "False",
-    "DFFlagDontReportAccumulatedStatsInHttpClientDestroy2": "True",
-    "FFlagEnableJNIAppbridgeStartMilestone": "False"
-  }
-}"#;
-
-// Nightcap's overrides. Roblox must not compile shaders on several threads with
-// NVIDIA's driver (vendor 4318), and its newer HTTP client and default retries
-// misbehave outside Android.
-const CLIENT_SETTINGS_OVERRIDES: &str = r#"{
-    "FStringGraphicsVulkanShaderMTDenyPattern": "4318:.*",
-    "FFlagUseRuntimeMutexRvHttpClient": "False",
-    "DFFlagHttpClientSkipRetryForStreamingRequests": "True",
-    "FFlagLuaAppDefaultHttpRetry": "False"
-}"#;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ConstructorPolicy {
@@ -671,13 +640,11 @@ impl GuestLibrary {
             .jni
             .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
         let env = self.jni.attach_current_thread()?;
-        let settings_json = std::env::var("MOCKTAIL_CLIENT_SETTINGS_JSON")
-            .unwrap_or_else(|_| SAFE_CLIENT_SETTINGS.to_string());
-        let settings = self.jni.new_string_utf(&settings_json)?;
-        let overrides = self.jni.new_string_utf(
-            &std::env::var("MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON")
-                .unwrap_or_else(|_| CLIENT_SETTINGS_OVERRIDES.to_string()),
-        )?;
+        let settings_json = super::client_settings::current();
+        let settings = self.jni.new_string_utf(settings_json)?;
+        let overrides = self
+            .jni
+            .new_string_utf(&super::client_settings::overrides())?;
         let group = self.jni.new_string_utf(
             &std::env::var("MOCKTAIL_CLIENT_SETTINGS_GROUP")
                 .unwrap_or_else(|_| "GoogleAndroidApp".to_string()),
@@ -733,12 +700,11 @@ impl GuestLibrary {
             .jni
             .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
         let env = self.jni.attach_current_thread()?;
-        let settings_json = std::env::var("MOCKTAIL_CLIENT_SETTINGS_JSON")
-            .unwrap_or_else(|_| SAFE_CLIENT_SETTINGS.to_string());
+        let settings_json = super::client_settings::current();
         let fast_flags =
             std::env::var("MOCKTAIL_FAST_FLAGS_JSON").unwrap_or_else(|_| "{}".to_string());
         let params = self.jni.app_bridge_init_params(
-            &settings_json,
+            settings_json,
             &fast_flags,
             app_params,
             asset_path,

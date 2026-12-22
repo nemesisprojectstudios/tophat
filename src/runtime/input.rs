@@ -10,12 +10,14 @@ use super::guest::GuestLibrary;
 use super::jni_ffi::JniEnv;
 use super::jni_runtime::JniRuntime;
 use super::jni_text_box::{self, TextCommand};
-use super::text_editor::{Change, Clipboard, EditKey, TextEditor};
+use super::text_editor::{Change, Clipboard, EditKey, TextBox, TextEditor};
 use crate::elfid::ElfFile;
 use crate::logger::warn;
 
 // Roblox only answers whether it wants the mouse locked when asked.
 const LOCK_INTERVAL: Duration = Duration::from_millis(4);
+// Roblox moves the box while it animates or scrolls, also without telling.
+const PLACE_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputEvent {
@@ -201,6 +203,8 @@ pub trait Roblox {
     fn return_pressed(&mut self, handle: i64);
     fn release_focus(&mut self, handle: i64);
     fn wants_mouse_locked(&mut self) -> bool;
+    /// The place and look of the focused text box.
+    fn text_box(&mut self) -> Option<TextBox>;
 }
 
 struct SystemClipboard(Option<arboard::Clipboard>);
@@ -241,6 +245,8 @@ pub struct Input<R> {
     /// Held keys the editor used, whose release Roblox must not see.
     consumed: Vec<u32>,
     editor: Option<TextEditor>,
+    editor_changed: bool,
+    place_checked: Instant,
 }
 
 impl<R: Roblox> Input<R> {
@@ -256,12 +262,30 @@ impl<R: Roblox> Input<R> {
             keys: Vec::new(),
             consumed: Vec::new(),
             editor: None,
+            editor_changed: false,
+            place_checked: Instant::now(),
         }
     }
 
     /// Where the focused text box is, for the input method's window.
     pub fn text_area(&self) -> Option<[f32; 4]> {
         self.editor.as_ref().map(|editor| editor.text_box().area)
+    }
+
+    /// The focused text box after a change to it, or an inner none once it lost
+    /// focus. Nothing if the picture is still right.
+    pub fn changed_editor(&mut self, now: Instant) -> Option<Option<&TextEditor>> {
+        if let Some(editor) = &mut self.editor {
+            if now.duration_since(self.place_checked) >= PLACE_INTERVAL {
+                self.place_checked = now;
+                if let Some(place) = self.roblox.text_box() {
+                    if place.area[2] > 0.0 && place.area[3] > 0.0 {
+                        self.editor_changed |= editor.restyle(place.area, place.style);
+                    }
+                }
+            }
+        }
+        std::mem::take(&mut self.editor_changed).then_some(self.editor.as_ref())
     }
 
     /// The position Roblox believes the pointer has.
@@ -285,6 +309,7 @@ impl<R: Roblox> Input<R> {
     }
 
     fn text_command(&mut self, command: TextCommand) {
+        self.editor_changed = true;
         match command {
             TextCommand::Show(text_box) => self.editor = Some(TextEditor::new(text_box)),
             TextCommand::Hide => self.editor = None,
@@ -419,6 +444,7 @@ impl<R: Roblox> Input<R> {
 
     /// Tells Roblox about an edit in the order Android's text field does.
     fn report(&mut self, change: Change) {
+        self.editor_changed |= change != Change::None;
         let Some(editor) = &self.editor else { return };
         let text_box = editor.text_box();
         let (handle, text) = (text_box.handle, text_box.text.as_str());
@@ -465,6 +491,7 @@ pub struct GuestInput {
     pass_text: Option<unsafe extern "C" fn(Env, Class, i64, *mut c_void, u8, i32)>,
     return_pressed: Option<unsafe extern "C" fn(Env, Class, i64)>,
     release_focus: Option<unsafe extern "C" fn(Env, Class, i64)>,
+    text_box: Option<unsafe extern "C" fn(Env, Class) -> *mut c_void>,
 }
 
 impl GuestInput {
@@ -500,6 +527,7 @@ impl GuestInput {
                 "nativeReturnPressedFromOnScreenKeyboard"
             ),
             release_focus: entry!("NativeGLInterface", "nativeReleaseFocus"),
+            text_box: entry!("NativeGLInterface", "nativeGetTextBoxInfo"),
         })
     }
 
@@ -598,11 +626,16 @@ impl Roblox for GuestInput {
         self.mouse_locked
             .is_some_and(|call| unsafe { call(self.env, self.input_class) } != 0)
     }
+
+    fn text_box(&mut self) -> Option<TextBox> {
+        let info = unsafe { self.text_box?(self.env, self.gl_class) };
+        self.check("a text box query");
+        self.jni.take_text_box(info)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::text_editor::TextBox;
     use super::*;
 
     #[derive(Default)]
@@ -634,6 +667,9 @@ mod tests {
         }
         fn return_pressed(&mut self, handle: i64) {
             self.calls.push(format!("return {handle}"));
+        }
+        fn text_box(&mut self) -> Option<TextBox> {
+            None
         }
         fn release_focus(&mut self, handle: i64) {
             self.calls.push(format!("release {handle}"));

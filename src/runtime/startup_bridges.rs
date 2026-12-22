@@ -3,8 +3,8 @@
 //! NativeSettings, storage and app-bridge calls that Roblox expects around its
 //! global initialization, in the order of Nightcap's engine startup.
 //!
-//! Paths are passed as Android paths, which the libc shims translate. Cookies,
-//! the user ID and advertising headers are left out until login exists.
+//! Paths are passed as Android paths, which the libc shims translate. The user
+//! ID, account cookies and advertising headers are left out until login exists.
 
 use std::ffi::c_void;
 
@@ -86,7 +86,14 @@ pub fn apply_native_settings(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), 
         &[&format!("{EXTERNAL}/files")],
     )?;
     set("nativeSetPreferencesFile", &["prefs"])?;
-    set("nativeInitFastLog", &[])
+    set("nativeInitFastLog", &[])?;
+    if let Some(cookie) = super::browser_tracker::cookie() {
+        set(
+            "nativeSetMultipleCookies",
+            &["https://www.roblox.com/", cookie],
+        )?;
+    }
+    Ok(())
 }
 
 /// Runs after the asset path is known and before Roblox's global init.
@@ -122,6 +129,7 @@ pub fn before_global_init(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), Str
 
 /// Runs right before `nativeAppBridgeAppStart`.
 pub fn before_app_start(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
+    super::message_bus::install(guest, elf)?;
     let not_first_install = std::ptr::null_mut::<c_void>();
     guest.call_if_present(
         elf,

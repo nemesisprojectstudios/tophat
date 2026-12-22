@@ -48,6 +48,41 @@ impl Http {
         Ok(String::from_utf8_lossy(&buf).into_owned())
     }
 
+    /// GETs a text, giving up after `timeout`.
+    pub fn get_string_within(&self, url: &str, timeout: Duration) -> Result<String, String> {
+        let response = self.agent.get(url).timeout(timeout).call();
+        let mut text = String::new();
+        response
+            .map_err(|e| e.to_string())?
+            .into_reader()
+            .take(16 * 1024 * 1024)
+            .read_to_string(&mut text)
+            .map_err(|e| e.to_string())?;
+        Ok(text)
+    }
+
+    /// POSTs a JSON text and returns the cookies the server sets.
+    #[cfg(target_os = "linux")]
+    pub fn post_for_cookies(
+        &self,
+        url: &str,
+        body: &str,
+        timeout: Duration,
+    ) -> Result<Vec<String>, String> {
+        let response = self
+            .agent
+            .post(url)
+            .timeout(timeout)
+            .set("Accept", "application/json")
+            .set("Content-Type", "application/json")
+            .send_string(body)
+            .map_err(|e| {
+                Self::status_of(&e).map_or("no connection".into(), |s| format!("HTTP {s}"))
+            })?;
+        let cookies = response.all("set-cookie");
+        Ok(cookies.into_iter().map(str::to_string).collect())
+    }
+
     /// GETs a JSON object. HTTP errors and JSON parse errors are kept apart:
     /// the error carries the HTTP status (None for network/parse failures) so
     /// callers can react to private/missing channels.

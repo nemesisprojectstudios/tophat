@@ -16,7 +16,7 @@ use ash::vk;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
-use super::{display_size, vulkan_etc2};
+use super::{display_size, vulkan_etc2, vulkan_text};
 use crate::logger::{info, warn};
 
 const ANDROID_SURFACE: &CStr = c"VK_KHR_android_surface";
@@ -558,6 +558,8 @@ unsafe extern "system" fn create_swapchain(
     };
     let requested = &*create_info;
     let mut chosen = *requested;
+    // Typed text is drawn onto the finished image.
+    chosen.image_usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
     let physical_device: vk::PhysicalDevice =
         vk::Handle::from_raw(PHYSICAL_DEVICE.load(Ordering::Acquire) as u64);
     let pacing = pacing();
@@ -589,6 +591,9 @@ unsafe extern "system" fn create_swapchain(
         chosen.present_mode,
         chosen.min_image_count
     ));
+    if result == vk::Result::SUCCESS {
+        vulkan_text::set_swapchain(physical_device, device, *output, &chosen);
+    }
     result
 }
 
@@ -633,7 +638,13 @@ unsafe extern "system" fn queue_present(
     let Some(present) = cached_host_call!(c"vkQueuePresentKHR", vk::PFN_vkQueuePresentKHR) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
-    let result = usable(present(queue, present_info));
+    let drawn = vulkan_text::draw(queue, &*present_info);
+    let mut with_text = *present_info;
+    if let Some(finished) = &drawn {
+        with_text.wait_semaphore_count = 1;
+        with_text.p_wait_semaphores = finished;
+    }
+    let result = usable(present(queue, &with_text));
     if !(*present_info).p_results.is_null() {
         for index in 0..(*present_info).swapchain_count as usize {
             let result = (*present_info).p_results.add(index);
@@ -687,7 +698,7 @@ fn device_adapter(name: &CStr) -> Option<usize> {
         b"vkAcquireNextImageKHR" => acquire_next_image as *const (),
         b"vkAcquireNextImage2KHR" => acquire_next_image2 as *const (),
         b"vkQueuePresentKHR" => queue_present as *const (),
-        _ => return None,
+        _ => return vulkan_text::device_adapter(name),
     };
     Some(function as usize)
 }
