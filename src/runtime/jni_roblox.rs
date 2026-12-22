@@ -230,7 +230,7 @@ fn system_service_result(
         "sensor" => "android/hardware/SensorManager",
         "connectivity" => "android/net/ConnectivityManager",
         "power" => "android/os/PowerManager",
-        "audio" => return None,
+        "audio" => "android/media/AudioManager",
         _ => "java/lang/Object",
     };
     singleton_result(vm, class_name)
@@ -327,6 +327,14 @@ pub fn method_result_with_args(
         if name == "getSystemService" && signature.starts_with("(Ljava/lang/String;)") {
             return system_service_result(vm, name, signature, args);
         }
+        if name == "getProperty" && signature == "(Ljava/lang/String;)Ljava/lang/String;" {
+            let value: &[u8] = match string_argument(vm, args).as_deref() {
+                Some("android.media.property.OUTPUT_SAMPLE_RATE") => b"48000",
+                Some("android.media.property.OUTPUT_FRAMES_PER_BUFFER") => b"512",
+                _ => b"",
+            };
+            return Some(FieldValue::Object(vm.new_string_utf(value).get()));
+        }
         if name == "getNativeHelper" && !is_static {
             return native_helper_result(vm, receiver);
         }
@@ -404,6 +412,7 @@ pub fn method_result_with_args(
             "I",
         ) => Some(FieldValue::Int(33)),
         ("getRefreshRate", "I") => Some(FieldValue::Int(60)),
+        ("checkInit", "Z") => Some(FieldValue::Boolean(true)),
         ("getOutputSampleRate", "I") => Some(FieldValue::Int(48000)),
         ("getOutputBlockSize", "I") => Some(FieldValue::Int(512)),
         ("getRotation" | "getInt" | "getMode", "I") => Some(FieldValue::Int(0)),
@@ -531,15 +540,16 @@ mod tests {
         let audio_arg = JValue {
             l: audio.get() as *mut c_void,
         };
-        assert!(method_result_with_args(
+        let manager = method_result_with_args(
             &mut vm,
             "getSystemService",
             "(Ljava/lang/String;)Ljava/lang/Object;",
             false,
             0,
             &audio_arg,
-        )
-        .is_none());
+        );
+        let expected = vm.singleton_object("android/media/AudioManager").unwrap();
+        assert_eq!(manager, Some(FieldValue::Object(expected.get())));
         assert_eq!(
             method_result_with_args(
                 &mut vm,

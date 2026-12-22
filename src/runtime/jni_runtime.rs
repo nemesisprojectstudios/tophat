@@ -276,6 +276,22 @@ impl JniRuntime {
             .collect()
     }
 
+    /// Copies the first bytes of a Java array, or returns false if it is shorter.
+    pub fn copy_bytes(&self, raw: *mut c_void, size: usize, copy: &mut Vec<i8>) -> bool {
+        copy.clear();
+        let Ok(vm) = self.shared.vm.lock() else {
+            return false;
+        };
+        let Some(Array::Byte(bytes)) = vm.array(raw as u64) else {
+            return false;
+        };
+        let Some(bytes) = bytes.get(..size) else {
+            return false;
+        };
+        copy.extend_from_slice(bytes);
+        !copy.is_empty()
+    }
+
     pub fn int_field(&self, object: *mut c_void, name: &str) -> Option<i32> {
         let vm = self.shared.vm.lock().ok()?;
         match vm.instance_field_named(object as u64, name)? {
@@ -1887,6 +1903,12 @@ unsafe extern "C" fn attach_current_thread_ffi(
     let Some(shared) = shared_from_java(vm) else {
         return JNI_EINVAL;
     };
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let Some(args) = args.cast::<JavaVmAttachArgs>().as_ref() {
+        if !args.name.is_null() {
+            super::audio::prepare_thread(std::ffi::CStr::from_ptr(args.name));
+        }
+    }
     match attach_shared(&shared) {
         Ok(env) => {
             *environment = env.cast();

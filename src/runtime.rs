@@ -24,6 +24,8 @@ pub mod android_stub;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod android_system;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod audio;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod bionic_atfork;
