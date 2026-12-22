@@ -16,6 +16,7 @@ use ash::vk;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
+use super::vulkan_slow::{self, Work, SLOW_FRAMES};
 use super::{display_size, vulkan_etc2, vulkan_keep, vulkan_text};
 use crate::logger::{info, warn};
 
@@ -230,7 +231,7 @@ impl FrameTimes {
         }
     }
 
-    fn note(&self, now: Instant) {
+    fn note(&self, now: Instant) -> Option<u32> {
         if let Some(last) = lock(&self.last).replace(now) {
             let micros = now.duration_since(last).as_micros() as u32;
             let step = micros as usize / 250;
@@ -238,7 +239,9 @@ impl FrameTimes {
             let timed = self.timed.load(Ordering::Relaxed);
             self.recent[timed as usize % self.recent.len()].store(micros, Ordering::Relaxed);
             self.timed.store(timed + 1, Ordering::Release);
+            return Some(micros);
         }
+        None
     }
 
     fn latest(&self, first: u64, history: Duration) -> Vec<u32> {
@@ -275,6 +278,11 @@ impl FrameTimes {
 
 pub fn take_slowest_frame() -> Option<f64> {
     FRAME_TIMES.take_slowest()
+}
+
+/// What the slow frames since the last call were spent on.
+pub fn take_slow_frames() -> Option<String> {
+    SLOW_FRAMES.take()
 }
 
 /// How many frame times were taken so far.
@@ -753,7 +761,9 @@ unsafe extern "system" fn acquire_next_image(
 ) -> vk::Result {
     match cached_host_call!(c"vkAcquireNextImageKHR", vk::PFN_vkAcquireNextImageKHR) {
         Some(acquire) => {
-            let result = acquire(device, swapchain, timeout, semaphore, fence, index);
+            let result = SLOW_FRAMES.time(Work::Showing, || {
+                acquire(device, swapchain, timeout, semaphore, fence, index)
+            });
             vulkan_keep::note_acquired(swapchain, *index, result);
             usable(result)
         }
@@ -768,7 +778,7 @@ unsafe extern "system" fn acquire_next_image2(
 ) -> vk::Result {
     match cached_host_call!(c"vkAcquireNextImage2KHR", vk::PFN_vkAcquireNextImage2KHR) {
         Some(acquire) => {
-            let result = acquire(device, acquire_info, index);
+            let result = SLOW_FRAMES.time(Work::Showing, || acquire(device, acquire_info, index));
             vulkan_keep::note_acquired((*acquire_info).swapchain, *index, result);
             usable(result)
         }
@@ -789,14 +799,16 @@ unsafe extern "system" fn queue_present(
         with_text.wait_semaphore_count = 1;
         with_text.p_wait_semaphores = finished;
     }
-    let result = present(queue, &with_text);
+    let result = SLOW_FRAMES.time(Work::Showing, || present(queue, &with_text));
     for index in 0..(*present_info).swapchain_count as usize {
         let swapchain = *(*present_info).p_swapchains.add(index);
         let image = *(*present_info).p_image_indices.add(index);
         vulkan_keep::note_presented(swapchain, image, result);
     }
     let result = usable(result);
-    FRAME_TIMES.note(Instant::now());
+    if let Some(micros) = FRAME_TIMES.note(Instant::now()) {
+        SLOW_FRAMES.frame(u64::from(micros));
+    }
     if !(*present_info).p_results.is_null() {
         for index in 0..(*present_info).swapchain_count as usize {
             let result = (*present_info).p_results.add(index);
@@ -851,7 +863,9 @@ fn device_adapter(name: &CStr) -> Option<usize> {
         b"vkAcquireNextImageKHR" => acquire_next_image as *const (),
         b"vkAcquireNextImage2KHR" => acquire_next_image2 as *const (),
         b"vkQueuePresentKHR" => queue_present as *const (),
-        _ => return vulkan_text::device_adapter(name),
+        _ => {
+            return vulkan_text::device_adapter(name).or_else(|| vulkan_slow::device_adapter(name))
+        }
     };
     Some(function as usize)
 }

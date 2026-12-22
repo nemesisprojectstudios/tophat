@@ -86,9 +86,14 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 63. Input methods show their preview in the text box, underlined (`TextEditor::compose`). Checked with unit tests only.
 64. The main loop's 100 µs rest must stay short: Nightcap found that Roblox posts a step to the main thread for every frame, and a late one costs a frame. Without GameMode, Nightcap also spins to keep the processor's clock up. Tophat logs the governor instead; decide after a log from the RTX 2060.
 
+65. `src/runtime/vulkan_slow.rs` times the Vulkan calls that can hold up a frame (pipelines, memory, fences, acquire and present) and logs what frames over twice the usual time were spent in. Calls on other threads count too, so the parts can add up to more than the frame.
+66. Not the cause of slow frames, checked on real Roblox: Roblox saves and loads `shadercachevk.bin` itself, but only on a clean exit. Java objects barely grow in the menus (2 strings in 18 seconds).
+67. NVIDIA's shader cache may grow to 2 GB, as in Nightcap. The effect is not measured.
+68. Touch goes to `nativePassInput`. Checked on real Roblox with clicks sent as taps, not with a touch screen. `isTouchDevice` stays false, so games do not show their phone controls.
+
 ## Validation of this change
 
-- 357 unit tests pass, including race tests that hung on the previous code.
+- 359 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -121,7 +126,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 
 ## Remaining increments
 
-1. Confirm on the RTX 2060 that the menus react after leaving a game, that sound plays and that the ping shows.
+1. Read the `slow frame(s)` line of a game on the RTX 2060 and fix the largest part.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
 3. Measure how long the texture encoder takes on the RTX 2060, and adjust `BLOCKS_PER_SECOND` in `vulkan_etc2.rs`.
 4. Continue with the remaining Nightcap features.
@@ -135,12 +140,11 @@ Map the Roblox hosts to a local HTTPS server that answers 401 for `users.roblox.
 - Voice chat was only checked with a stand-in library and a virtual microphone.
 - Only Roblox's session cookie is kept between launches, not Nightcap's whole cookie jar. Without a connection at launch, Roblox starts signed out.
 - Nightcap reads Roblox's memory to learn whether a game turns its camera with the right mouse button. Tophat always assumes so, which is Nightcap's fallback.
-- Java objects and strings are never freed, except the text box descriptions Tophat asks for itself. Measure the growth in a long session.
+- Java objects and strings are never freed (few in the menus, not measured in a long game), except the text box descriptions Tophat asks for itself. Measure the growth in a long session.
 - Web pages: buying Robux and a proxy are not handled. The page after a failed load is WebKit's own.
 - Two runs on an RTX 2060 (Hyprland, 240 Hz): sign-in, saved session, joining, sound and leaving worked, with 235 frames per second in a game. Their problems were slow startup (item 47), text boxes (item 48), slow menus before and after a game (item 49) and a stray overlay (item 50). The first two and the last are reproduced and fixed on real Roblox. The menus after a game are not reproduced, because that needs an account; the frame count of the second run fits item 49.
 - Haptics exist only for VR in Nightcap.
 - Text drawing has no fallback fonts beyond Roblox's own, its emoji and egui's, so some scripts show boxes.
-- Input still missing: touch.
 - On X11, synthetic wheel clicks and locked movement arrived twice from winit. Check with a real mouse.
 - The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.
 - Copying an ETC2 image to a buffer is skipped with a warning, and ETC2 copies to or from other formats are not translated. Nightcap handles both.

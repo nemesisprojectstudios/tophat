@@ -13,7 +13,7 @@ use std::time::Duration;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
-    DeviceEvent, DeviceId, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+    DeviceEvent, DeviceId, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, PhysicalKey};
@@ -23,7 +23,7 @@ use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesExtWay
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use super::display_size::{self, DisplaySize};
-use super::input::{InputEvent, Key};
+use super::input::{InputEvent, Key, TouchAction};
 use super::vulkan::{self, Pacing};
 use crate::logger::{info, warn};
 
@@ -202,6 +202,22 @@ impl App {
                     (position.x as f32 * scale).clamp(0.0, (size.width - 1) as f32),
                     (position.y as f32 * scale).clamp(0.0, (size.height - 1) as f32),
                 )
+            }
+            WindowEvent::Touch(touch) => {
+                let scale = self.render_scale();
+                let size = display_size::window_size();
+                InputEvent::Touch {
+                    finger: touch.id,
+                    position: (
+                        (touch.location.x as f32 * scale).clamp(0.0, (size.width - 1) as f32),
+                        (touch.location.y as f32 * scale).clamp(0.0, (size.height - 1) as f32),
+                    ),
+                    action: match touch.phase {
+                        TouchPhase::Started => TouchAction::Down,
+                        TouchPhase::Moved => TouchAction::Move,
+                        TouchPhase::Ended | TouchPhase::Cancelled => TouchAction::Up,
+                    },
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => InputEvent::Button {
                 button: button_number(*button)?,

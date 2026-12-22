@@ -158,6 +158,8 @@ pub mod vulkan_etc2;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod vulkan_keep;
 #[cfg(target_os = "linux")]
+pub mod vulkan_slow;
+#[cfg(target_os = "linux")]
 pub mod vulkan_text;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod web_pages;
