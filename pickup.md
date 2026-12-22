@@ -26,7 +26,7 @@ Checkpoint: guest thread, lock and exit fixes on top of `dc57917`.
 
 ## Validation of this change
 
-- 239 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
+- 240 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -35,13 +35,15 @@ Checkpoint: guest thread, lock and exit fixes on top of `dc57917`.
 | `pthread_getspecific`, 4 threads | 995 ns | 5 ns |
 | rwlock read lock and unlock | 157 ns | 22 ns |
 | recursive mutex lock and unlock | 205 ns | 26 ns |
+| JNI environment lookup, 4 threads | 834 ns | 11 ns |
+| JNI `ExceptionCheck`, 4 threads | 1430 ns | 762 ns |
 
 - The real payload has not been run with these changes.
 
 ## Remaining increments
 
 1. Run the real-payload startup probe and a signal-driven `tophat launch` on the owner's machine.
-2. Take the global registry lock out of JNI environment lookup, then measure the single `Vm` lock under real startup before redesigning it.
+2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
 3. Add the remaining Nightcap NativeSettings and app-bridge notification-listener startup bridges.
 4. Implement the window, surface and lifecycle callbacks, and replace the blocking wait in `tophat launch` with the main-thread message pump.
 5. Continue in this order: Vulkan rendering, input, login and web views, joining games, audio, then the remaining Nightcap features.

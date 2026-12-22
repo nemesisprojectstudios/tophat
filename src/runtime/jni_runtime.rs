@@ -8,10 +8,11 @@
 //! the lifetime of their owning allocation. Registry entries are weak, so an
 //! active callback keeps its runtime alive without leaking unused VMs.
 
-use std::cell::UnsafeCell;
+use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
 use std::ffi::{c_void, VaList};
 use std::os::raw::c_char;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::ThreadId;
 
@@ -77,6 +78,7 @@ fn register_env(shared: &Arc<JniShared>, env: *mut JniEnv) {
 fn unregister_env(env: *mut JniEnv) {
     if let Ok(mut registry) = env_registry().lock() {
         registry.remove(&(env as usize));
+        ENV_GENERATION.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -91,15 +93,48 @@ fn shared_from_java(vm: *mut JavaVm) -> Option<Arc<JniShared>> {
         .and_then(Weak::upgrade)
 }
 
-fn shared_from_env(env: *mut JniEnv) -> Option<Arc<JniShared>> {
+#[derive(Clone, Copy)]
+struct CachedEnv {
+    env: usize,
+    generation: u64,
+    shared: *const JniShared,
+}
+
+// Bumped on every unregistration, so no thread keeps using a stale entry.
+static ENV_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static CACHED_ENV: Cell<CachedEnv> = const { Cell::new(CachedEnv {
+        env: 0,
+        generation: 0,
+        shared: std::ptr::null(),
+    }) };
+}
+
+/// Every JNI call starts here, so the common case takes no lock and touches no
+/// shared reference count. The result is valid for the current JNI call: a VM
+/// must not be dropped while a thread is still calling into it.
+fn shared_from_env<'call>(env: *mut JniEnv) -> Option<&'call JniShared> {
     if env.is_null() {
         return None;
     }
-    env_registry()
+    let generation = ENV_GENERATION.load(Ordering::Acquire);
+    let cached = CACHED_ENV.get();
+    if cached.env == env as usize && cached.generation == generation {
+        return Some(unsafe { &*cached.shared });
+    }
+    let shared = env_registry()
         .lock()
         .ok()?
         .get(&(env as usize))
-        .and_then(Weak::upgrade)
+        .and_then(Weak::upgrade)?;
+    let shared = Arc::as_ptr(&shared);
+    CACHED_ENV.set(CachedEnv {
+        env: env as usize,
+        generation,
+        shared,
+    });
+    Some(unsafe { &*shared })
 }
 
 fn java_vm_pointer(shared: &JniShared) -> *mut JavaVm {
@@ -594,7 +629,7 @@ unsafe extern "C" fn get_java_vm_ffi(env: *mut JniEnv, vm_out: *mut *mut JavaVm)
     let Some(shared) = shared_from_env(env) else {
         return JNI_EINVAL;
     };
-    *vm_out = java_vm_pointer(&shared);
+    *vm_out = java_vm_pointer(shared);
     JNI_OK
 }
 
@@ -1732,7 +1767,7 @@ fn attach_shared(shared: &Arc<JniShared>) -> Result<*mut JniEnv, String> {
     Ok(env)
 }
 
-fn restore_shared(shared: &Arc<JniShared>) -> Result<(), String> {
+fn restore_shared(shared: &JniShared) -> Result<(), String> {
     unsafe {
         (*shared.java_vm.get()).functions = &shared.invoke_table;
     }
@@ -3228,7 +3263,7 @@ fn field_value(value: FieldValue, kind: ParameterKind) -> JValue {
 }
 
 fn dispatch_method(
-    shared: &Arc<JniShared>,
+    shared: &JniShared,
     env: *mut JniEnv,
     receiver: *mut c_void,
     method: *mut c_void,
@@ -3263,7 +3298,7 @@ fn dispatch_method(
 }
 
 fn dispatch_new_object(
-    shared: &Arc<JniShared>,
+    shared: &JniShared,
     env: *mut JniEnv,
     class: *mut c_void,
     method: *mut c_void,
@@ -3404,11 +3439,7 @@ fn read_variadic_args(args: VaList, signature: &str) -> Option<Vec<JValue>> {
     None
 }
 
-fn decode_variadic(
-    shared: &Arc<JniShared>,
-    method: *mut c_void,
-    args: VaList,
-) -> Option<Vec<JValue>> {
+fn decode_variadic(shared: &JniShared, method: *mut c_void, args: VaList) -> Option<Vec<JValue>> {
     let (_, signature) = method_info(shared, method)?;
     read_variadic_args(args, &signature)
 }
@@ -4193,4 +4224,60 @@ fn install_misc_callbacks(table: &mut JniNativeInterface) -> Result<(), String> 
     set_function!(table, slot::MONITOR_ENTER, monitor_enter_ffi)?;
     set_function!(table, slot::MONITOR_EXIT, monitor_exit_ffi)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod env_lookup_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_env_lookup_on_four_threads() {
+        const CALLS: u32 = 500_000;
+        let runtime = JniRuntime::new().unwrap();
+        let run = |name: &str, call: fn(*mut JniEnv)| {
+            let start = std::time::Instant::now();
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        let env = runtime.attach_current_thread().unwrap();
+                        for _ in 0..CALLS {
+                            call(env);
+                        }
+                        runtime.detach_current_thread().unwrap();
+                    });
+                }
+            });
+            println!("{name}, 4 threads: {:?}/op", start.elapsed() / CALLS);
+        };
+        run("env lookup", |env| {
+            std::hint::black_box(shared_from_env(env).is_some());
+        });
+        run("ExceptionCheck", |env| {
+            std::hint::black_box(unsafe { exception_check_ffi(env) });
+        });
+    }
+
+    #[test]
+    fn cached_environments_are_rejected_after_detach_and_vm_drop() {
+        let first = JniRuntime::new().unwrap();
+        let second = JniRuntime::new().unwrap();
+        let first_env = first.attach_current_thread().unwrap();
+        let second_env = second.attach_current_thread().unwrap();
+        for _ in 0..2 {
+            assert!(std::ptr::eq(
+                shared_from_env(first_env).unwrap(),
+                &*first.shared
+            ));
+            assert!(std::ptr::eq(
+                shared_from_env(second_env).unwrap(),
+                &*second.shared
+            ));
+        }
+        second.detach_current_thread().unwrap();
+        assert!(shared_from_env(second_env).is_none());
+        assert!(shared_from_env(first_env).is_some());
+        drop(first);
+        assert!(shared_from_env(first_env).is_none());
+    }
 }
