@@ -284,7 +284,7 @@ const LINUX: &[Section] = &[
             ),
             setting(
                 "Multithreaded rendering",
-                "Keeps one worker ready per core. Can help in busy games, but uses more power.",
+                "Keeps one worker ready per core. Uses more power, and lowered the frame rate in our test.",
                 Place::Tophat("performance.multithreaded_rendering"),
                 ON_OFF,
                 "false",

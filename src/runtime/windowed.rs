@@ -22,7 +22,7 @@ use super::{
 };
 
 // Roblox posts main-thread work without any signal to wait for, so it has to be
-// polled. The default 50 us timer slack would stretch every rest by half.
+// polled. Only a waiting drawing thread ends the rest early. The default 50 us timer slack would stretch every rest by half.
 const REST: Duration = Duration::from_micros(100);
 const TIMER_SLACK_NANOS: libc::c_ulong = 10_000;
 // Input wakes the loop at once. This only catches events the display library
@@ -197,7 +197,7 @@ pub fn run(
     let mut pumped = Instant::now();
     let mut turns = MainTurns::new();
     let mut turn = |window: &mut GameWindow| -> Result<bool, String> {
-        turns.step(|| main_thread.serve(&calls, env))?;
+        turns.serve(|| main_thread.serve(&calls, env))?;
         // Last, so the caller hands input to Roblox right after it arrived.
         if window.wait(REST) || pumped.elapsed() >= EVENT_INTERVAL {
             if !window.pump() {

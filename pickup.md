@@ -110,10 +110,12 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 82. On Windows 10 (19045) with a GeForce GT 720, Tophat downloaded and installed 0.751.0.7511602 and started the real app twice with Direct3D 11 requested (91 s and 191 s, exit code 0). The log does not show the frame rate, whether a game was joined, or which renderer Roblox used. Vulkan and Roblox links are not tested there yet.
 83. On the RTX 2060 (`d0f5d86`), 1,005 slow frames of 16.7 ms had 4.9 ms of processor time on the drawing thread, so it mostly waited. Roblox's own locks wait through libc's `syscall`, not `pthread_*`. `bionic_syscall_ffi` passes every call on unchanged and times the futex ones. The slow frame line now names the threads that ended the long waits. Look there before changing anything about rendering.
 84. Windows no longer empties Tophat's working set every minute, which made the next click load the whole program again. It does so once, when Roblox starts. "Set to fastest" sets every slow-card switch and a 240 fps limit.
+85. RTX 2060, `1e6fe2b`, one game each: with Multithreaded rendering 227 fps and 984 slow frames of 20.2 ms (15.1 ms waiting for other threads); without it 304 fps and 2,118 of 11.5 ms (8.0 ms waiting). The games differed in length, so this is a hint, not proof. The line now adds up the waits by the thread that ended them and counts frames over 33 ms.
+86. In some frames the drawing thread asks the main thread over a hundred times in a row, one answer per turn, and the 100 us rest came after each answer. On real Roblox's menus here a round trip took 208 us and now takes 44 us. Two parts do that: a waiting drawing thread rings a doorbell that ends the rest (`ring`), and the main thread stays alert for 50 us after an answer (`MainTurns::serve`). Whether this is what slows frames in games has to be confirmed on the RTX 2060. Never leave the doorbell unread: the main thread would spin.
 
 ## Validation of this change
 
-- 370 unit tests pass, including race tests that hung on the previous code.
+- 372 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 

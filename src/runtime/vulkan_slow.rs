@@ -4,13 +4,15 @@
 //! kind of Vulkan call that can hold up a frame, and what its drawing thread
 //! waited for.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::fs::File;
+use std::os::fd::RawFd;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use ash::vk;
 
@@ -18,7 +20,12 @@ use super::bionic_pthread::current_tid as thread_id;
 use super::vulkan::{cached_host_call, host_function, instance, INSTANCE};
 
 const FLOOR_MICROS: u64 = 4_000;
-const LONG_WAIT_NANOS: u64 = 1_000_000;
+/// Frames at least this long are visible hitches on any display.
+const HITCH_MICROS: u64 = 33_000;
+/// How long the main thread stays alert after it answered another thread.
+const ALERT: Duration = Duration::from_micros(50);
+/// Input has to get its turn.
+const LONGEST_ALERT: Duration = Duration::from_millis(2);
 const KINDS: usize = 11;
 
 #[derive(Clone, Copy)]
@@ -72,17 +79,66 @@ pub(super) struct SlowFrames {
     drawing: AtomicU64,
     /// The same for its time in the scheduler's queue.
     queued: AtomicU64,
-    /// The longest wait since the last frame, and the thread that ended it.
-    longest: AtomicU64,
-    longest_waker: AtomicI32,
-    /// How many slow frames each thread's wake-up ended the longest wait of.
-    wakers: Mutex<BTreeMap<String, u32>>,
+    /// Waits since the last frame, by the thread that ended them.
+    waits: Mutex<Vec<(i32, Waits)>>,
+    /// The same, added up over slow frames, by the thread's name.
+    slow_waits: Mutex<BTreeMap<String, Waits>>,
+    hitches: AtomicU64,
+    longest_micros: AtomicU64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Waits {
+    nanos: u64,
+    count: u64,
+}
+
+impl Waits {
+    fn add(&mut self, other: Waits) {
+        self.nanos += other.nanos;
+        self.count += other.count;
+    }
 }
 
 static DRAWER: AtomicI32 = AtomicI32::new(0);
 /// What the drawing thread waits on right now, and who woke it.
 static AWAITED: AtomicUsize = AtomicUsize::new(0);
 static WAKER: AtomicI32 = AtomicI32::new(0);
+
+thread_local!(static WAKE_CALLS: Cell<u64> = const { Cell::new(0) });
+
+/// How often Roblox woke other threads from this one.
+fn wake_calls() -> u64 {
+    WAKE_CALLS.with(Cell::get)
+}
+
+static MAIN_RESTS: AtomicBool = AtomicBool::new(false);
+
+/// Readable once the drawing thread waits, which is often for the main thread.
+fn doorbell() -> RawFd {
+    static BELL: OnceLock<RawFd> = OnceLock::new();
+    *BELL.get_or_init(|| unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) })
+}
+
+/// Runs the main thread's rest, which has to end when the given descriptor is
+/// readable and to return whether it was.
+pub fn rest(run: impl FnOnce(RawFd) -> bool) {
+    MAIN_RESTS.store(true, Ordering::SeqCst);
+    let was_rung = run(doorbell());
+    MAIN_RESTS.store(false, Ordering::SeqCst);
+    // A late ring stays readable, so the next rest ends at once and clears it.
+    if was_rung {
+        let mut count = 0_u64;
+        unsafe { libc::read(doorbell(), (&raw mut count).cast(), 8) };
+    }
+}
+
+fn ring() {
+    if MAIN_RESTS.swap(false, Ordering::SeqCst) {
+        let one = 1_u64;
+        unsafe { libc::write(doorbell(), (&raw const one).cast(), 8) };
+    }
+}
 
 /// Runs a wait on `object`, and times it on the drawing thread. Keeps `errno`.
 pub fn wait<T>(object: usize, work: Work, run: impl FnOnce() -> T) -> T {
@@ -91,21 +147,25 @@ pub fn wait<T>(object: usize, work: Work, run: impl FnOnce() -> T) -> T {
     }
     WAKER.store(0, Ordering::Relaxed);
     AWAITED.store(object, Ordering::Relaxed);
+    ring();
     let start = Instant::now();
     let result = run();
     let nanos = start.elapsed().as_nanos() as u64;
     AWAITED.store(0, Ordering::Relaxed);
     SLOW_FRAMES.current[work as usize].fetch_add(nanos, Ordering::Relaxed);
-    if nanos > SLOW_FRAMES.longest.load(Ordering::Relaxed) {
-        let waker = WAKER.load(Ordering::Relaxed);
-        SLOW_FRAMES.longest.store(nanos, Ordering::Relaxed);
-        SLOW_FRAMES.longest_waker.store(waker, Ordering::Relaxed);
+    let waker = WAKER.load(Ordering::Relaxed);
+    let mut waits = lock(&SLOW_FRAMES.waits);
+    let one = Waits { nanos, count: 1 };
+    match waits.iter_mut().find(|(thread, _)| *thread == waker) {
+        Some((_, waits)) => waits.add(one),
+        None => waits.push((waker, one)),
     }
     result
 }
 
 /// Call before waking the threads that wait on `object`.
 pub fn wakes(object: usize) {
+    WAKE_CALLS.with(|calls| calls.set(calls.get() + 1));
     if AWAITED.load(Ordering::Relaxed) == object {
         WAKER.store(thread_id(), Ordering::Relaxed);
     }
@@ -120,6 +180,10 @@ fn queued_nanos() -> u64 {
         .ok()
         .and_then(|text| text.split_whitespace().nth(1)?.parse().ok())
         .unwrap_or(0)
+}
+
+fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn thread_name(thread: i32) -> String {
@@ -148,7 +212,27 @@ impl MainTurns {
         MainTurns(None)
     }
 
-    pub fn step<T>(&mut self, run: impl FnOnce() -> T) -> T {
+    /// Runs `serve` until Roblox has had no use for it for a moment. In some
+    /// frames another thread asks over a hundred times in a row and waits for
+    /// each answer, so a rest after every one would add up.
+    pub fn serve<E>(&mut self, mut serve: impl FnMut() -> Result<(), E>) -> Result<(), E> {
+        let started = Instant::now();
+        let mut alert_until = started;
+        loop {
+            let calls = wake_calls();
+            self.step(&mut serve)?;
+            let now = Instant::now();
+            if wake_calls() != calls {
+                alert_until = now + ALERT;
+            }
+            if now >= alert_until || now >= started + LONGEST_ALERT {
+                return Ok(());
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    fn step<T>(&mut self, run: impl FnOnce() -> T) -> T {
         let start = Instant::now();
         if let Some(ended) = self.0 {
             let gap = start.duration_since(ended).as_nanos() as u64;
@@ -175,9 +259,10 @@ impl SlowFrames {
             usual_micros: AtomicU64::new(0),
             drawing: AtomicU64::new(0),
             queued: AtomicU64::new(0),
-            longest: AtomicU64::new(0),
-            longest_waker: AtomicI32::new(0),
-            wakers: Mutex::new(BTreeMap::new()),
+            waits: Mutex::new(Vec::new()),
+            slow_waits: Mutex::new(BTreeMap::new()),
+            hitches: AtomicU64::new(0),
+            longest_micros: AtomicU64::new(0),
         }
     }
 
@@ -202,12 +287,17 @@ impl SlowFrames {
             let nanos = if nanos > micros * 1_100 { 0 } else { nanos };
             self.current[work as usize].store(nanos, Ordering::Relaxed);
         }
-        let longest = self.longest.swap(0, Ordering::Relaxed);
-        if self.count(micros) && longest > LONG_WAIT_NANOS {
-            let waker = thread_name(self.longest_waker.load(Ordering::Relaxed));
-            let mut wakers = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
-            *wakers.entry(waker).or_default() += 1;
+        let mut waits = lock(&self.waits);
+        if self.count(micros) {
+            let mut slow_waits = lock(&self.slow_waits);
+            for (thread, waits) in waits.iter() {
+                slow_waits
+                    .entry(thread_name(*thread))
+                    .or_default()
+                    .add(*waits);
+            }
         }
+        waits.clear();
     }
 
     /// Whether the frame was slow.
@@ -221,6 +311,10 @@ impl SlowFrames {
         if is_slow {
             self.slow_count.fetch_add(1, Ordering::Relaxed);
             self.slow_micros.fetch_add(micros, Ordering::Relaxed);
+            self.longest_micros.fetch_max(micros, Ordering::Relaxed);
+            if micros >= HITCH_MICROS {
+                self.hitches.fetch_add(1, Ordering::Relaxed);
+            }
         } else {
             self.other_count.fetch_add(1, Ordering::Relaxed);
         }
@@ -243,17 +337,14 @@ impl SlowFrames {
             self.slow.each_ref().map(take),
             self.others.each_ref().map(take),
         );
-        let mut wakers = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut wakers: Vec<_> = std::mem::take(&mut *wakers).into_iter().collect();
+        let (hitches, longest) = (take(&self.hitches), take(&self.longest_micros));
+        let mut waits: Vec<_> = std::mem::take(&mut *lock(&self.slow_waits))
+            .into_iter()
+            .collect();
         if count == 0 {
             return None;
         }
-        wakers.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let wakers: Vec<String> = wakers
-            .iter()
-            .take(5)
-            .map(|(name, count)| format!("{name} {count}"))
-            .collect();
+        waits.sort_by_key(|(_, waits)| std::cmp::Reverse(waits.nanos));
         let each = |nanos: u64, count: u64| nanos as f64 / 1e6 / count.max(1) as f64;
         let parts: Vec<String> = NAMES
             .iter()
@@ -263,15 +354,24 @@ impl SlowFrames {
                 format!("{slow:.2} ms {name} (usually {usual:.2})")
             })
             .collect();
+        let waits: Vec<String> = waits
+            .iter()
+            .take(6)
+            .map(|(name, waits)| {
+                let share = waits.count as f64 / count as f64;
+                format!("{name} {:.2} ms in {share:.1}", each(waits.nanos, count))
+            })
+            .collect();
+        let waits = if waits.is_empty() {
+            "none".to_string()
+        } else {
+            waits.join(", ")
+        };
         Some(format!(
-            "{count} slow frame(s) took {:.2} ms on average: {}. Long waits were ended by: {}",
+            "{count} slow frame(s) took {:.2} ms on average, {hitches} of them over 33 ms and the longest {:.0} ms: {}. Waits by who ended them: {waits}",
             each(micros * 1000, count),
+            longest as f64 / 1e3,
             parts.join(", "),
-            if wakers.is_empty() {
-                "nothing".to_string()
-            } else {
-                wakers.join(", ")
-            }
         ))
     }
 }
@@ -373,12 +473,26 @@ mod tests {
         frames.current[Work::Shaders as usize].store(20_000_000, Ordering::Relaxed);
         frames.count(30_000);
         let text = frames.take().unwrap();
-        assert!(text.starts_with("1 slow frame(s) took 30.00 ms on average: 20.00 ms building"));
+        assert!(text.starts_with("1 slow frame(s) took 30.00 ms on average, 0 of them over 33 ms and the longest 30 ms: 20.00 ms building"));
         assert!(text.contains("0.00 ms waiting for the graphics card (usually 0.00)"));
+        let waits = Waits {
+            nanos: 8_000_000,
+            count: 4,
+        };
+        lock(&frames.slow_waits).insert("Main".to_string(), waits);
+        for _ in 0..10 {
+            frames.count(4_000);
+        }
+        frames.count(40_000);
+        frames.count(50_000);
+        let text = frames.take().unwrap();
+        assert!(text.contains("2 of them over 33 ms and the longest 50 ms"));
+        assert!(text.ends_with("Waits by who ended them: Main 4.00 ms in 2.0"));
     }
 
     #[test]
     fn the_thread_that_ends_a_wait_is_known() {
+        let _bell = lock(&BELL);
         DRAWER.store(thread_id(), Ordering::Relaxed);
         let object = 0x1000;
         let waker = wait(object, Work::Locks, || {
@@ -393,5 +507,53 @@ mod tests {
         assert_eq!(AWAITED.load(Ordering::Relaxed), 0);
         assert_eq!(thread_name(0), "a timer");
         DRAWER.store(0, Ordering::Relaxed);
+    }
+
+    /// For tests that share the doorbell.
+    static BELL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_ring_ends_the_rest_once() {
+        let _bell = lock(&BELL);
+        let poll = |bell: RawFd| {
+            let mut watched = libc::pollfd {
+                fd: bell,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            unsafe { libc::poll(&mut watched, 1, 0) > 0 }
+        };
+        let mut rung = Vec::new();
+        for rings in [true, false] {
+            rest(|bell| {
+                if rings {
+                    ring();
+                }
+                rung.push(poll(bell));
+                rung[rung.len() - 1]
+            });
+        }
+        assert_eq!(rung, [true, false]);
+    }
+
+    #[test]
+    fn the_main_thread_stays_alert_after_an_answer() {
+        let mut turns = 0;
+        let serve = || -> Result<(), ()> {
+            turns += 1;
+            if turns < 5 {
+                wakes(1);
+            }
+            Ok(())
+        };
+        MainTurns::new().serve(serve).unwrap();
+        assert!(turns > 5, "{turns}");
+        let mut idle = 0;
+        let serve = || -> Result<(), ()> {
+            idle += 1;
+            Ok(())
+        };
+        MainTurns::new().serve(serve).unwrap();
+        assert_eq!(idle, 1);
     }
 }

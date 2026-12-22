@@ -25,6 +25,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use super::display_size::{self, DisplaySize};
 use super::input::{InputEvent, Key, TouchAction};
 use super::vulkan::{self, Pacing};
+use super::vulkan_slow;
 use crate::logger::{info, warn};
 
 // Compositors can report tiny sizes while minimizing, and Roblox derives
@@ -365,8 +366,8 @@ impl GameWindow {
     /// Rests until an event arrives or `timeout` passes. Returns whether events
     /// are waiting.
     pub fn wait(&self, timeout: Duration) -> bool {
-        let mut descriptor = libc::pollfd {
-            fd: self.event_loop.as_fd().as_raw_fd(),
+        let watch = |fd| libc::pollfd {
+            fd,
             events: libc::POLLIN,
             revents: 0,
         };
@@ -374,7 +375,15 @@ impl GameWindow {
             tv_sec: timeout.as_secs() as libc::time_t,
             tv_nsec: timeout.subsec_nanos() as libc::c_long,
         };
-        unsafe { libc::ppoll(&mut descriptor, 1, &timeout, std::ptr::null()) > 0 }
+        let mut has_events = false;
+        vulkan_slow::rest(|doorbell| {
+            let mut watched = [watch(self.event_loop.as_fd().as_raw_fd()), watch(doorbell)];
+            let count = watched.len() as libc::nfds_t;
+            unsafe { libc::ppoll(watched.as_mut_ptr(), count, &timeout, std::ptr::null()) };
+            has_events = watched[0].revents != 0;
+            watched[1].revents != 0
+        });
+        has_events
     }
 
     /// Input since the last call.
