@@ -86,6 +86,7 @@ pub fn run(
     window: &mut GameWindow,
     session: Session,
 ) -> Result<(), String> {
+    let launched = Instant::now();
     let report = guest.initialize()?;
     info(&format!(
         "Roblox loaded with {} constructor(s)",
@@ -141,10 +142,23 @@ pub fn run(
     }
     let (frames, rate) = vulkan::frame_statistics();
     info(&format!("Rendered {frames} frame(s), {rate:.1} per second"));
+    info(&resource_usage(launched.elapsed()));
     info("Window closed; stopping Roblox");
     stop(&calls, session.exit)?;
     window.hide();
     Ok(())
+}
+
+fn resource_usage(elapsed: Duration) -> String {
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+    let seconds = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
+    let busy = seconds(usage.ru_utime) + seconds(usage.ru_stime);
+    format!(
+        "Used {:.0}% of one CPU core on average and at most {} MB of RAM",
+        100.0 * busy / elapsed.as_secs_f64(),
+        usage.ru_maxrss / 1024
+    )
 }
 
 fn stop(calls: &NativeCalls, exit: fn(Result<(), String>) -> !) -> Result<(), String> {

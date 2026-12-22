@@ -213,7 +213,7 @@ Ruststrap wherever possible.
   Android's Vulkan loader on the host's, the window surface, present-mode
   policy and resizes. ETC2/EAC textures are decoded by a compute shader
   (`src/runtime/vulkan_etc2.rs`). Works with a stand-in library on a software
-  driver; the real payload is pending.
+  driver. The real login screen renders on an Intel GPU; NVIDIA is pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without

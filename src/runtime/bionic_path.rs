@@ -14,6 +14,20 @@ use std::sync::{OnceLock, RwLock};
 type Mapping = (Vec<u8>, Vec<u8>);
 static MAPPINGS: OnceLock<RwLock<Vec<Mapping>>> = OnceLock::new();
 
+// Roblox looks for its certificates in several places. All of them lead to the
+// system's, which are kept up to date.
+const HOST_CA_BUNDLES: [&str; 2] = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"];
+const CA_BUNDLE_ALIASES: [&str; 8] = [
+    "/data/user/0/com.roblox.client/files/exe/cacert.pem",
+    "/data/data/com.roblox.client/files/exe/cacert.pem",
+    "/data/user/0/com.roblox.client/files/exe/ssl/cacert.pem",
+    "/data/data/com.roblox.client/files/exe/ssl/cacert.pem",
+    "ssl/cacert.pem",
+    "content/ssl/cacert.pem",
+    "rbx_bin/assets/ssl/cacert.pem",
+    "rbx_bin/assets/content/ssl/cacert.pem",
+];
+
 fn bytes(path: &Path) -> Vec<u8> {
     path.to_string_lossy().into_owned().into_bytes()
 }
@@ -57,7 +71,21 @@ fn default_mappings() -> Vec<Mapping> {
     if active.active {
         register("rbx_bin/assets/content", active.assets_content.clone());
         register("rbx_bin/assets", active.root.join("assets"));
-        register("content", active.assets_content);
+        register("content", active.assets_content.clone());
+    }
+    if let Some(bundle) = HOST_CA_BUNDLES
+        .iter()
+        .find(|path| Path::new(path).is_file())
+    {
+        for alias in CA_BUNDLE_ALIASES {
+            register(alias, bundle.into());
+        }
+        if active.active {
+            for directory in [active.assets_content, active.root.join("assets")] {
+                let alias = directory.join("ssl/cacert.pem");
+                register(&alias.to_string_lossy(), bundle.into());
+            }
+        }
     }
     mappings
 }
