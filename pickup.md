@@ -40,10 +40,12 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 25. `src/runtime/text_overlay.rs` lays out the focused text box's text, selection and cursor with Roblox's font. `src/runtime/vulkan_text.rs` draws them on the finished frame as instanced rectangles. Without a focused box a frame costs one atomic load.
 26. Java objects now keep their own field values. Before, all objects of a class shared them. Array arguments of Java calls are read as whole handles; before, a `byte[]` handle above 255 was cut to its lowest byte, so no text box could open with the real Roblox.
 27. `src/runtime/web_pages.rs` opens the web pages Roblox asks for (verification, captcha, custom pages, profiles) and reports closing, focus and page messages back. `src/runtime/web_window.rs` shows them in a separate `tophat web-window` process with WebKitGTK, which is opened at run time. Only HTTPS pages open, only roblox.com pages reach Roblox, and addresses, messages and cookies are never logged. `src/runtime/web_protocol.rs` keeps Roblox's web protocol alive.
+28. `src/runtime/session.rs` keeps the user signed in. It stores Roblox's session cookie in `auth/roblox.cookie` (mode 0600), checks it with Roblox at launch, removes it once it expired or the user signs out, and gives Roblox the account's ID and names.
+29. `src/runtime/games.rs` joins and leaves games. Requests come from Roblox's app, from a Play button inside a web page, or from a `roblox://` link given to `tophat launch`, which waits for a signed-in user. Joining and leaving run on their own thread while the main thread keeps serving Roblox. Resizes go to the game while one runs, and quitting leaves it first. Holding the right mouse button in a game locks the mouse to turn the camera.
 
 ## Validation of this change
 
-- 291 unit tests pass, including race tests that hung on the previous code.
+- 295 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -65,6 +67,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - Owner test at `40008c7` on the same GPU: no connection error, 53.6 frames per second, 23% of one core, 406 MB of RAM and exit code 0. Roblox then stayed on a loading screen after `ACTION_LOG_IN`. Items 22 to 24 are the likely causes, unconfirmed.
 - Text drawing and the message bus were checked with a stand-in library on X11 and Mesa's software driver: typing, selection, a moving box, passwords, resizing while typing, and every request with both of its reply paths. Vulkan's validation layer reported only the stand-in's own leaks.
 - Web pages were checked with a stand-in library and a local HTTPS server in place of www.roblox.com: the page bridge, a captcha that solves itself, hidden verification, changes, closing from both sides, the session cookie, a bad certificate and a foreign address. WebKit's sandbox was off, because the container cannot run it.
+- Games were checked with a stand-in library that only returns once the main thread serves it: joining, a duplicate request, switching, resizing, returning to the app, a request made while leaving, and quitting in a game. Saved sessions were checked against a local server in place of users.roblox.com: a new, a valid, an expired and a signed-out session, and a link. No cookie reached the log.
 - ETC2: 1,200 subresources of random blocks in all ten formats matched Nightcap's CPU decoder exactly (odd sizes, mips, layers, padded rows, secondary and resubmitted command buffers, both copy and submit variants). Vulkan's validation layer reported nothing about the emulation.
 
 ## Remaining increments
@@ -72,21 +75,22 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 1. Confirm that Roblox gets past `ACTION_LOG_IN` and that typed text shows. Test Vulkan and ETC2 on the RTX 2060.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
 3. Keep emulated textures compressed as BC7/BC4/BC5 (Nightcap's `etc2_transcode.comp`). Decoded ones take 4 to 8 times the video memory of ETC2; EAC takes 4 times. Measure video memory and upload cost first.
-4. Continue in this order: saved sessions, joining games, audio, then the remaining Nightcap features.
+4. Continue in this order: audio, then the remaining Nightcap features.
 
 ## Known gaps
 
-- Account cookies, the user ID and platform headers are not passed to NativeSettings until login exists.
+- Only Roblox's session cookie is kept between launches, not Nightcap's whole cookie jar. Without a connection at launch, Roblox starts signed out.
+- Links that follow a friend into a game are refused, because Tophat does not look up where the friend plays. `window.close_on_leave` is not supported.
+- Nightcap reads Roblox's memory to learn whether a game turns its camera with the right mouse button. Tophat always assumes so, which is Nightcap's fallback.
 - Java objects and strings are never freed, except the text box descriptions Tophat asks for itself. Measure the growth in a long session.
-- Web pages: buying Robux, a proxy, and Play buttons inside a page are not handled. The page after a failed load is WebKit's own.
+- Web pages: buying Robux and a proxy are not handled. The page after a failed load is WebKit's own.
 - Nightcap also bridges `BrowserService` (MemStorage) and haptics; Tophat does not yet.
 - Text drawing has no fallback fonts beyond Roblox's own, its emoji and egui's, so some scripts show boxes.
-- Input still missing: touch, gamepads, input-method preview text, camera capture while the right button is held in games (`WindowPointerCaptureOwner::Pump`), and `input.raw_mouse`.
+- Input still missing: touch, gamepads, input-method preview text and `input.raw_mouse`.
 - The desktop cursor stays visible unless the mouse is locked. Nightcap hides it because Roblox draws its own; decide after the live test.
 - On X11, synthetic wheel clicks and locked movement arrived twice from winit. Check with a real mouse.
 - The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.
 - Copying an ETC2 image to a buffer is skipped with a warning, and ETC2 copies to or from other formats are not translated. Nightcap handles both.
-- The surface update only covers Roblox's home app. Games need `nativeAppBridgeV2UpdateSurfaceGameWithPlatformParams`.
 - The main loop always rests by sleeping. Nightcap spins or uses TPAUSE without a performance governor to keep the CPU clock up. Port that with rendering, when frame times can be measured.
 - JNI exceptions are stored per VM, not per thread, so one thread can see another's.
 - winit panics if `libxkbcommon-x11` is missing on X11. GNOME on Wayland shows no title bar.

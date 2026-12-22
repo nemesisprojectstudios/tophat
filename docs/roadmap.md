@@ -222,8 +222,11 @@ Ruststrap wherever possible.
 - [ ] Signing in (`src/runtime/client_settings.rs`,
   `src/runtime/browser_tracker.rs`, `src/runtime/message_bus.rs`): current
   settings, a browser ID and answers to Roblox's app requests. Verification
-  and captcha pages open through `src/runtime/web_pages.rs`. The real payload
-  and saved sessions are pending.
+  and captcha pages open through `src/runtime/web_pages.rs`. The session is
+  kept between launches by `src/runtime/session.rs`. The real payload is pending.
+- [ ] Games (`src/runtime/games.rs`): joining from Roblox's app, web pages and
+  links, switching, resizing and leaving. Works with a stand-in library; the
+  real payload is pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without

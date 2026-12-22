@@ -4,7 +4,6 @@
 //! browser_tracker_service.cc. Roblox refuses to sign in without one.
 
 use std::hash::{BuildHasher, Hasher};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -60,14 +59,6 @@ fn request() -> Result<String, String> {
     tracker_from_cookies(&cookies).ok_or_else(|| "the answer has no browser ID".to_string())
 }
 
-fn save(path: &Path, tracker: &str) -> std::io::Result<()> {
-    // Created private before it holds anything.
-    std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true).mode(0o600);
-    std::io::Write::write_all(&mut options.open(path)?, tracker.as_bytes())
-}
-
 /// Roblox's own storage must name the same ID as the cookie.
 fn store_in_app(path: &Path, id: &str) -> Result<(), String> {
     let mut storage: Map<String, Value> = match std::fs::read_to_string(path) {
@@ -79,12 +70,7 @@ fn store_in_app(path: &Path, id: &str) -> Result<(), String> {
         return Ok(());
     }
     storage.insert("BrowserTrackerId".to_string(), id.into());
-    let permissions = std::fs::metadata(path)
-        .map(|metadata| metadata.permissions())
-        .unwrap_or_else(|_| std::fs::Permissions::from_mode(0o600));
-    replace_file(path, &Value::Object(storage).to_string())
-        .and_then(|()| std::fs::set_permissions(path, permissions))
-        .map_err(|error| error.to_string())
+    replace_file(path, &Value::Object(storage).to_string()).map_err(|error| error.to_string())
 }
 
 fn load() -> Option<String> {
@@ -103,7 +89,7 @@ fn load() -> Option<String> {
                     ))
                 })
                 .ok()?;
-            if let Err(error) = save(&file, &tracker) {
+            if let Err(error) = replace_file(&file, &tracker) {
                 warn(&format!("Cannot save the browser ID: {error}"));
             }
             info("Got a new browser ID from Roblox");

@@ -49,7 +49,7 @@ fn setting_count(json: &str) -> Option<usize> {
     (!settings.is_empty()).then_some(settings.len())
 }
 
-/// Writes the whole file or leaves the old one.
+/// Writes the whole file, private to the user, or leaves the old one.
 pub(super) fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -57,7 +57,11 @@ pub(super) fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".{}.tmp", std::process::id()));
     let temporary = PathBuf::from(name);
-    std::fs::write(&temporary, contents)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(&temporary)?, contents.as_bytes())?;
     std::fs::rename(&temporary, path)
 }
 

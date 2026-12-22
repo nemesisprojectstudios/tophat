@@ -9,7 +9,8 @@ use crate::elfid::ElfFile;
 use crate::logger::{info, warn};
 
 use super::display_size::{self, DisplaySize};
-use super::guest::{GuestLibrary, MainThread, NativeCalls};
+use super::games::Games;
+use super::guest::{GuestLibrary, MainThread};
 use super::input::{GuestInput, Input};
 use super::text_overlay::TextOverlay;
 use super::window::GameWindow;
@@ -23,7 +24,8 @@ const TIMER_SLACK_NANOS: libc::c_ulong = 10_000;
 // had already read, which do not wake it.
 const EVENT_INTERVAL: Duration = Duration::from_millis(4);
 const STARTUP_STACK: usize = 64 * 1024 * 1024;
-const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+// Leaving a game waits for its server.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 // Rebuilding the swapchain for every step of a drag would stutter.
 const RESIZE_SETTLE: Duration = Duration::from_millis(100);
 
@@ -97,6 +99,7 @@ pub fn run(
     let calls = guest.native_calls(session.elf)?;
     let env = calls.attach()?;
     let roblox_input = GuestInput::new(guest, session.elf, env)?;
+    let mut games = Games::new(guest, session.elf, session.asset_path)?;
     let main_thread = MainThread::new(window.refresh_rate());
     let started_size = display_size::window_size();
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS) };
@@ -148,12 +151,15 @@ pub fn run(
         }
         input.apply_text_commands();
         web_pages::serve(Instant::now());
+        let app_missed_resize = games.serve()?;
+        input.set_playing(games.is_playing());
         window.set_mouse_locked(input.update_lock(Instant::now()), input.position());
         window.set_text_area(input.text_area());
         if let Some(editor) = input.changed_editor(Instant::now()) {
             vulkan_text::show(editor.map(|editor| overlay.draw(editor)));
         }
-        if resizes.changed(display_size::window_size(), Instant::now()) {
+        let resized = resizes.changed(display_size::window_size(), Instant::now());
+        if app_missed_resize || (resized && !games.resize()?) {
             calls.update_surface(session.asset_path)?;
         }
     }
@@ -161,7 +167,14 @@ pub fn run(
     info(&format!("Rendered {frames} frame(s), {rate:.1} per second"));
     info(&resource_usage(launched.elapsed()));
     info("Window closed; stopping Roblox");
-    stop(&calls, session.exit)?;
+    limit_stop(session.exit);
+    games.stop(|| {
+        if let Err(error) = main_thread.serve(&calls, env) {
+            warn(&error);
+        }
+        std::thread::sleep(REST);
+    });
+    calls.stop_app()?;
     window.hide();
     Ok(())
 }
@@ -178,13 +191,12 @@ fn resource_usage(elapsed: Duration) -> String {
     )
 }
 
-fn stop(calls: &NativeCalls, exit: fn(Result<(), String>) -> !) -> Result<(), String> {
+fn limit_stop(exit: fn(Result<(), String>) -> !) {
     std::thread::spawn(move || {
         std::thread::sleep(STOP_TIMEOUT);
         warn("Roblox did not stop in time");
         exit(Ok(()))
     });
-    calls.stop_app()
 }
 
 #[cfg(test)]

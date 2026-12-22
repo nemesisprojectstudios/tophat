@@ -15,7 +15,8 @@ use serde_json::{json, Value};
 use super::guest::GuestLibrary;
 use super::jni_ffi::{JValue, JniEnv};
 use super::jni_runtime::JniRuntime;
-use super::{web_pages, web_protocol};
+use super::jnivm::FieldValue;
+use super::{games, session, web_pages, web_protocol};
 use crate::elfid::ElfFile;
 use crate::logger::{info, warn};
 
@@ -51,6 +52,7 @@ enum Question {
     OpenWebPage,
     ChangeWebPage,
     CloseWebPage,
+    JoinGame,
 }
 
 struct Endpoint {
@@ -66,6 +68,7 @@ type SetHandler = unsafe extern "C" fn(Env, Object, Object, Object, Object);
 type Publish = unsafe extern "C" fn(Env, Object, Object, Object, Object, i32, Object);
 type Respond = unsafe extern "C" fn(Env, Object, Object, Object);
 type GetString = unsafe extern "C" fn(Env, Object) -> Object;
+type GetLast = unsafe extern "C" fn(Env, Object, Object) -> Object;
 type GetMessageId = unsafe extern "C" fn(Env, Object, Object, Object) -> Object;
 
 struct Bus {
@@ -73,6 +76,7 @@ struct Bus {
     object: usize,
     publish: Publish,
     respond: Respond,
+    last: Option<GetLast>,
     endpoints: Vec<Endpoint>,
 }
 
@@ -136,9 +140,10 @@ impl Endpoint {
             ),
             Question::Fixed(answer) => (answer.clone(), 0),
             // Events, which `reply` handles.
-            Question::OpenWebPage | Question::ChangeWebPage | Question::CloseWebPage => {
-                (String::new(), 0)
-            }
+            Question::OpenWebPage
+            | Question::ChangeWebPage
+            | Question::CloseWebPage
+            | Question::JoinGame => (String::new(), 0),
         }
     }
 
@@ -176,6 +181,7 @@ impl Bus {
             Question::OpenWebPage => web_pages::open_from_bus(event),
             Question::ChangeWebPage => web_pages::change_from_bus(event),
             Question::CloseWebPage => web_pages::close(),
+            Question::JoinGame => games::request_from_bus(event),
             _ => {}
         }
         let (answer, code) = endpoint.answer(request.as_deref());
@@ -205,6 +211,23 @@ impl Bus {
         }
         Some(())
     }
+}
+
+/// The last request to join a game. Roblox does not repeat one it sent while
+/// it was still leaving another game.
+pub fn last_launch() -> Option<String> {
+    let bus = BUS.get()?;
+    let launch = bus
+        .endpoints
+        .iter()
+        .find(|endpoint| endpoint.question == Question::JoinGame)?;
+    let env = bus.jni.attach_current_thread().ok()?;
+    let id = bus.jni.new_string(&launch.method).ok()?;
+    let last = unsafe { (bus.last?)(env, std::ptr::null_mut(), id) };
+    (!bus.jni.take_exception())
+        .then(|| bus.jni.string(last))
+        .flatten()
+        .filter(|last| !last.is_empty())
 }
 
 unsafe extern "C" fn run_callback(
@@ -244,6 +267,8 @@ enum Kind {
     Request,
     Direct,
     Event,
+    /// An event whose method is already its full message ID.
+    NamedEvent,
 }
 
 struct Entries {
@@ -310,7 +335,7 @@ fn names<const N: usize>(
 unsafe extern "C" fn on_set_cookie(_: Env, _: Object, args: *const JValue) -> JValue {
     if let (Some(bus), false) = (BUS.get(), args.is_null()) {
         for cookie in bus.jni.string_array((*args).l) {
-            web_pages::store_cookie(&cookie);
+            session::store(&cookie);
         }
     }
     JValue::zero()
@@ -444,6 +469,15 @@ pub fn install(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
             Question::Fixed(no_token.to_string()),
         ));
     }
+    if let Some([launch]) = names(
+        guest,
+        elf,
+        "com/roblox/universalapp/experience/JNIExperienceProtocol",
+        ["getLaunchId"],
+    )? {
+        let protocol = "ExperienceProtocol".to_string();
+        requests.push((Kind::NamedEvent, protocol, launch, Question::JoinGame));
+    }
     let web = web_entries(guest, elf, &entries)?;
     if let Some((protocol, methods)) = &web {
         let [available, open, change, close] = methods.clone();
@@ -482,17 +516,21 @@ pub fn install(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
             (kind, endpoint)
         })
         .unzip();
+    let last = guest
+        .entry_point(elf, &format!("{PREFIX}getLastRaw"))?
+        .map(|address| unsafe { std::mem::transmute::<u64, GetLast>(address) });
     let bus = BUS.get_or_init(|| Bus {
         jni: jni.clone(),
         object: object as usize,
         publish: entries.publish,
         respond: entries.respond,
+        last,
         endpoints,
     });
 
     let handler = |class: &str, index: usize| -> Result<Object, String> {
         let handler = jni.allocate_object(class)?;
-        jni.set_int_field(handler, class, ENDPOINT, index as i32)?;
+        jni.set_field(handler, class, ENDPOINT, FieldValue::Int(index as i32))?;
         Ok(handler)
     };
     for (index, (kind, endpoint)) in kinds.iter().zip(&bus.endpoints).enumerate() {
@@ -509,6 +547,10 @@ pub fn install(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
                 Kind::Direct => {
                     let handler = handler(HANDLER, index)?;
                     (entries.set_direct)(env, object, protocol, method, handler);
+                }
+                Kind::NamedEvent => {
+                    let callback = handler(RAW_CALLBACK, index)?;
+                    (entries.subscribe_raw)(env, object, method, callback, 0);
                 }
                 Kind::Event => {
                     let id = (entries.message_id)(env, guest.class(BUS_CLASS)?, protocol, method);
