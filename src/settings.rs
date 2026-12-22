@@ -25,6 +25,8 @@ pub enum Place {
 
 #[derive(Clone, Copy)]
 pub enum Kind {
+    /// The example shown while it is empty, and what is allowed besides that.
+    Text(&'static str, fn(&str) -> bool),
     /// The values for on and off.
     Switch(&'static str, &'static str),
     /// Names and values.
@@ -425,6 +427,15 @@ pub const TOPHAT: &[Section] = &[
                 "true",
             ),
             setting(
+                "Proxy",
+                "An HTTP proxy for signing in, menus and web pages. Games connect without it.",
+                Place::Tophat("network.proxy"),
+                Kind::Text("127.0.0.1:8080", |text| {
+                    crate::http::parse_proxy(text).is_some()
+                }),
+                "",
+            ),
+            setting(
                 "Discord status",
                 "Shows the game you are playing on your Discord profile.",
                 Place::Tophat("integrations.discord_rpc.enabled"),
@@ -727,6 +738,7 @@ impl Setting {
         };
         match self.kind {
             _ if value == self.default => true,
+            Kind::Text(_, is_valid) => is_valid(value),
             Kind::Switch(on, off) => value == on || value == off,
             Kind::Choice(options) => options.iter().any(|(_, option)| *option == value),
             Kind::Slider { maximum, .. } => in_range(maximum),
@@ -961,6 +973,7 @@ mod tests {
         assert_eq!(labels.len(), count);
         for setting in all() {
             let is_possible = match setting.kind {
+                Kind::Text(_, is_valid) => setting.default.is_empty() || is_valid(setting.default),
                 Kind::Switch(on, off) => [on, off].contains(&setting.default),
                 Kind::Choice(options) => options.iter().any(|(_, v)| *v == setting.default),
                 Kind::Slider { maximum, .. } | Kind::Number { maximum, .. } => {

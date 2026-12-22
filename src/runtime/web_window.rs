@@ -134,7 +134,10 @@ library! {
     fn webkit_navigation_action_get_request(Pointer) -> Pointer;
     fn webkit_navigation_policy_decision_get_navigation_action(Pointer) -> Pointer;
     fn webkit_network_session_get_cookie_manager(Pointer) -> Pointer;
+    fn webkit_network_proxy_settings_free(Pointer);
+    fn webkit_network_proxy_settings_new(Text, Pointer) -> Pointer;
     fn webkit_network_session_new(Text, Text) -> Pointer;
+    fn webkit_network_session_set_proxy_settings(Pointer, c_int, Pointer);
     fn webkit_network_session_set_itp_enabled(Pointer, c_int);
     fn webkit_network_session_set_persistent_credential_storage_enabled(Pointer, c_int);
     fn webkit_network_session_set_tls_errors_policy(Pointer, c_int);
@@ -603,6 +606,13 @@ unsafe fn show(library: Library, page: Page, events: UnixStream) -> Result<*mut 
     let data = private_directory(&paths.data_root.join("web"))?;
     let cache = private_directory(&paths.cache_root.join("web"))?;
     let session = (library.webkit_network_session_new)(data.as_ptr(), cache.as_ptr());
+    if let Some((host, port)) = crate::http::proxy() {
+        let address = text(&format!("http://{host}:{port}"));
+        let proxy = (library.webkit_network_proxy_settings_new)(address.as_ptr(), null_mut());
+        const CUSTOM: c_int = 2;
+        (library.webkit_network_session_set_proxy_settings)(session, CUSTOM, proxy);
+        (library.webkit_network_proxy_settings_free)(proxy);
+    }
     let cookies = (library.webkit_network_session_get_cookie_manager)(session);
     // Verification providers need their own cookies inside Roblox's pages, as
     // Android allows. All cookies stay in memory.

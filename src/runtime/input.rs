@@ -604,6 +604,7 @@ pub struct GuestInput {
     return_pressed: Option<unsafe extern "C" fn(Env, Class, i64)>,
     release_focus: Option<unsafe extern "C" fn(Env, Class, i64)>,
     text_box: Option<unsafe extern "C" fn(Env, Class) -> *mut c_void>,
+    purchase_finished: Option<unsafe extern "C" fn(Env, Class, u8, i64, *mut c_void, *mut c_void)>,
     pads: Option<PadCalls>,
 }
 
@@ -670,6 +671,7 @@ impl GuestInput {
             ),
             release_focus: entry!("NativeGLInterface", "nativeReleaseFocus"),
             text_box: entry!("NativeGLInterface", "nativeGetTextBoxInfo"),
+            purchase_finished: entry!("NativeGLInterface", "nativeInGamePurchaseFinishedV2"),
             pads,
         })
     }
@@ -678,6 +680,26 @@ impl GuestInput {
     fn check(&self, action: &str) {
         if self.jni.take_exception() {
             warn(&format!("Roblox raised an exception during {action}"));
+        }
+    }
+
+    /// Sends purchases to the browser and ends the prompts that wait for them.
+    pub fn serve_purchases(&self) {
+        for purchase in super::store::take() {
+            let texts = (self.string(&purchase.product), self.string(""));
+            if let (Some(call), (Some(product), Some(session))) = (self.purchase_finished, texts) {
+                unsafe {
+                    call(
+                        self.env,
+                        self.gl_class,
+                        0,
+                        purchase.player,
+                        product,
+                        session,
+                    )
+                };
+                self.check("a purchase");
+            }
         }
     }
 

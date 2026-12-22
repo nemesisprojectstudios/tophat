@@ -3574,6 +3574,15 @@ fn dispatch_method(
                 super::jni_text_box::push(command);
                 return JValue::zero();
             }
+            let purchase = shared
+                .vm
+                .lock()
+                .ok()
+                .and_then(|vm| super::store::requested(&vm, &name, &signature, args));
+            if let Some(purchase) = purchase {
+                super::store::push(purchase);
+                return JValue::zero();
+            }
         }
         let notification = shared.vm.lock().ok().and_then(|vm| {
             super::jni_roblox::notification(&vm, &name, &signature, receiver as u64, args)

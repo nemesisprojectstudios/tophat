@@ -5,7 +5,7 @@
 //! are ported from Nightcap's roblox_text_surface_overlay.cc and
 //! roblox_text_font_resolver.cc.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,7 +21,8 @@ const DEFAULT_COLOR: [u8; 4] = [212, 216, 225, 255];
 const SELECTION_COLOR: [u8; 4] = [65, 132, 228, 112];
 const PANEL_COLOR: [u8; 4] = [18, 20, 23, 200];
 const DEFAULT_SCALE: f32 = 0.795;
-const EMOJI_FONT: &str = "TwemojiMozilla.ttf";
+/// Emoji, then the signs only Roblox has, like the one for Robux.
+const EMOJI_FONTS: [&str; 2] = ["TwemojiMozilla.ttf", "RobloxEmoji.ttf"];
 // Laying out a whole pasted book for every key press would stall the game.
 const MAXIMUM_CHARACTERS: usize = 16 * 1024;
 const MAXIMUM_RECTANGLES: usize = 256 * 1024;
@@ -76,6 +77,38 @@ pub struct TextOverlay {
     /// Font files and size ratios by Roblox's font numbers.
     mappings: Option<HashMap<i32, (String, f32)>>,
     fonts: HashMap<i32, (Fonts, f32)>,
+    /// The system's fonts for characters the others lack.
+    fallbacks: Vec<Arc<FontData>>,
+    /// Characters looked for in vain or found already.
+    searched: HashSet<char>,
+}
+
+/// The font the system would use for a character.
+fn system_font(character: char) -> Option<FontData> {
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{index}\n%{file}\n%{charset}"])
+        .arg(format!(":charset={:x}", character as u32))
+        .output()
+        .ok()?;
+    let output = String::from_utf8(output.stdout).ok()?;
+    let mut lines = output.lines();
+    let index = lines.next()?.parse().ok()?;
+    let file = lines.next()?;
+    // The best match may still lack the character.
+    is_in_charset(lines.next()?, character as u32).then_some(())?;
+    let mut font = FontData::from_owned(std::fs::read(file).ok()?);
+    font.index = index;
+    Some(font)
+}
+
+/// Whether fontconfig's list of hexadecimal ranges has a character.
+fn is_in_charset(charset: &str, character: u32) -> bool {
+    charset.split_whitespace().any(|range| {
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        let parse = |text| u32::from_str_radix(text, 16);
+        matches!((parse(first), parse(last)), (Ok(first), Ok(last))
+            if (first..=last).contains(&character))
+    })
 }
 
 fn load_mappings(content: &Path) -> HashMap<i32, (String, f32)> {
@@ -105,6 +138,8 @@ impl TextOverlay {
             content: content.to_path_buf(),
             mappings: None,
             fonts: HashMap::new(),
+            fallbacks: Vec::new(),
+            searched: HashSet::new(),
         }
     }
 
@@ -128,16 +163,22 @@ impl TextOverlay {
                 (std::fs::read(legacy).ok(), DEFAULT_SCALE)
             }
         };
-        let emoji = std::fs::read(folder.join(EMOJI_FONT)).ok();
+        let [emoji, signs] = EMOJI_FONTS.map(|name| std::fs::read(folder.join(name)).ok());
         // egui's own fonts stay behind Roblox's for characters those lack.
         let mut definitions = FontDefinitions::default();
-        for (name, bytes) in [("emoji", emoji), ("roblox", font)] {
+        for (name, bytes) in [("signs", signs), ("emoji", emoji), ("roblox", font)] {
             if let Some(bytes) = bytes {
                 let data = Arc::new(FontData::from_owned(bytes));
                 definitions.font_data.insert(name.to_string(), data);
                 let family = definitions.families.entry(FontFamily::Proportional);
                 family.or_default().insert(0, name.to_string());
             }
+        }
+        for (index, data) in self.fallbacks.iter().enumerate() {
+            let name = format!("system {index}");
+            definitions.font_data.insert(name.clone(), data.clone());
+            let family = definitions.families.entry(FontFamily::Proportional);
+            family.or_default().push(name);
         }
         (Fonts::new(TextOptions::default(), definitions), scale)
     }
@@ -195,13 +236,41 @@ impl TextOverlay {
         self.draw_text(editor, true)
     }
 
+    /// Loads a font and, if it lacks a character of the text, the system's font
+    /// for it.
+    fn prepare_font(&mut self, number: i32, text: &str) {
+        if !self.fonts.contains_key(&number) {
+            let font = self.load_font(number);
+            self.fonts.insert(number, font);
+        }
+        for character in text.chars().filter(|character| !character.is_ascii()) {
+            if self.searched.contains(&character) {
+                continue;
+            }
+            let (fonts, _) = self.fonts.get_mut(&number).expect("just inserted");
+            if fonts.has_glyph(&FontId::proportional(16.0), character) {
+                continue;
+            }
+            self.searched.insert(character);
+            let Some(font) = system_font(character) else {
+                continue;
+            };
+            self.fallbacks.push(Arc::new(font));
+            self.fonts.clear();
+            let font = self.load_font(number);
+            self.fonts.insert(number, font);
+        }
+    }
+
     fn draw_text(&mut self, editor: &TextEditor, has_cursor: bool) -> Vec<Rectangle> {
         let text_box = editor.text_box();
         let style = &text_box.style;
-        if !self.fonts.contains_key(&style.font) {
-            let font = self.load_font(style.font);
-            self.fonts.insert(style.font, font);
-        }
+        let visible = if text_box.is_password() {
+            ""
+        } else {
+            &text_box.text
+        };
+        self.prepare_font(style.font, visible);
         let (fonts, scale) = self.fonts.get_mut(&style.font).expect("just inserted");
         let clip = Clip::of(text_box);
         let size = if style.font_size > 0.0 {
@@ -415,6 +484,14 @@ mod tests {
         };
         assert_eq!(draw(password("abc")), draw(password("W.i")));
         assert_ne!(draw(text_box("abc")), draw(text_box("W.i")));
+    }
+
+    #[test]
+    fn charsets_are_lists_of_ranges() {
+        assert!(is_in_charset("20-7e 65e5 ac00-d7a3", 0x65e5));
+        assert!(is_in_charset("20-7e 65e5 ac00-d7a3", 0xac01));
+        assert!(!is_in_charset("20-7e 65e5", 0x65e6));
+        assert!(!is_in_charset("", 0x20));
     }
 
     #[test]
