@@ -30,7 +30,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 15. `src/runtime/guest_dl.rs` answers Roblox's `dlopen`, `dlsym`, `dlclose` and `dlerror` from the shim registry. Before, they reached glibc, so Roblox could have loaded host libraries with a different ABI. Unknown libraries fail and are logged.
 16. `src/runtime/vulkan.rs` is Android's `libvulkan.so` on top of the host loader. It swaps the surface extension names, creates the surface from the winit window, fills in Wayland's undefined extent, chooses the present mode and image count from `graphics.vsync` and `graphics.frame_rate_limit`, and accepts suboptimal swapchains. Every other call is the driver's own function.
 17. With a window, Roblox starts with windowed parameters, `setActive`, `nativeOnFragmentStart` and the display refresh rate. A resize that has settled for 100 ms is sent through `nativeAppBridgeV2UpdateSurfaceAppWithPlatformParams`. Shader compilation on several threads is disabled for NVIDIA, as in Nightcap.
-18. `src/runtime/vulkan_etc2.rs` emulates ETC2 and EAC textures on GPUs without them. Images are stored uncompressed. A compute shader decodes each upload in a companion command buffer submitted right before Roblox's own, so there is no CPU decoding, copying or waiting, and Roblox's compute state is untouched. Transfer-only queues are hidden, because they cannot run the shader. GPUs with ETC2 use the driver's functions directly.
+18. `src/runtime/vulkan_etc2.rs` emulates ETC2 and EAC textures on GPUs without them. A compute shader decodes each upload in a companion command buffer submitted right before Roblox's own, so there is no CPU decoding, copying or waiting, and Roblox's compute state is untouched. Transfer-only queues are hidden, because they cannot run the shader. GPUs with ETC2 use the driver's functions directly.
 19. `src/runtime/bionic_dns.rs` converts `getaddrinfo` results to Bionic's layout, flags and error numbers, as Nightcap does. Before, glibc's layout reached Roblox, which then read no address for any server. Crash-upload hosts do not resolve. Roblox's certificate paths lead to the system's CA bundle (`src/runtime/bionic_path.rs`).
 20. Closing the window logs the frame count, average CPU use and peak RAM.
 21. `src/runtime/input.rs` sends mouse, wheel and keyboard input to Roblox from the main thread, locks the mouse when Roblox asks, and releases held input when the window loses focus. `src/runtime/jni_text_box.rs` queues Roblox's keyboard requests, and `src/runtime/text_editor.rs` edits the focused text box, including selection, word movement and the clipboard. Texts are never logged.
@@ -43,10 +43,11 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 28. `src/runtime/session.rs` keeps the user signed in. It stores Roblox's session cookie in `auth/roblox.cookie` (mode 0600), checks it with Roblox at launch, removes it once it expired or the user signs out, and gives Roblox the account's ID and names.
 29. `src/runtime/games.rs` joins and leaves games. Requests come from Roblox's app, from a Play button inside a web page, or from a `roblox://` link given to `tophat launch`, which waits for a signed-in user. Joining and leaving run on their own thread while the main thread keeps serving Roblox. Resizes go to the game while one runs, and quitting leaves it first. Holding the right mouse button in a game locks the mouse to turn the camera.
 30. `src/runtime/audio.rs` plays Roblox's sound. FMOD writes finished blocks to a Java `AudioDevice`; Tophat passes them to PulseAudio's simple client, which PipeWire also serves. Its blocking write paces FMOD as Android's AudioTrack does, so there is no queue or extra thread. Without a server the writes still take their time, and it reconnects every 2 seconds. FMOD's mixing threads flush denormal numbers, as in Nightcap.
+31. Emulated textures stay compressed on GPUs with BC formats: colour as BC7, EAC as BC4 or BC5, encoded by `src/runtime/shaders/etc2_transcode.comp`. They take a quarter of the memory of decoded ones (EAC half). Images with other uses than sampling and copying are still decoded. A budget of about a million blocks a second switches to a quicker encoder while many textures load. The encoder compiles in the background, and the first texture waits for it. Closing the window logs the peak texture memory.
 
 ## Validation of this change
 
-- 297 unit tests pass, including race tests that hung on the previous code.
+- 299 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -71,12 +72,13 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - Games were checked with a stand-in library that only returns once the main thread serves it: joining, a duplicate request, switching, resizing, returning to the app, a request made while leaving, and quitting in a game. Saved sessions were checked against a local server in place of users.roblox.com: a new, a valid, an expired and a signed-out session, and a link. No cookie reached the log.
 - Sound was checked with a stand-in library that plays a tone through a Java `AudioDevice` into PulseAudio: the recording had no gap or irregular wave in 7 seconds. It also ran without a server and across a server restart. The first write waited 0.9 seconds on PulseAudio's null sink; check the delay on real hardware.
 - ETC2: 1,200 subresources of random blocks in all ten formats matched Nightcap's CPU decoder exactly (odd sizes, mips, layers, padded rows, secondary and resubmitted command buffers, both copy and submit variants). Vulkan's validation layer reported nothing about the emulation.
+- BC textures: the same 1,200 subresources of random blocks, sampled through the driver, came within 28.9 dB (RGB), 25.2 dB (cutout) and 25.7 dB (RGBA) of Nightcap's CPU decoder, which matches Nightcap's published figures; EAC reached 37.2 dB. The quick encoder loses under 1 dB, and no cutout edge changed. Random noise is the worst case. Speed on real GPUs is unmeasured.
 
 ## Remaining increments
 
 1. Confirm that Roblox gets past `ACTION_LOG_IN` and that typed text shows. Test Vulkan and ETC2 on the RTX 2060.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
-3. Keep emulated textures compressed as BC7/BC4/BC5 (Nightcap's `etc2_transcode.comp`). Decoded ones take 4 to 8 times the video memory of ETC2; EAC takes 4 times. Measure video memory and upload cost first.
+3. Measure how long the texture encoder takes on the RTX 2060, and adjust `BLOCKS_PER_SECOND` in `vulkan_etc2.rs`.
 4. Continue with the remaining Nightcap features.
 
 ## Known gaps
@@ -94,6 +96,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - On X11, synthetic wheel clicks and locked movement arrived twice from winit. Check with a real mouse.
 - The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.
 - Copying an ETC2 image to a buffer is skipped with a warning, and ETC2 copies to or from other formats are not translated. Nightcap handles both.
+- Copying between a compressed and a decoded emulated image is not translated. Both only exist for one format if Roblox creates images with different uses.
 - The main loop always rests by sleeping. Nightcap spins or uses TPAUSE without a performance governor to keep the CPU clock up. Port that with rendering, when frame times can be measured.
 - JNI exceptions are stored per VM, not per thread, so one thread can see another's.
 - winit panics if `libxkbcommon-x11` is missing on X11. GNOME on Wayland shows no title bar.
