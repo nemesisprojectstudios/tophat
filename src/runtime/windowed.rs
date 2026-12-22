@@ -14,7 +14,7 @@ use super::guest::{GuestLibrary, MainThread};
 use super::input::{GuestInput, Input};
 use super::text_overlay::TextOverlay;
 use super::window::GameWindow;
-use super::{vulkan, vulkan_text, web_pages};
+use super::{vulkan, vulkan_etc2, vulkan_text, web_pages};
 
 // Roblox posts main-thread work without any signal to wait for, so it has to be
 // polled. The default 50 us timer slack would stretch every rest by half.
@@ -166,6 +166,13 @@ pub fn run(
     let (frames, rate) = vulkan::frame_statistics();
     info(&format!("Rendered {frames} frame(s), {rate:.1} per second"));
     info(&resource_usage(launched.elapsed()));
+    let texture_bytes = vulkan_etc2::peak_image_bytes();
+    if texture_bytes > 0 {
+        info(&format!(
+            "Converted textures took at most {} MB of video memory",
+            texture_bytes / (1024 * 1024)
+        ));
+    }
     info("Window closed; stopping Roblox");
     limit_stop(session.exit);
     games.stop(|| {

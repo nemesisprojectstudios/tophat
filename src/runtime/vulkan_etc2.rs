@@ -3,16 +3,17 @@
 //! ETC2 and EAC textures for desktop GPUs, which cannot sample them.
 //!
 //! The format rules and shader come from Nightcap's vulkan_etc2_emulation.cc;
-//! the scheduling does not. Images are created in an uncompressed format, and
-//! each upload is decoded by a compute shader into scratch memory. Those
-//! dispatches go into a companion command buffer that is submitted right before
+//! the scheduling does not. A compute shader turns each upload into a format
+//! the GPU can sample: BC7, BC4 or BC5 where it can, which take little more
+//! video memory than ETC2, or else uncompressed texels. Those dispatches go into a companion command buffer that is submitted right before
 //! the one holding the upload, so Roblox's own compute state stays untouched and
 //! the CPU never waits for or copies a texture.
 
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Instant;
 
 use ash::vk;
 
@@ -26,6 +27,11 @@ const SETS_PER_POOL: u32 = 64;
 // The largest value a driver may ask for.
 const STORAGE_ALIGNMENT: u64 = 256;
 const GROUP_BLOCKS: u32 = 8;
+const COMPILER_STACK: usize = 16 * 1024 * 1024;
+// Nightcap measured 9 ns to compress a block on an RTX 4090. At these rates a
+// card several times slower spends at most about a tenth of its time on it.
+const BLOCKS_PER_SECOND: f64 = 1_000_000.0;
+const BURST_BLOCKS: f64 = 256.0 * 1024.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Format {
@@ -33,7 +39,9 @@ struct Format {
     /// The number the shader knows the encoding by.
     encoding: u32,
     block_bytes: u64,
-    texel_bytes: u64,
+    /// Bytes a block takes in the host's format.
+    host_block_bytes: u64,
+    is_compressed: bool,
 }
 
 fn emulated_format(format: vk::Format) -> Option<Format> {
@@ -55,8 +63,71 @@ fn emulated_format(format: vk::Format) -> Option<Format> {
         host,
         encoding,
         block_bytes,
-        texel_bytes,
+        host_block_bytes: 16 * texel_bytes,
+        is_compressed: false,
     })
+}
+
+/// The same, for images that stay compressed.
+fn compressed_format(format: vk::Format) -> Option<Format> {
+    use vk::Format as F;
+    let decoded = emulated_format(format)?;
+    let (host, host_block_bytes) = match decoded.host {
+        F::R8G8B8A8_UNORM => (F::BC7_UNORM_BLOCK, 16),
+        F::R8G8B8A8_SRGB => (F::BC7_SRGB_BLOCK, 16),
+        F::R16_UNORM => (F::BC4_UNORM_BLOCK, 8),
+        F::R16_SNORM => (F::BC4_SNORM_BLOCK, 8),
+        F::R16G16_UNORM => (F::BC5_UNORM_BLOCK, 16),
+        F::R16G16_SNORM => (F::BC5_SNORM_BLOCK, 16),
+        _ => return None,
+    };
+    Some(Format {
+        host,
+        host_block_bytes,
+        is_compressed: true,
+        ..decoded
+    })
+}
+
+/// Whether an image is only used in ways a compressed one allows.
+fn is_compressible(create_info: &vk::ImageCreateInfo) -> bool {
+    let usage = vk::ImageUsageFlags::TRANSFER_SRC
+        | vk::ImageUsageFlags::TRANSFER_DST
+        | vk::ImageUsageFlags::SAMPLED;
+    create_info.image_type == vk::ImageType::TYPE_2D
+        && create_info.tiling == vk::ImageTiling::OPTIMAL
+        && create_info.samples == vk::SampleCountFlags::TYPE_1
+        && usage.contains(create_info.usage)
+        && !create_info
+            .flags
+            .contains(vk::ImageCreateFlags::MUTABLE_FORMAT)
+}
+
+/// Limits careful compression while many textures load, so frames stay smooth.
+struct Budget {
+    blocks: f64,
+    updated: Instant,
+}
+
+impl Budget {
+    fn new(now: Instant) -> Budget {
+        Budget {
+            blocks: BURST_BLOCKS,
+            updated: now,
+        }
+    }
+
+    /// Whether there is time to compress these blocks carefully.
+    fn take(&mut self, blocks: f64, now: Instant) -> bool {
+        let earned = now.duration_since(self.updated).as_secs_f64() * BLOCKS_PER_SECOND;
+        self.blocks = (self.blocks + earned).min(BURST_BLOCKS);
+        self.updated = now;
+        let is_enough = self.blocks >= blocks;
+        // The quick way still costs half.
+        let cost = if is_enough { blocks } else { blocks / 2.0 };
+        self.blocks = (self.blocks - cost).max(-BURST_BLOCKS);
+        is_enough
+    }
 }
 
 /// One region of an upload, in the units the shader needs.
@@ -69,7 +140,7 @@ struct Job {
     source_layer_blocks: u32,
     source_start: u64,
     source_end: u64,
-    decoded_layer_bytes: u64,
+    host_layer_bytes: u64,
 }
 
 impl Job {
@@ -96,20 +167,23 @@ impl Job {
             source_layer_blocks,
             source_start: region.buffer_offset,
             source_end: region.buffer_offset + last_block * format.block_bytes,
-            decoded_layer_bytes: u64::from(blocks_wide)
+            host_layer_bytes: u64::from(blocks_wide)
                 * u64::from(blocks_high)
-                * 16
-                * format.texel_bytes,
+                * format.host_block_bytes,
         })
     }
 
-    fn decoded_bytes(&self) -> u64 {
-        // Copies need offsets aligned to both the texel and four bytes.
-        (self.decoded_layer_bytes * u64::from(self.layers)).next_multiple_of(16)
+    fn host_bytes(&self) -> u64 {
+        // Copies need offsets aligned to the texel or block and four bytes.
+        (self.host_layer_bytes * u64::from(self.layers)).next_multiple_of(16)
     }
 
-    /// The same region, read from decoded texels at `offset`.
-    fn decoded_copy(&self, region: &vk::BufferImageCopy, offset: u64) -> vk::BufferImageCopy {
+    fn blocks(&self) -> f64 {
+        f64::from(self.blocks_wide) * f64::from(self.blocks_high) * f64::from(self.layers)
+    }
+
+    /// The same region, read from the converted texture at `offset`.
+    fn host_copy(&self, region: &vk::BufferImageCopy, offset: u64) -> vk::BufferImageCopy {
         vk::BufferImageCopy {
             buffer_offset: offset,
             buffer_row_length: self.blocks_wide * 4,
@@ -143,9 +217,15 @@ struct Commands {
     secondaries: Vec<vk::CommandBuffer>,
 }
 
-#[derive(Default)]
+struct Image {
+    format: Format,
+    bytes: u64,
+}
+
 struct State {
-    images: HashMap<vk::Image, Format>,
+    images: HashMap<vk::Image, Image>,
+    image_bytes: u64,
+    budget: Budget,
     pool_families: HashMap<vk::CommandPool, u32>,
     commands: HashMap<vk::CommandBuffer, Commands>,
     idle_companions: Vec<Companion>,
@@ -157,13 +237,16 @@ struct Decoder {
     memory: vk::PhysicalDeviceMemoryProperties,
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
-    pipeline: vk::Pipeline,
+    decode_pipeline: vk::Pipeline,
+    /// None if the GPU cannot sample BC formats. Empty until it is compiled.
+    compress_pipeline: Option<OnceLock<Option<vk::Pipeline>>>,
     state: Mutex<State>,
     /// Command buffers that need work before they are submitted or reused.
     /// Zero lets the per-frame calls skip the lock.
     tracked: AtomicUsize,
 }
 
+static PEAK_IMAGE_BYTES: AtomicU64 = AtomicU64::new(0);
 static DECODER: RwLock<Option<Arc<Decoder>>> = RwLock::new(None);
 
 fn decoder() -> Option<Arc<Decoder>> {
@@ -173,39 +256,134 @@ fn decoder() -> Option<Arc<Decoder>> {
         .clone()
 }
 
-fn replace_decoder(decoder: Option<Decoder>) -> Option<Arc<Decoder>> {
+/// The most video memory emulated textures took, in bytes.
+pub fn peak_image_bytes() -> u64 {
+    PEAK_IMAGE_BYTES.load(Ordering::Relaxed)
+}
+
+fn replace_decoder(decoder: Option<Arc<Decoder>>) -> Option<Arc<Decoder>> {
     std::mem::replace(
         &mut DECODER
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        decoder.map(Arc::new),
+        decoder,
     )
 }
 
-pub unsafe fn needs_emulation(physical_device: vk::PhysicalDevice) -> bool {
-    let mut features = vk::PhysicalDeviceFeatures::default();
-    match cached_host_call!(
+unsafe fn features_of(physical_device: vk::PhysicalDevice) -> Option<vk::PhysicalDeviceFeatures> {
+    let query = cached_host_call!(
         c"vkGetPhysicalDeviceFeatures",
         vk::PFN_vkGetPhysicalDeviceFeatures
-    ) {
-        Some(query) => query(physical_device, &mut features),
-        None => return false,
-    }
-    features.texture_compression_etc2 == vk::FALSE
+    )?;
+    let mut features = vk::PhysicalDeviceFeatures::default();
+    query(physical_device, &mut features);
+    Some(features)
+}
+
+pub unsafe fn needs_emulation(physical_device: vk::PhysicalDevice) -> bool {
+    features_of(physical_device)
+        .is_some_and(|features| features.texture_compression_etc2 == vk::FALSE)
+}
+
+/// Compressing textures hangs Intel's Ivy Bridge, Haswell, Bay Trail and Cherry
+/// View GPUs, which are recognised by their device IDs.
+fn hangs_on_compression(vendor: u32, device: u32) -> bool {
+    vendor == 0x8086
+        && (matches!(device >> 8, 0x04 | 0x0a | 0x0c | 0x0d)
+            || matches!(device >> 4, 0x15 | 0x16 | 0xf3 | 0x22b))
+}
+
+unsafe fn can_compress(physical_device: vk::PhysicalDevice) -> bool {
+    let has_formats = features_of(physical_device)
+        .is_some_and(|features| features.texture_compression_bc == vk::TRUE);
+    let Some(describe) = cached_host_call!(
+        c"vkGetPhysicalDeviceProperties",
+        vk::PFN_vkGetPhysicalDeviceProperties
+    ) else {
+        return false;
+    };
+    let mut properties = vk::PhysicalDeviceProperties::default();
+    describe(physical_device, &mut properties);
+    has_formats && !hangs_on_compression(properties.vendor_id, properties.device_id)
 }
 
 /// Prepares a new device for emulation.
 pub unsafe fn attach(physical_device: vk::PhysicalDevice, device: vk::Device) {
-    match Decoder::new(physical_device, device) {
-        Ok(decoder) => {
-            replace_decoder(Some(decoder));
-            info("Decoding ETC2 textures on the GPU");
+    let decoder = match Decoder::new(physical_device, device) {
+        Ok(decoder) => Arc::new(decoder),
+        Err(error) => return warn(&format!("ETC2 textures will not work: {error:?}")),
+    };
+    replace_decoder(Some(decoder.clone()));
+    if decoder.compress_pipeline.is_none() {
+        return info("Decoding ETC2 textures on the GPU, uncompressed");
+    }
+    info("Decoding ETC2 textures on the GPU, kept compressed as BC7, BC4 and BC5");
+    // Compiling takes long on some drivers. The first texture waits for it.
+    let compiler = std::thread::Builder::new()
+        .name("etc2-compiler".to_string())
+        .stack_size(COMPILER_STACK);
+    let _ = compiler.spawn(move || decoder.compressor());
+}
+
+unsafe fn create_pipeline(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    shader: &[u8],
+) -> Result<vk::Pipeline, vk::Result> {
+    let code = ash::util::read_spv(&mut std::io::Cursor::new(shader))
+        .map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
+    let module =
+        device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)?;
+    let pipelines = device.create_compute_pipelines(
+        vk::PipelineCache::null(),
+        &[vk::ComputePipelineCreateInfo::default()
+            .layout(layout)
+            .stage(
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::COMPUTE)
+                    .module(module)
+                    .name(c"main"),
+            )],
+        None,
+    );
+    device.destroy_shader_module(module, None);
+    Ok(pipelines.map_err(|(_, error)| error)?[0])
+}
+
+impl State {
+    fn new() -> State {
+        State {
+            images: HashMap::new(),
+            image_bytes: 0,
+            budget: Budget::new(Instant::now()),
+            pool_families: HashMap::new(),
+            commands: HashMap::new(),
+            idle_companions: Vec::new(),
+            idle_blocks: Vec::new(),
         }
-        Err(error) => warn(&format!("ETC2 textures will not work: {error:?}")),
     }
 }
 
 impl Decoder {
+    /// The pipeline that compresses, after waiting for it if needed.
+    fn compressor(&self) -> Option<vk::Pipeline> {
+        *self.compress_pipeline.as_ref()?.get_or_init(|| {
+            let shader = include_bytes!("shaders/etc2_transcode.spv");
+            unsafe { create_pipeline(&self.device, self.pipeline_layout, shader) }
+                .inspect_err(|error| warn(&format!("Textures stay uncompressed: {error:?}")))
+                .ok()
+        })
+    }
+
+    /// How the host stores an image Roblox asks for, if it is emulated.
+    fn image_format(&self, create_info: &vk::ImageCreateInfo) -> Option<Format> {
+        let decoded = emulated_format(create_info.format)?;
+        if is_compressible(create_info) && self.compressor().is_some() {
+            return compressed_format(create_info.format);
+        }
+        Some(decoded)
+    }
+
     unsafe fn new(
         physical_device: vk::PhysicalDevice,
         device: vk::Device,
@@ -240,7 +418,7 @@ impl Decoder {
         )?;
         let constants = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
-            .size(32)];
+            .size(36)];
         let layouts = [set_layout];
         let pipeline_layout = device.create_pipeline_layout(
             &vk::PipelineLayoutCreateInfo::default()
@@ -248,32 +426,19 @@ impl Decoder {
                 .push_constant_ranges(&constants),
             None,
         )?;
-        let code = ash::util::read_spv(&mut std::io::Cursor::new(include_bytes!(
-            "shaders/etc2_decode.spv"
-        )))
-        .map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
-        let module = device
-            .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)?;
-        let pipelines = device.create_compute_pipelines(
-            vk::PipelineCache::null(),
-            &[vk::ComputePipelineCreateInfo::default()
-                .layout(pipeline_layout)
-                .stage(
-                    vk::PipelineShaderStageCreateInfo::default()
-                        .stage(vk::ShaderStageFlags::COMPUTE)
-                        .module(module)
-                        .name(c"main"),
-                )],
-            None,
-        );
-        device.destroy_shader_module(module, None);
+        let decode_pipeline = create_pipeline(
+            &device,
+            pipeline_layout,
+            include_bytes!("shaders/etc2_decode.spv"),
+        )?;
         Ok(Decoder {
             device,
             memory,
             set_layout,
             pipeline_layout,
-            pipeline: pipelines.map_err(|(_, error)| error)?[0],
-            state: Mutex::new(State::default()),
+            decode_pipeline,
+            compress_pipeline: can_compress(physical_device).then(OnceLock::new),
+            state: Mutex::new(State::new()),
             tracked: AtomicUsize::new(0),
         })
     }
@@ -371,11 +536,6 @@ impl Decoder {
             &[],
             &[],
         );
-        self.device.cmd_bind_pipeline(
-            companion.commands,
-            vk::PipelineBindPoint::COMPUTE,
-            self.pipeline,
-        );
         Ok(())
     }
 
@@ -458,7 +618,7 @@ impl Decoder {
         regions: &[vk::BufferImageCopy],
     ) -> bool {
         let mut state = lock(&self.state);
-        let Some(format) = state.images.get(&image).copied() else {
+        let Some(format) = state.images.get(&image).map(|image| image.format) else {
             return false;
         };
         match self.decode(&mut state, commands, source, format, regions) {
@@ -493,13 +653,14 @@ impl Decoder {
         };
         let start = start & !(STORAGE_ALIGNMENT - 1);
         let end = jobs.iter().map(|(_, job)| job.source_end).max().unwrap();
-        let bytes = jobs.iter().map(|(_, job)| job.decoded_bytes()).sum();
+        let bytes = jobs.iter().map(|(_, job)| job.host_bytes()).sum();
 
         let State {
             commands: tracked,
             idle_companions,
             idle_blocks,
             pool_families,
+            budget,
             ..
         } = state;
         let record = tracked
@@ -552,6 +713,16 @@ impl Decoder {
             &[],
         );
 
+        let mut pipeline = self.decode_pipeline;
+        let mut is_fast = false;
+        if format.is_compressed {
+            pipeline = self.compressor().ok_or(vk::Result::ERROR_UNKNOWN)?;
+            let blocks = jobs.iter().map(|(_, job)| job.blocks()).sum();
+            is_fast = !budget.take(blocks, Instant::now());
+        }
+        self.device
+            .cmd_bind_pipeline(companion.commands, vk::PipelineBindPoint::COMPUTE, pipeline);
+
         let mut offset = scratch_offset;
         let mut copies = Vec::with_capacity(jobs.len());
         for (region, job) in &jobs {
@@ -563,7 +734,8 @@ impl Decoder {
                 job.source_row_blocks,
                 job.source_layer_blocks,
                 (offset / 4) as u32,
-                (job.decoded_layer_bytes / 4) as u32,
+                (job.host_layer_bytes / 4) as u32,
+                u32::from(is_fast),
             ];
             let constants: Vec<u8> = constants
                 .iter()
@@ -582,8 +754,8 @@ impl Decoder {
                 job.blocks_high.div_ceil(GROUP_BLOCKS),
                 job.layers,
             );
-            copies.push(job.decoded_copy(region, offset));
-            offset += job.decoded_bytes();
+            copies.push(job.host_copy(region, offset));
+            offset += job.host_bytes();
         }
         Ok(Some((scratch, copies)))
     }
@@ -656,7 +828,7 @@ impl Decoder {
     }
 
     unsafe fn destroy(&self) {
-        let state = std::mem::take(&mut *lock(&self.state));
+        let state = std::mem::replace(&mut *lock(&self.state), State::new());
         let active = state
             .commands
             .into_values()
@@ -667,7 +839,11 @@ impl Decoder {
         for block in state.idle_blocks {
             self.destroy_block(block);
         }
-        self.device.destroy_pipeline(self.pipeline, None);
+        self.device.destroy_pipeline(self.decode_pipeline, None);
+        // Also waits for the thread that may still compile it.
+        if let Some(pipeline) = self.compressor() {
+            self.device.destroy_pipeline(pipeline, None);
+        }
         self.device
             .destroy_pipeline_layout(self.pipeline_layout, None);
         self.device
@@ -716,45 +892,55 @@ unsafe fn find_in_chain<T>(chain: *const c_void, kind: vk::StructureType) -> Opt
     None
 }
 
-/// Calls `create` without asking the driver for ETC2 support it lacks.
-pub unsafe fn without_etc2_feature(
+/// Calls `create` without asking the driver for ETC2 support it lacks, but for
+/// the BC support that replaces it.
+pub unsafe fn with_host_features(
+    physical_device: vk::PhysicalDevice,
     create_info: &vk::DeviceCreateInfo,
     create: impl FnOnce(&vk::DeviceCreateInfo) -> vk::Result,
 ) -> vk::Result {
-    let mut host = *create_info;
-    let enabled =
-        create_info
-            .p_enabled_features
-            .as_ref()
-            .map(|requested| vk::PhysicalDeviceFeatures {
-                texture_compression_etc2: vk::FALSE,
-                ..*requested
-            });
-    if let Some(enabled) = &enabled {
-        host.p_enabled_features = enabled;
-    }
+    with_features(can_compress(physical_device), create_info, create)
+}
+
+unsafe fn with_features(
+    compress: bool,
+    create_info: &vk::DeviceCreateInfo,
+    create: impl FnOnce(&vk::DeviceCreateInfo) -> vk::Result,
+) -> vk::Result {
+    let change = |features: &mut vk::PhysicalDeviceFeatures| {
+        features.texture_compression_etc2 = vk::FALSE;
+        if compress {
+            features.texture_compression_bc = vk::TRUE;
+        }
+    };
     let chained = find_in_chain::<vk::PhysicalDeviceFeatures2>(
         create_info.p_next,
         vk::StructureType::PHYSICAL_DEVICE_FEATURES_2,
     );
-    let requested = chained.map(|chained| {
-        std::mem::replace(&mut (*chained).features.texture_compression_etc2, vk::FALSE)
-    });
-    let result = create(&host);
-    if let (Some(chained), Some(requested)) = (chained, requested) {
-        (*chained).features.texture_compression_etc2 = requested;
+    if let Some(chained) = chained {
+        let requested = (*chained).features;
+        change(&mut (*chained).features);
+        let result = create(create_info);
+        (*chained).features = requested;
+        return result;
     }
-    result
+    let mut enabled = create_info
+        .p_enabled_features
+        .as_ref()
+        .copied()
+        .unwrap_or_default();
+    change(&mut enabled);
+    let mut host = *create_info;
+    host.p_enabled_features = &enabled;
+    create(&host)
 }
 
 /// Calls `create` with the host's version of an emulated image.
 unsafe fn with_host_image<R>(
     create_info: &vk::ImageCreateInfo,
+    format: Format,
     create: impl FnOnce(&vk::ImageCreateInfo) -> R,
 ) -> R {
-    let Some(format) = emulated_format(create_info.format) else {
-        return create(create_info);
-    };
     let mut host = *create_info;
     host.format = format.host;
     host.flags &= !vk::ImageCreateFlags::BLOCK_TEXEL_VIEW_COMPATIBLE;
@@ -768,7 +954,14 @@ unsafe fn with_host_image<R>(
     let original = (*list).p_view_formats;
     let formats: Vec<_> = slice(original, (*list).view_format_count)
         .iter()
-        .map(|format| emulated_format(*format).map_or(*format, |format| format.host))
+        .map(|view| {
+            let host = if format.is_compressed {
+                compressed_format(*view)
+            } else {
+                emulated_format(*view)
+            };
+            host.map_or(*view, |host| host.host)
+        })
         .collect();
     (*list).p_view_formats = formats.as_ptr();
     let result = create(&host);
@@ -785,14 +978,22 @@ unsafe extern "system" fn create_image(
     let Some(create) = cached_host_call!(c"vkCreateImage", vk::PFN_vkCreateImage) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
-    let (Some(format), Some(decoder)) = (emulated_format((*create_info).format), decoder()) else {
+    let emulated = decoder().and_then(|decoder| {
+        let format = decoder.image_format(&*create_info)?;
+        Some((decoder, format))
+    });
+    let Some((decoder, format)) = emulated else {
         return create(device, create_info, allocator, output);
     };
-    let result = with_host_image(&*create_info, |host| {
+    let result = with_host_image(&*create_info, format, |host| {
         create(device, host, allocator, output)
     });
     if result == vk::Result::SUCCESS {
-        lock(&decoder.state).images.insert(*output, format);
+        let bytes = decoder.device.get_image_memory_requirements(*output).size;
+        let mut state = lock(&decoder.state);
+        state.images.insert(*output, Image { format, bytes });
+        state.image_bytes += bytes;
+        PEAK_IMAGE_BYTES.fetch_max(state.image_bytes, Ordering::Relaxed);
     }
     result
 }
@@ -803,7 +1004,10 @@ unsafe extern "system" fn destroy_image(
     allocator: *const vk::AllocationCallbacks,
 ) {
     if let Some(decoder) = decoder() {
-        lock(&decoder.state).images.remove(&image);
+        let mut state = lock(&decoder.state);
+        if let Some(image) = state.images.remove(&image) {
+            state.image_bytes -= image.bytes;
+        }
     }
     if let Some(destroy) = cached_host_call!(c"vkDestroyImage", vk::PFN_vkDestroyImage) {
         destroy(device, image, allocator);
@@ -819,10 +1023,11 @@ unsafe extern "system" fn get_device_image_requirements(
     let query = cached_host_call!(c"vkGetDeviceImageMemoryRequirements", Query)
         .or_else(|| cached_host_call!(c"vkGetDeviceImageMemoryRequirementsKHR", Query));
     let Some(query) = query else { return };
-    if decoder().is_none() {
+    let create_info = &*(*requirements_info).p_create_info;
+    let Some(format) = decoder().and_then(|decoder| decoder.image_format(create_info)) else {
         return query(device, requirements_info, output);
-    }
-    with_host_image(&*(*requirements_info).p_create_info, |host| {
+    };
+    with_host_image(create_info, format, |host| {
         let mut host_info = *requirements_info;
         host_info.p_create_info = host;
         query(device, &host_info, output);
@@ -839,10 +1044,13 @@ unsafe extern "system" fn create_image_view(
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
     let mut host = *create_info;
-    if let Some(format) = emulated_format(host.format) {
-        if decoder().is_some() {
-            host.format = format.host;
-        }
+    if let (Some(format), Some(decoder)) = (emulated_format(host.format), decoder()) {
+        let is_compressed = lock(&decoder.state)
+            .images
+            .get(&host.image)
+            .is_some_and(|image| image.format.is_compressed);
+        let compressed = compressed_format(host.format).filter(|_| is_compressed);
+        host.format = compressed.unwrap_or(format).host;
     }
     create(device, &host, allocator, output)
 }
@@ -1076,7 +1284,7 @@ unsafe extern "system" fn copy_buffer_to_image2(
     }
 }
 
-/// Decoded texels are larger than the blocks Roblox made room for, so reading
+/// Converted blocks can be larger than the ones Roblox made room for, so reading
 /// an emulated image back would write past its buffer.
 unsafe fn refuses_readback(image: vk::Image) -> bool {
     let refuses = decoder().is_some_and(|decoder| lock(&decoder.state).images.contains_key(&image));
@@ -1543,8 +1751,8 @@ mod tests {
         let job = Job::new(format, &region).unwrap();
         assert_eq!((job.blocks_wide, job.blocks_high), (2, 1));
         assert_eq!((job.source_start, job.source_end), (64, 64 + 16));
-        assert_eq!(job.decoded_bytes(), 2 * 16 * 4);
-        let copy = job.decoded_copy(&region, 32);
+        assert_eq!(job.host_bytes(), 2 * 16 * 4);
+        let copy = job.host_copy(&region, 32);
         assert_eq!((copy.buffer_offset, copy.buffer_row_length), (32, 8));
         assert_eq!((copy.buffer_image_height, copy.image_extent.width), (4, 5));
     }
@@ -1559,7 +1767,7 @@ mod tests {
         let job = Job::new(format, &region).unwrap();
         assert_eq!((job.source_row_blocks, job.source_layer_blocks), (4, 12));
         assert_eq!(job.source_end, 64 + (2 * 12 + 4 + 2) * 16);
-        assert_eq!(job.decoded_bytes(), 3 * 8 * 8 * 4);
+        assert_eq!(job.host_bytes(), 3 * 8 * 8 * 4);
         region.image_extent.width = 0;
         assert_eq!(Job::new(format, &region), None);
     }
@@ -1587,15 +1795,43 @@ mod tests {
             (
                 features.texture_compression_etc2,
                 features.sampler_anisotropy,
+                features.texture_compression_bc,
             )
         };
         let result = unsafe {
-            without_etc2_feature(&create_info, |host| {
-                assert_eq!(read(host), (vk::FALSE, vk::TRUE));
+            with_features(true, &create_info, |host| {
+                assert_eq!(read(host), (vk::FALSE, vk::TRUE, vk::TRUE));
                 vk::Result::SUCCESS
             })
         };
         assert_eq!(result, vk::Result::SUCCESS);
-        assert_eq!(read(&create_info), (vk::TRUE, vk::TRUE));
+        assert_eq!(read(&create_info), (vk::TRUE, vk::TRUE, vk::FALSE));
+    }
+
+    #[test]
+    fn only_plain_textures_stay_compressed() {
+        let mut image = vk::ImageCreateInfo {
+            image_type: vk::ImageType::TYPE_2D,
+            samples: vk::SampleCountFlags::TYPE_1,
+            usage: vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+            ..Default::default()
+        };
+        assert!(is_compressible(&image));
+        image.usage |= vk::ImageUsageFlags::STORAGE;
+        assert!(!is_compressible(&image));
+        let compressed = compressed_format(vk::Format::EAC_R11_SNORM_BLOCK).unwrap();
+        assert_eq!(compressed.host, vk::Format::BC4_SNORM_BLOCK);
+        let job = Job::new(compressed, &region(5, 9)).unwrap();
+        assert_eq!(job.host_bytes(), (2 * 3 * 8_u64).next_multiple_of(16));
+    }
+
+    #[test]
+    fn careful_compression_pauses_after_a_burst() {
+        let start = Instant::now();
+        let mut budget = Budget::new(start);
+        assert!(budget.take(BURST_BLOCKS, start));
+        assert!(!budget.take(1024.0, start));
+        let later = start + std::time::Duration::from_millis(100);
+        assert!(budget.take(65_536.0, later));
     }
 }

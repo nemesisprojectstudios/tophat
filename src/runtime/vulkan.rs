@@ -365,7 +365,7 @@ unsafe extern "system" fn create_device(
     };
     let emulate = vulkan_etc2::needs_emulation(physical_device);
     let result = if emulate {
-        vulkan_etc2::without_etc2_feature(&*create_info, |create_info| {
+        vulkan_etc2::with_host_features(physical_device, &*create_info, |create_info| {
             create(physical_device, create_info, allocator, output)
         })
     } else {
