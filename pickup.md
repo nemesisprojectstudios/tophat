@@ -77,6 +77,9 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 56. "Load from" finds other launchers in their usual folders, in Wine and in Windows' uninstall list. Only the folders of Fishstrap, Bloxstrap, Sober, Nightcap and Roblox have tests, with made-up files; nothing was checked on Windows or with a real launcher.
 57. Profiles (`src/profiles.rs`) keep flags and settings in `profiles/*.json` next to `config.yaml`. Loading one only edits; the user still saves.
 
+58. `memory::tune_allocator` has its own values for `launch`. The window's (2 arenas, blocks over 256 KiB mapped one by one) applied to Roblox too. Eight runs of the sign-in page: the slowest 1 in 100 frames took 51 instead of 62 ms on average, for 43 MB more RAM. Four threads allocating at once are 4 times faster with small blocks and over 100 times with large ones.
+59. A profile of real Roblox (`perf record -e cpu-clock`) shows Tophat's own code at 0.3 to 0.6% of the processor time with a software driver, so `opt-level` and its hot paths are not worth more work now.
+
 ## Validation of this change
 
 - 350 unit tests pass, including race tests that hung on the previous code.
