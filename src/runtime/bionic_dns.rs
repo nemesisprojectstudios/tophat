@@ -6,8 +6,8 @@
 //! Bionic's `addrinfo` has the name before the address where glibc has the
 //! address first, so handing Roblox glibc's result gives it no address at all.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::alloc::{alloc, dealloc, Layout};
 use std::ffi::{c_char, c_int, CStr, CString};
 
@@ -126,7 +126,7 @@ unsafe fn to_bionic(host: *const libc::addrinfo) -> *mut BionicAddrInfo {
     }))
 }
 
-pub unsafe extern "C" fn bionic_getaddrinfo_ffi(
+pub unsafe extern "sysv64" fn bionic_getaddrinfo_ffi(
     node: *const c_char,
     service: *const c_char,
     hints: *const BionicAddrInfo,
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn bionic_getaddrinfo_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_freeaddrinfo_ffi(mut info: *mut BionicAddrInfo) {
+pub unsafe extern "sysv64" fn bionic_freeaddrinfo_ffi(mut info: *mut BionicAddrInfo) {
     while !info.is_null() {
         let entry = Box::from_raw(info);
         if !entry.canonname.is_null() {
@@ -178,7 +178,7 @@ pub unsafe extern "C" fn bionic_freeaddrinfo_ffi(mut info: *mut BionicAddrInfo) 
     }
 }
 
-pub unsafe extern "C" fn bionic_getnameinfo_ffi(
+pub unsafe extern "sysv64" fn bionic_getnameinfo_ffi(
     address: *const libc::sockaddr,
     address_length: libc::socklen_t,
     host: *mut c_char,
@@ -198,7 +198,7 @@ pub unsafe extern "C" fn bionic_getnameinfo_ffi(
     ))
 }
 
-pub unsafe extern "C" fn bionic_gai_strerror_ffi(error: c_int) -> *const c_char {
+pub unsafe extern "sysv64" fn bionic_gai_strerror_ffi(error: c_int) -> *const c_char {
     let text = match error {
         0 => c"Success",
         2 => c"Temporary failure in name resolution",

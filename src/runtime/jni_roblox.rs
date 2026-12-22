@@ -245,7 +245,6 @@ fn resolved_dark_theme() -> bool {
 
 /// The signed-in user's ID, name and display name, or a guest's.
 pub(super) fn account() -> (i64, String, String) {
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     if let Some(account) = super::session::known_account() {
         return (account.id, account.name, account.display_name);
     }
@@ -280,7 +279,6 @@ pub fn notification(
 
 /// The address and title of a web page a Java call asks for, and whether it is
 /// an overlay.
-#[cfg(target_os = "linux")]
 pub fn web_page(
     vm: &Vm,
     name: &str,

@@ -8,28 +8,21 @@
 //! zeroes BSS and partial pages, and applies final permissions. No ELF entry
 //! point is called.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use super::elf_loader::LoadedElf;
-#[cfg(unix)]
 use super::elf_loader::LoggedWrite;
-#[cfg(unix)]
 use super::guest_images::Registration;
 use crate::elfid::{DynamicArray, DynamicSymbol, ElfFile};
-#[cfg(unix)]
 use crate::elfid::{ProgramHeader, PT_LOAD};
 
-#[cfg(unix)]
 use std::ptr::NonNull;
 
-#[cfg(unix)]
 const MAX_MAPPING_BYTES: u64 = 512 * 1024 * 1024;
-#[cfg(unix)]
 const PF_X: u32 = 1;
-#[cfg(unix)]
 const PF_W: u32 = 2;
-#[cfg(unix)]
 const PF_R: u32 = 4;
 
-#[cfg(unix)]
 struct Reservation {
     base: NonNull<u8>,
     span: usize,
@@ -38,7 +31,6 @@ struct Reservation {
     load_bias: u64,
 }
 
-#[cfg(unix)]
 impl Reservation {
     fn reserve(elf: &ElfFile) -> Result<Reservation, String> {
         let headers = elf.program_headers()?;
@@ -209,7 +201,12 @@ impl Reservation {
 
     fn map_segments(&self, elf: &ElfFile) -> Result<(), String> {
         let page = self.page_size as u64;
-        let fd = elf.as_raw_fd();
+        #[cfg(unix)]
+        let fd = std::os::fd::AsRawFd::as_raw_fd(elf.file());
+        #[cfg(windows)]
+        let file = elf.file().try_clone().map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        let fd = libc::adopt(file);
         for header in elf
             .program_headers()?
             .into_iter()
@@ -364,7 +361,6 @@ impl Reservation {
         self.apply_writes(elf, &writes)?;
         self.protect(&headers)?;
         Ok(ExecutableElf {
-            #[cfg(unix)]
             image_registration: None,
             reservation: self,
             metadata: RuntimeMetadata::default(),
@@ -374,7 +370,6 @@ impl Reservation {
     }
 }
 
-#[cfg(unix)]
 impl Drop for Reservation {
     fn drop(&mut self) {
         unsafe {
@@ -383,7 +378,6 @@ impl Drop for Reservation {
     }
 }
 
-#[cfg(unix)]
 fn host_page_size() -> Result<usize, String> {
     let value = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if value <= 0 {
@@ -392,12 +386,10 @@ fn host_page_size() -> Result<usize, String> {
     Ok(value as usize)
 }
 
-#[cfg(unix)]
 fn align_down(value: u64, page: u64) -> u64 {
     value / page * page
 }
 
-#[cfg(unix)]
 fn align_up(value: u64, page: u64) -> Result<u64, String> {
     value
         .checked_add(page - 1)
@@ -479,20 +471,14 @@ pub struct RuntimeMetadata {
 }
 
 pub struct ExecutableElf {
-    #[cfg(unix)]
     image_registration: Option<Registration>,
-    #[cfg(unix)]
     reservation: Reservation,
-    #[cfg(unix)]
     metadata: RuntimeMetadata,
-    #[cfg(unix)]
     segment_count: usize,
-    #[cfg(unix)]
     memory_size: usize,
 }
 
 impl ExecutableElf {
-    #[cfg(unix)]
     pub fn map<F>(elf: &ElfFile, mut resolver: F) -> Result<ExecutableElf, String>
     where
         F: FnMut(&str, &DynamicSymbol) -> Result<Option<u64>, String>,
@@ -506,94 +492,41 @@ impl ExecutableElf {
         drop(image);
         let mut executable = reservation.commit(elf, writes, segment_count, memory_size)?;
         executable.metadata = metadata;
-        #[cfg(unix)]
-        {
-            let name = elf.soname()?.unwrap_or_else(|| "libroblox.so".to_string());
-            executable.image_registration = Some(super::guest_images::register(
-                elf,
-                executable.load_bias(),
-                &name,
-            )?);
-        }
+        let name = elf.soname()?.unwrap_or_else(|| "libroblox.so".to_string());
+        executable.image_registration = Some(super::guest_images::register(
+            elf,
+            executable.load_bias(),
+            &name,
+        )?);
         Ok(executable)
     }
 
-    #[cfg(not(unix))]
-    pub fn map<F>(_elf: &ElfFile, _resolver: F) -> Result<ExecutableElf, String>
-    where
-        F: FnMut(&str, &DynamicSymbol) -> Result<Option<u64>, String>,
-    {
-        Err("executable ELF mapping is currently supported only on Unix".to_string())
-    }
-
     pub fn metadata(&self) -> Option<&RuntimeMetadata> {
-        #[cfg(unix)]
-        {
-            Some(&self.metadata)
-        }
-        #[cfg(not(unix))]
-        {
-            None
-        }
+        Some(&self.metadata)
     }
 
     pub fn base_address(&self) -> u64 {
-        #[cfg(unix)]
-        {
-            self.reservation.base_address()
-        }
-        #[cfg(not(unix))]
-        {
-            0
-        }
+        self.reservation.base_address()
     }
 
     pub fn load_bias(&self) -> u64 {
-        #[cfg(unix)]
-        {
-            self.reservation.load_bias
-        }
-        #[cfg(not(unix))]
-        {
-            0
-        }
+        self.reservation.load_bias
     }
 
     pub fn span(&self) -> usize {
-        #[cfg(unix)]
-        {
-            self.reservation.span
-        }
-        #[cfg(not(unix))]
-        {
-            0
-        }
+        self.reservation.span
     }
 
     pub fn segment_count(&self) -> usize {
-        #[cfg(unix)]
-        {
-            self.segment_count
-        }
-        #[cfg(not(unix))]
-        {
-            0
-        }
+        self.segment_count
     }
 
     pub fn memory_size(&self) -> usize {
-        #[cfg(unix)]
-        {
-            self.memory_size
-        }
-        #[cfg(not(unix))]
-        {
-            0
-        }
+        self.memory_size
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::elfid::synthetic_dynamic_symbols_elf;

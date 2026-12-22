@@ -95,7 +95,6 @@ impl Http {
 
     /// POSTs JSON as a signed-in user. The error is the HTTP status and the
     /// token Roblox wants with the next try, if any.
-    #[cfg(target_os = "linux")]
     pub fn post_with_cookie(
         &self,
         url: &str,
@@ -135,7 +134,6 @@ impl Http {
     /// GETs a text as a signed-in user. The error is the HTTP status, if any:
     /// the full one could quote the cookie. Redirects are not followed, because
     /// the cookie must not reach another site.
-    #[cfg(target_os = "linux")]
     pub fn get_with_cookie(
         &self,
         url: &str,
@@ -160,7 +158,6 @@ impl Http {
     }
 
     /// POSTs a JSON text and returns the cookies the server sets.
-    #[cfg(target_os = "linux")]
     pub fn post_for_cookies(
         &self,
         url: &str,

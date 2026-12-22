@@ -4,9 +4,14 @@
 //! place_metadata.cc. It only talks to the Discord app on this computer, never
 //! to an account, and never learns server or access codes.
 
+#[cfg(windows)]
+use super::local_stream::LocalStream as Stream;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
@@ -53,6 +58,7 @@ struct Place {
     icon: String,
 }
 
+#[cfg(unix)]
 fn socket_directories() -> Vec<PathBuf> {
     let mut directories = Vec::new();
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
@@ -69,7 +75,7 @@ fn socket_directories() -> Vec<PathBuf> {
     directories
 }
 
-fn write_frame(stream: &mut UnixStream, kind: u32, payload: &str) -> Option<()> {
+fn write_frame(stream: &mut Stream, kind: u32, payload: &str) -> Option<()> {
     let mut frame = Vec::with_capacity(payload.len() + 8);
     frame.extend(kind.to_le_bytes());
     frame.extend((payload.len() as u32).to_le_bytes());
@@ -78,7 +84,7 @@ fn write_frame(stream: &mut UnixStream, kind: u32, payload: &str) -> Option<()> 
 }
 
 /// The next answer. Discord's pings are answered on the way.
-fn read_answer(stream: &mut UnixStream) -> Option<Value> {
+fn read_answer(stream: &mut Stream) -> Option<Value> {
     loop {
         let mut header = [0; 8];
         stream.read_exact(&mut header).ok()?;
@@ -98,30 +104,56 @@ fn read_answer(stream: &mut UnixStream) -> Option<Value> {
     }
 }
 
-fn connect() -> Option<UnixStream> {
+fn greet(mut stream: Stream) -> Option<Stream> {
+    let hello = json!({"v": 1, "client_id": APPLICATION}).to_string();
+    write_frame(&mut stream, HANDSHAKE, &hello)?;
+    (read_answer(&mut stream)?["evt"] == "READY").then_some(stream)
+}
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg(windows)]
+fn connect() -> Option<Stream> {
+    (0..10).find_map(|index| {
+        greet(Stream::connect(&format!("discord-ipc-{index}"), TIMEOUT).ok()?)
+    })
+}
+
+#[cfg(unix)]
+fn connect() -> Option<Stream> {
     socket_directories().iter().find_map(|directory| {
         (0..10).find_map(|index| {
             let path = directory.join(format!("discord-ipc-{index}"));
-            let mut stream = UnixStream::connect(path).ok()?;
-            let timeout = Some(Duration::from_secs(2));
-            stream.set_read_timeout(timeout).ok()?;
-            stream.set_write_timeout(timeout).ok()?;
-            let hello = json!({"v": 1, "client_id": APPLICATION}).to_string();
-            write_frame(&mut stream, HANDSHAKE, &hello)?;
-            (read_answer(&mut stream)?["evt"] == "READY").then_some(stream)
+            let stream = Stream::connect(path).ok()?;
+            stream.set_read_timeout(Some(TIMEOUT)).ok()?;
+            stream.set_write_timeout(Some(TIMEOUT)).ok()?;
+            greet(stream)
         })
     })
 }
 
-/// Answers pings that came meanwhile. False once Discord is gone.
-fn keep_alive(stream: &mut UnixStream) -> bool {
+/// Whether Discord sent something, or none once it is gone.
+#[cfg(windows)]
+fn has_news(stream: &Stream) -> Option<bool> {
+    Some(stream.available().ok()? > 0)
+}
+
+#[cfg(unix)]
+fn has_news(stream: &Stream) -> Option<bool> {
     let mut event = libc::pollfd {
         fd: stream.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
-    if unsafe { libc::poll(&mut event, 1, 0) } == 0 {
-        return true;
+    Some(unsafe { libc::poll(&mut event, 1, 0) } != 0)
+}
+
+/// Answers pings that came meanwhile. False once Discord is gone.
+fn keep_alive(stream: &mut Stream) -> bool {
+    match has_news(stream) {
+        Some(true) => {}
+        Some(false) => return true,
+        None => return false,
     }
     let mut header = [0; 8];
     if stream.read_exact(&mut header).is_err() || header[0] != PING as u8 {
@@ -199,7 +231,7 @@ fn activity(status: Status, place: Option<&Place>, shown: Shown) -> Value {
     activity
 }
 
-fn publish(stream: &mut UnixStream, activity: Value) -> bool {
+fn publish(stream: &mut Stream, activity: Value) -> bool {
     let request = json!({
         "cmd": "SET_ACTIVITY",
         "args": {"pid": std::process::id(), "activity": activity},
@@ -326,9 +358,23 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn pair() -> (Stream, Stream) {
+        Stream::pair().unwrap()
+    }
+
+    #[cfg(windows)]
+    fn pair() -> (Stream, Stream) {
+        let name = format!("tophat-discord-{}", std::process::id());
+        let mut listener =
+            crate::runtime::local_stream::LocalListener::bind(&name, TIMEOUT).unwrap();
+        let ours = Stream::connect(&name, TIMEOUT).unwrap();
+        (ours, listener.accept().unwrap())
+    }
+
     #[test]
     fn pings_are_answered_before_the_answer() {
-        let (mut ours, mut discord) = UnixStream::pair().unwrap();
+        let (mut ours, mut discord) = pair();
         write_frame(&mut discord, PING, "7").unwrap();
         write_frame(&mut discord, FRAME, r#"{"evt":"READY"}"#).unwrap();
         assert_eq!(read_answer(&mut ours).unwrap()["evt"], "READY");

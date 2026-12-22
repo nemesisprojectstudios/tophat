@@ -7,6 +7,8 @@
 //! names, the window surface, and the results and sizes a swapchain reports.
 //! Everything else is the driver's own function, so drawing costs nothing extra.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -20,13 +22,18 @@ use super::vulkan_slow::{self, Work, SLOW_FRAMES};
 use super::{display_size, vulkan_etc2, vulkan_keep, vulkan_text};
 use crate::logger::{info, warn};
 
+#[cfg(unix)]
+const LOADER: &CStr = c"libvulkan.so.1";
+#[cfg(windows)]
+const LOADER: &CStr = c"vulkan-1.dll";
 const ANDROID_SURFACE: &CStr = c"VK_KHR_android_surface";
 const ANDROID_SURFACE_VERSION: u32 = 6;
 
 #[derive(Clone, Copy)]
 enum Window {
     Wayland { display: usize, surface: usize },
-    Xlib { display: usize, window: u64 },
+    Xlib { display: usize, window: libc::c_ulong },
+    Win32 { instance: usize, window: usize },
 }
 
 impl Window {
@@ -34,11 +41,13 @@ impl Window {
         match self {
             Window::Wayland { .. } => c"VK_KHR_wayland_surface",
             Window::Xlib { .. } => c"VK_KHR_xlib_surface",
+            Window::Win32 { .. } => c"VK_KHR_win32_surface",
         }
     }
 }
 
-const WINDOW_EXTENSIONS: [&CStr; 3] = [
+const WINDOW_EXTENSIONS: [&CStr; 4] = [
+    c"VK_KHR_win32_surface",
     c"VK_KHR_wayland_surface",
     c"VK_KHR_xlib_surface",
     c"VK_KHR_xcb_surface",
@@ -86,6 +95,14 @@ impl Pacing {
     }
 }
 
+/// Roblox's way to a function of the driver or of an adapter.
+#[cfg(windows)]
+use super::vulkan_abi::for_guest;
+#[cfg(unix)]
+fn for_guest(_name: &CStr, function: usize) -> usize {
+    function
+}
+
 pub(super) type HostFunction = unsafe extern "system" fn();
 
 struct Host {
@@ -117,7 +134,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn host() -> Option<&'static Host> {
     static HOST: OnceLock<Option<Host>> = OnceLock::new();
     HOST.get_or_init(|| unsafe {
-        let library = libc::dlopen(c"libvulkan.so.1".as_ptr(), libc::RTLD_NOW);
+        let library = libc::dlopen(LOADER.as_ptr(), libc::RTLD_NOW);
         if library.is_null() {
             return None;
         }
@@ -172,7 +189,10 @@ pub(super) fn instance() -> vk::Instance {
 /// Chooses the window Roblox renders to. Fails when Vulkan cannot be used.
 pub fn attach(window: &winit::window::Window, pacing: Pacing) -> Result<(), String> {
     if host().is_none() {
-        return Err("cannot load libvulkan.so.1; install your GPU's Vulkan driver".to_string());
+        return Err(format!(
+            "cannot load {}; install your graphics card's driver",
+            LOADER.to_string_lossy()
+        ));
     }
     let display = window
         .display_handle()
@@ -189,7 +209,11 @@ pub fn attach(window: &winit::window::Window, pacing: Pacing) -> Result<(), Stri
             display: display
                 .display
                 .map_or(0, |display| display.as_ptr() as usize),
-            window: window.window,
+            window: window.window as _,
+        },
+        (_, RawWindowHandle::Win32(window)) => Window::Win32 {
+            instance: window.hinstance.map_or(0, isize::from) as usize,
+            window: isize::from(window.hwnd) as usize,
         },
         _ => return Err("this display system has no Vulkan support".to_string()),
     };
@@ -424,6 +448,7 @@ unsafe extern "system" fn create_instance(
     let result = create(&create_info, allocator, output);
     if result == vk::Result::SUCCESS {
         INSTANCE.store(vk::Handle::as_raw(*output) as usize, Ordering::Release);
+        #[cfg(unix)]
         // NVIDIA's driver crashes if it is unloaded while its threads exit.
         libc::dlopen(
             c"libGLX_nvidia.so.0".as_ptr(),
@@ -530,6 +555,22 @@ unsafe extern "system" fn create_android_surface(
             let create_info = vk::XlibSurfaceCreateInfoKHR {
                 dpy: display as *mut _,
                 window: window as _,
+                ..Default::default()
+            };
+            create(instance, &create_info, allocator, output)
+        }),
+        Window::Win32 {
+            instance: module,
+            window,
+        } => host_call!(
+            instance,
+            c"vkCreateWin32SurfaceKHR",
+            vk::PFN_vkCreateWin32SurfaceKHR
+        )
+        .map(|create| {
+            let create_info = vk::Win32SurfaceCreateInfoKHR {
+                hinstance: module as _,
+                hwnd: window as _,
                 ..Default::default()
             };
             create(instance, &create_info, allocator, output)
@@ -836,7 +877,7 @@ unsafe extern "system" fn get_instance_proc_addr(
         b"vkCreateAndroidSurfaceKHR" => Some(create_android_surface as *const () as usize),
         _ => host_function(instance, name).map(|host| instance_adapter(name).unwrap_or(host)),
     };
-    address.map(|address| std::mem::transmute::<usize, HostFunction>(address))
+    address.map(|address| std::mem::transmute::<usize, HostFunction>(for_guest(name, address)))
 }
 
 fn instance_adapter(name: &CStr) -> Option<usize> {
@@ -877,10 +918,11 @@ unsafe extern "system" fn get_device_proc_addr(
     let get = cached_host_call!(c"vkGetDeviceProcAddr", vk::PFN_vkGetDeviceProcAddr)?;
     let host = get(device, name)?;
     let name = CStr::from_ptr(name);
-    Some(match device_adapter(name) {
-        Some(adapter) => std::mem::transmute::<usize, HostFunction>(adapter),
-        None => vulkan_etc2::active_device_adapter(name).unwrap_or(host),
-    })
+    let function = match device_adapter(name) {
+        Some(adapter) => adapter,
+        None => vulkan_etc2::active_device_adapter(name).unwrap_or(host) as usize,
+    };
+    Some(std::mem::transmute::<usize, HostFunction>(for_guest(name, function)))
 }
 
 /// A symbol of Android's libvulkan.so, for `dlsym`.
@@ -896,12 +938,13 @@ pub fn exported_symbol(name: &str) -> Option<usize> {
         _ => 0,
     };
     if global != 0 {
-        return Some(global);
+        return Some(for_guest(&name, global));
     }
-    instance_adapter(&name).or_else(|| {
+    let function = instance_adapter(&name).or_else(|| {
         let address = unsafe { libc::dlsym(host()?.library as *mut c_void, name.as_ptr()) };
         (!address.is_null()).then_some(address as usize)
-    })
+    });
+    function.map(|function| for_guest(&name, function))
 }
 
 #[cfg(test)]

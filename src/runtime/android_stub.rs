@@ -6,9 +6,12 @@
 //! registration is explicitly unsupported until the runtime event bridge is
 //! ported; it never silently substitutes host Android libraries.
 
-#![cfg(unix)]
 #![allow(non_snake_case)]
 
+#[cfg(windows)]
+use super::winlibc as libc;
+use super::guest_abi::VaList;
+use crate::guest_variadic;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
 
@@ -52,44 +55,44 @@ fn prepare_looper(options: i32) -> *mut Looper {
     })
 }
 
-pub extern "C" fn ALooper_forThread() -> *mut c_void {
+pub extern "sysv64" fn ALooper_forThread() -> *mut c_void {
     existing_looper().cast()
 }
 
-pub extern "C" fn ALooper_prepare(options: i32) -> *mut c_void {
+pub extern "sysv64" fn ALooper_prepare(options: i32) -> *mut c_void {
     prepare_looper(options).cast()
 }
 
-pub unsafe extern "C" fn ALooper_acquire(looper: *mut c_void) {
+pub unsafe extern "sysv64" fn ALooper_acquire(looper: *mut c_void) {
     if !looper.is_null() {
         (*looper.cast::<Looper>()).references += 1;
     }
 }
 
-pub unsafe extern "C" fn ALooper_release(looper: *mut c_void) {
+pub unsafe extern "sysv64" fn ALooper_release(looper: *mut c_void) {
     if let Some(looper) = looper.cast::<Looper>().as_mut() {
         looper.references = looper.references.saturating_sub(1);
     }
 }
 
-pub extern "C" fn ALooper_addFd(
+pub extern "sysv64" fn ALooper_addFd(
     _looper: *mut c_void,
     _fd: i32,
     _ident: i32,
     _events: i32,
-    _callback: Option<unsafe extern "C" fn(i32, i32, *mut c_void) -> i32>,
+    _callback: Option<unsafe extern "sysv64" fn(i32, i32, *mut c_void) -> i32>,
     _data: *mut c_void,
 ) -> i32 {
     errno::set(libc::ENOSYS);
     -1
 }
 
-pub extern "C" fn ALooper_removeFd(_looper: *mut c_void, _fd: i32) -> i32 {
+pub extern "sysv64" fn ALooper_removeFd(_looper: *mut c_void, _fd: i32) -> i32 {
     errno::set(libc::ENOSYS);
     -1
 }
 
-pub extern "C" fn ALooper_pollOnce(
+pub extern "sysv64" fn ALooper_pollOnce(
     _timeout_ms: i32,
     out_fd: *mut i32,
     out_events: *mut i32,
@@ -111,7 +114,7 @@ pub extern "C" fn ALooper_pollOnce(
     }
 }
 
-pub extern "C" fn ALooper_pollAll(
+pub extern "sysv64" fn ALooper_pollAll(
     timeout_ms: i32,
     out_fd: *mut i32,
     out_events: *mut i32,
@@ -120,19 +123,19 @@ pub extern "C" fn ALooper_pollAll(
     ALooper_pollOnce(timeout_ms, out_fd, out_events, out_data)
 }
 
-pub extern "C" fn ALooper_wake(_looper: *mut c_void) {}
+pub extern "sysv64" fn ALooper_wake(_looper: *mut c_void) {}
 
-pub extern "C" fn ALooper_isPolling(_looper: *mut c_void) -> u8 {
+pub extern "sysv64" fn ALooper_isPolling(_looper: *mut c_void) -> u8 {
     0
 }
 
 static FALLBACK_NATIVE_WINDOW: u8 = 0;
 
-pub extern "C" fn ANativeWindow_acquire(_window: *mut c_void) {}
+pub extern "sysv64" fn ANativeWindow_acquire(_window: *mut c_void) {}
 
-pub extern "C" fn ANativeWindow_release(_window: *mut c_void) {}
+pub extern "sysv64" fn ANativeWindow_release(_window: *mut c_void) {}
 
-pub extern "C" fn ANativeWindow_fromSurface(
+pub extern "sysv64" fn ANativeWindow_fromSurface(
     _env: *mut c_void,
     surface: *mut c_void,
 ) -> *mut c_void {
@@ -143,57 +146,57 @@ pub extern "C" fn ANativeWindow_fromSurface(
     }
 }
 
-pub extern "C" fn ANativeWindow_getWidth(_window: *mut c_void) -> i32 {
+pub extern "sysv64" fn ANativeWindow_getWidth(_window: *mut c_void) -> i32 {
     display_size::window_size().width
 }
 
-pub extern "C" fn ANativeWindow_getHeight(_window: *mut c_void) -> i32 {
+pub extern "sysv64" fn ANativeWindow_getHeight(_window: *mut c_void) -> i32 {
     display_size::window_size().height
 }
 
-pub extern "C" fn AHardwareBuffer_acquire(_buffer: *mut c_void) {}
+pub extern "sysv64" fn AHardwareBuffer_acquire(_buffer: *mut c_void) {}
 
-pub extern "C" fn AHardwareBuffer_release(_buffer: *mut c_void) {}
+pub extern "sysv64" fn AHardwareBuffer_release(_buffer: *mut c_void) {}
 
 struct Configuration;
 
 static LANGUAGE: &[u8] = b"en\0";
 static COUNTRY: &[u8] = b"US\0";
-pub extern "C" fn AConfiguration_new() -> *mut c_void {
+pub extern "sysv64" fn AConfiguration_new() -> *mut c_void {
     Box::into_raw(Box::new(Configuration)).cast()
 }
 
-pub unsafe extern "C" fn AConfiguration_delete(configuration: *mut c_void) {
+pub unsafe extern "sysv64" fn AConfiguration_delete(configuration: *mut c_void) {
     if !configuration.is_null() {
         drop(Box::from_raw(configuration.cast::<Configuration>()));
     }
 }
 
-pub extern "C" fn AConfiguration_fromAssetManager(_manager: *mut c_void) -> *mut c_void {
+pub extern "sysv64" fn AConfiguration_fromAssetManager(_manager: *mut c_void) -> *mut c_void {
     AConfiguration_new()
 }
 
-pub extern "C" fn AConfiguration_getCountry(_configuration: *const c_void) -> *const c_char {
+pub extern "sysv64" fn AConfiguration_getCountry(_configuration: *const c_void) -> *const c_char {
     COUNTRY.as_ptr().cast()
 }
 
-pub extern "C" fn AConfiguration_getLanguage(_configuration: *const c_void) -> *const c_char {
+pub extern "sysv64" fn AConfiguration_getLanguage(_configuration: *const c_void) -> *const c_char {
     LANGUAGE.as_ptr().cast()
 }
 
-pub extern "C" fn AConfiguration_getNavHidden(_configuration: *const c_void) -> i32 {
+pub extern "sysv64" fn AConfiguration_getNavHidden(_configuration: *const c_void) -> i32 {
     0
 }
 
-pub extern "C" fn AConfiguration_getScreenHeightDp(_configuration: *const c_void) -> i32 {
+pub extern "sysv64" fn AConfiguration_getScreenHeightDp(_configuration: *const c_void) -> i32 {
     display_size::window_size().height
 }
 
-pub extern "C" fn AConfiguration_getScreenWidthDp(_configuration: *const c_void) -> i32 {
+pub extern "sysv64" fn AConfiguration_getScreenWidthDp(_configuration: *const c_void) -> i32 {
     display_size::window_size().width
 }
 
-pub unsafe extern "C" fn AConfiguration_getScreenSize(
+pub unsafe extern "sysv64" fn AConfiguration_getScreenSize(
     _configuration: *const c_void,
     width: *mut i32,
     height: *mut i32,
@@ -208,7 +211,7 @@ pub unsafe extern "C" fn AConfiguration_getScreenSize(
 }
 
 // The headless logger ignores variadic arguments on the supported C ABIs.
-pub unsafe extern "C" fn __android_log_assert(
+pub unsafe extern "sysv64" fn __android_log_assert(
     _condition: *const c_char,
     _tag: *const c_char,
     _format: *const c_char,
@@ -216,31 +219,29 @@ pub unsafe extern "C" fn __android_log_assert(
     libc::abort()
 }
 
-/// Roblox writes most of its log this way. Longer lines are cut off.
-#[cfg(target_os = "linux")]
-pub unsafe extern "C" fn __android_log_print(
+unsafe extern "sysv64" fn log_vprint(
     _priority: i32,
     _tag: *const c_char,
     format: *const c_char,
-    arguments: ...
+    arguments: VaList,
 ) -> i32 {
     if format.is_null() {
         return 0;
     }
     let mut line = [0 as c_char; 2048];
-    super::bionic_locale::bionic_vsnprintf_ffi(line.as_mut_ptr(), line.len(), format, arguments);
+    #[cfg(windows)]
+    use super::winlibc::vsnprintf;
+    #[cfg(unix)]
+    use super::bionic_locale::bionic_vsnprintf_ffi as vsnprintf;
+    vsnprintf(line.as_mut_ptr(), line.len(), format, arguments);
     observe_log(line.as_ptr());
     0
 }
 
-#[cfg(not(target_os = "linux"))]
-pub unsafe extern "C" fn __android_log_print(
-    _priority: i32,
-    _tag: *const c_char,
-    _format: *const c_char,
-) -> i32 {
-    0
-}
+guest_variadic!(
+    /// Roblox writes most of its log this way. Longer lines are cut off.
+    pub fn __android_log_print(i32, *const c_char, *const c_char) -> i32, "24", "rcx", log_vprint
+);
 
 /// Roblox's log can name accounts and servers, so it is only shown on request,
 /// and never saved.
@@ -250,7 +251,6 @@ unsafe fn observe_log(text: *const c_char) {
         return;
     }
     let text = std::ffi::CStr::from_ptr(text).to_string_lossy();
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
         super::fullscreen::observe_log(&text);
         super::server_info::observe_log(&text);
@@ -261,7 +261,7 @@ unsafe fn observe_log(text: *const c_char) {
     }
 }
 
-pub unsafe extern "C" fn __android_log_write(
+pub unsafe extern "sysv64" fn __android_log_write(
     _priority: i32,
     _tag: *const c_char,
     text: *const c_char,
@@ -270,7 +270,7 @@ pub unsafe extern "C" fn __android_log_write(
     0
 }
 
-pub unsafe extern "C" fn __android_log_buf_write(
+pub unsafe extern "sysv64" fn __android_log_buf_write(
     _buffer: i32,
     _priority: i32,
     _tag: *const c_char,

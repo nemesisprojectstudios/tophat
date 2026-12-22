@@ -93,7 +93,7 @@ fn find_symbol(library: Library, name: &str) -> Option<usize> {
     }
 }
 
-pub unsafe extern "C" fn dlopen_ffi(name: *const c_char, _flags: c_int) -> *mut c_void {
+pub unsafe extern "sysv64" fn dlopen_ffi(name: *const c_char, _flags: c_int) -> *mut c_void {
     if name.is_null() {
         return handle_for(Library::Global);
     }
@@ -108,7 +108,7 @@ pub unsafe extern "C" fn dlopen_ffi(name: *const c_char, _flags: c_int) -> *mut 
     }
 }
 
-pub unsafe extern "C" fn dlsym_ffi(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+pub unsafe extern "sysv64" fn dlsym_ffi(handle: *mut c_void, name: *const c_char) -> *mut c_void {
     if name.is_null() {
         fail("dlsym failed: no symbol name".to_string());
         return std::ptr::null_mut();
@@ -127,7 +127,7 @@ pub unsafe extern "C" fn dlsym_ffi(handle: *mut c_void, name: *const c_char) -> 
     }
 }
 
-pub extern "C" fn dlclose_ffi(handle: *mut c_void) -> c_int {
+pub extern "sysv64" fn dlclose_ffi(handle: *mut c_void) -> c_int {
     if handle.is_null() || library_of(handle).is_none() {
         fail(format!("dlclose failed: invalid handle {handle:p}"));
         return -1;
@@ -136,7 +136,7 @@ pub extern "C" fn dlclose_ffi(handle: *mut c_void) -> c_int {
 }
 
 /// Returns the last error once; the text stays valid until the next call.
-pub extern "C" fn dlerror_ffi() -> *mut c_char {
+pub extern "sysv64" fn dlerror_ffi() -> *mut c_char {
     ERROR.with(|error| {
         let mut error = error.borrow_mut();
         error.1 = error.0.take();

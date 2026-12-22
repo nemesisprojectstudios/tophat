@@ -5,6 +5,8 @@
 //! Android and glibc assign different values to these names. The C ABI
 //! wrapper can map InvalidName to EINVAL and Host(errno) to the host error.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use super::errno;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +54,7 @@ pub fn bionic_sysconf(name: i32) -> Result<i64, SysconfError> {
     }
 }
 
-pub extern "C" fn bionic_sysconf_ffi(name: i32) -> libc::c_long {
+pub extern "sysv64" fn bionic_sysconf_ffi(name: i32) -> libc::c_long {
     match bionic_sysconf(name) {
         Ok(value) => value as libc::c_long,
         Err(SysconfError::InvalidName) => {

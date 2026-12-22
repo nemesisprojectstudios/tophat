@@ -2,8 +2,8 @@
 
 //! Bionic once, rwlock and semaphore guest-word implementations.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(windows)]
+use super::winlibc as libc;
 use super::bionic_pthread::current_tid as tid;
 use super::errno;
 use super::vulkan_slow::{wait, wakes, Work};
@@ -92,18 +92,18 @@ unsafe fn futex(address: *mut u32, operation: c_int, value: u32, private: bool) 
     };
     libc::syscall(
         libc::SYS_futex,
-        address,
-        operation,
-        value,
-        ptr::null::<libc::timespec>(),
-        ptr::null::<c_void>(),
-        0,
+        address as usize,
+        operation as usize,
+        value as usize,
+        0_usize,
+        0_usize,
+        0_usize,
     ) as c_int
 }
 
-pub unsafe extern "C" fn bionic_pthread_once_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_once_ffi(
     once: *mut c_void,
-    initializer: Option<unsafe extern "C" fn()>,
+    initializer: Option<unsafe extern "sysv64" fn()>,
 ) -> c_int {
     let Some(initializer) = initializer else {
         return libc::EINVAL;
@@ -174,7 +174,7 @@ unsafe fn try_wrlock(rwlock: *mut c_void) -> c_int {
     libc::EBUSY
 }
 
-pub unsafe extern "C" fn bionic_pthread_rwlock_init_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_rwlock_init_ffi(
     rwlock: *mut c_void,
     _attr: *const c_void,
 ) -> c_int {
@@ -185,7 +185,7 @@ pub unsafe extern "C" fn bionic_pthread_rwlock_init_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_rwlock_destroy_ffi(rwlock: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_rwlock_destroy_ffi(rwlock: *mut c_void) -> c_int {
     if rwlock.is_null() {
         return libc::EINVAL;
     }
@@ -197,7 +197,7 @@ pub unsafe extern "C" fn bionic_pthread_rwlock_destroy_ffi(rwlock: *mut c_void) 
     }
 }
 
-pub unsafe extern "C" fn bionic_pthread_rwlock_rdlock_ffi(rwlock: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_rwlock_rdlock_ffi(rwlock: *mut c_void) -> c_int {
     if invalid(rwlock) {
         return libc::EINVAL;
     }
@@ -230,7 +230,7 @@ pub unsafe extern "C" fn bionic_pthread_rwlock_rdlock_ffi(rwlock: *mut c_void) -
     }
 }
 
-pub unsafe extern "C" fn bionic_pthread_rwlock_wrlock_ffi(rwlock: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_rwlock_wrlock_ffi(rwlock: *mut c_void) -> c_int {
     if invalid(rwlock) {
         return libc::EINVAL;
     }
@@ -265,7 +265,7 @@ pub unsafe extern "C" fn bionic_pthread_rwlock_wrlock_ffi(rwlock: *mut c_void) -
     }
 }
 
-pub unsafe extern "C" fn bionic_pthread_rwlock_unlock_ffi(rwlock: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_rwlock_unlock_ffi(rwlock: *mut c_void) -> c_int {
     if invalid(rwlock) {
         return libc::EINVAL;
     }
@@ -348,7 +348,7 @@ unsafe fn sem_inc(count: *mut c_void) -> i32 {
 }
 
 /// Passes everything on. Roblox's own locks wait through this call.
-pub unsafe extern "C" fn bionic_syscall_ffi(
+pub unsafe extern "sysv64" fn bionic_syscall_ffi(
     number: libc::c_long,
     first: usize,
     second: usize,
@@ -371,14 +371,14 @@ pub unsafe extern "C" fn bionic_syscall_ffi(
     }
 }
 
-pub unsafe extern "C" fn bionic_nanosleep_ffi(
+pub unsafe extern "sysv64" fn bionic_nanosleep_ffi(
     time: *const libc::timespec,
     remaining: *mut libc::timespec,
 ) -> c_int {
     wait(0, Work::Others, || libc::nanosleep(time, remaining))
 }
 
-pub unsafe extern "C" fn bionic_sem_init_ffi(
+pub unsafe extern "sysv64" fn bionic_sem_init_ffi(
     semaphore: *mut c_void,
     process_shared: c_int,
     value: u32,
@@ -391,7 +391,7 @@ pub unsafe extern "C" fn bionic_sem_init_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_sem_destroy_ffi(semaphore: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_sem_destroy_ffi(semaphore: *mut c_void) -> c_int {
     if semaphore.is_null() {
         errno::set(libc::EINVAL);
         -1
@@ -400,7 +400,7 @@ pub unsafe extern "C" fn bionic_sem_destroy_ffi(semaphore: *mut c_void) -> c_int
     }
 }
 
-pub unsafe extern "C" fn bionic_sem_wait_ffi(semaphore: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_sem_wait_ffi(semaphore: *mut c_void) -> c_int {
     if semaphore.is_null() {
         errno::set(libc::EINVAL);
         return -1;
@@ -419,7 +419,7 @@ pub unsafe extern "C" fn bionic_sem_wait_ffi(semaphore: *mut c_void) -> c_int {
     }
 }
 
-pub unsafe extern "C" fn bionic_sem_post_ffi(semaphore: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_sem_post_ffi(semaphore: *mut c_void) -> c_int {
     if semaphore.is_null() {
         errno::set(libc::EINVAL);
         return -1;
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn once_runs_only_the_first_initializer() {
-        unsafe extern "C" fn initialize() {}
+        unsafe extern "sysv64" fn initialize() {}
         unsafe {
             let mut once = 0_u32;
             let pointer = (&mut once as *mut u32).cast();
@@ -531,7 +531,7 @@ mod tests {
     fn racing_once_callers_all_return_after_one_initialization() {
         use std::sync::atomic::AtomicUsize;
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn initialize() {
+        unsafe extern "sysv64" fn initialize() {
             CALLS.fetch_add(1, Ordering::Relaxed);
         }
         for round in 1..=200 {

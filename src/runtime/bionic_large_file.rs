@@ -5,9 +5,14 @@
 //! Android x86-64 uses signed 64-bit off64_t values. These wrappers keep that
 //! width explicit and return host errors instead of exposing a -1/errno ABI.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::ffi::c_void;
 use std::io;
+#[cfg(unix)]
 use std::os::fd::RawFd;
+#[cfg(windows)]
+type RawFd = i32;
 
 use super::errno;
 
@@ -67,7 +72,7 @@ fn invalid_buffer() -> isize {
     -1
 }
 
-pub extern "C" fn bionic_pread64_ffi(
+pub extern "sysv64" fn bionic_pread64_ffi(
     fd: RawFd,
     buffer: *mut c_void,
     count: usize,
@@ -87,7 +92,7 @@ pub extern "C" fn bionic_pread64_ffi(
     }
 }
 
-pub extern "C" fn bionic_pwrite64_ffi(
+pub extern "sysv64" fn bionic_pwrite64_ffi(
     fd: RawFd,
     buffer: *const c_void,
     count: usize,
@@ -107,7 +112,11 @@ pub extern "C" fn bionic_pwrite64_ffi(
     }
 }
 
-pub extern "C" fn bionic_lseek64_ffi(fd: RawFd, offset: BionicOff64, whence: i32) -> BionicOff64 {
+pub extern "sysv64" fn bionic_lseek64_ffi(
+    fd: RawFd,
+    offset: BionicOff64,
+    whence: i32,
+) -> BionicOff64 {
     match bionic_lseek64(fd, offset, whence) {
         Ok(position) => position,
         Err(error) => {
@@ -122,6 +131,7 @@ mod tests {
     use super::*;
     use std::fs::OpenOptions;
     use std::io::{Seek, SeekFrom};
+    #[cfg(unix)]
     use std::os::fd::AsRawFd;
 
     #[test]
@@ -135,7 +145,10 @@ mod tests {
             .truncate(true)
             .open(&path)
             .unwrap();
+        #[cfg(unix)]
         let fd = file.as_raw_fd();
+        #[cfg(windows)]
+        let fd = libc::adopt(file.try_clone().unwrap());
         let sparse_offset = (5_i64 << 30) + 123;
         let payload = b"mocktai";
 

@@ -170,7 +170,8 @@ pub fn startup_cookies() -> Option<String> {
     (!cookies.is_empty()).then(|| cookies.join("; "))
 }
 
-pub type CookieGetter = unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> *mut c_void;
+pub type CookieGetter =
+    unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) -> *mut c_void;
 
 /// Roblox's own cookie store.
 pub struct EngineCookies {

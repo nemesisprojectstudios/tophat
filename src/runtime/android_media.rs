@@ -2,7 +2,6 @@
 
 //! Headless MediaNDK and image-reader compatibility stubs.
 
-#![cfg(unix)]
 #![allow(non_snake_case)]
 
 use std::collections::HashMap;
@@ -45,18 +44,18 @@ fn name(pointer: *const c_char) -> Option<String> {
     }
 }
 
-pub extern "C" fn AMediaFormat_new() -> *mut c_void {
+pub extern "sysv64" fn AMediaFormat_new() -> *mut c_void {
     Box::into_raw(Box::new(MediaFormat::new())).cast()
 }
 
-pub unsafe extern "C" fn AMediaFormat_delete(format: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn AMediaFormat_delete(format: *mut c_void) -> c_int {
     if !format.is_null() {
         drop(Box::from_raw(format.cast::<MediaFormat>()));
     }
     AMEDIA_OK
 }
 
-pub unsafe extern "C" fn AMediaFormat_getInt32(
+pub unsafe extern "sysv64" fn AMediaFormat_getInt32(
     format: *mut c_void,
     key: *const c_char,
     output: *mut i32,
@@ -73,7 +72,7 @@ pub unsafe extern "C" fn AMediaFormat_getInt32(
     true
 }
 
-pub unsafe extern "C" fn AMediaFormat_getBuffer(
+pub unsafe extern "sysv64" fn AMediaFormat_getBuffer(
     format: *mut c_void,
     key: *const c_char,
     data: *mut *mut c_void,
@@ -94,7 +93,7 @@ pub unsafe extern "C" fn AMediaFormat_getBuffer(
     true
 }
 
-pub unsafe extern "C" fn AMediaFormat_setInt32(
+pub unsafe extern "sysv64" fn AMediaFormat_setInt32(
     format: *mut c_void,
     key: *const c_char,
     value: i32,
@@ -104,7 +103,7 @@ pub unsafe extern "C" fn AMediaFormat_setInt32(
     }
 }
 
-pub unsafe extern "C" fn AMediaFormat_setFloat(
+pub unsafe extern "sysv64" fn AMediaFormat_setFloat(
     format: *mut c_void,
     key: *const c_char,
     value: f32,
@@ -114,7 +113,7 @@ pub unsafe extern "C" fn AMediaFormat_setFloat(
     }
 }
 
-pub unsafe extern "C" fn AMediaFormat_setString(
+pub unsafe extern "sysv64" fn AMediaFormat_setString(
     format: *mut c_void,
     key: *const c_char,
     value: *const c_char,
@@ -128,7 +127,7 @@ pub unsafe extern "C" fn AMediaFormat_setString(
     }
 }
 
-pub unsafe extern "C" fn AMediaFormat_setBuffer(
+pub unsafe extern "sysv64" fn AMediaFormat_setBuffer(
     format: *mut c_void,
     key: *const c_char,
     data: *const c_void,
@@ -145,7 +144,7 @@ pub unsafe extern "C" fn AMediaFormat_setBuffer(
     format.buffers.insert(key, bytes);
 }
 
-pub unsafe extern "C" fn AMediaFormat_toString(format: *mut c_void) -> *const c_char {
+pub unsafe extern "sysv64" fn AMediaFormat_toString(format: *mut c_void) -> *const c_char {
     let Some(format) = format.cast::<MediaFormat>().as_mut() else {
         return c"{}".as_ptr();
     };
@@ -165,19 +164,19 @@ pub unsafe extern "C" fn AMediaFormat_toString(format: *mut c_void) -> *const c_
     format.text.as_ptr()
 }
 
-pub extern "C" fn AMediaCodec_createDecoderByType(_mime: *const c_char) -> *mut c_void {
+pub extern "sysv64" fn AMediaCodec_createDecoderByType(_mime: *const c_char) -> *mut c_void {
     ptr::null_mut()
 }
 
-pub extern "C" fn AMediaCodec_createEncoderByType(_mime: *const c_char) -> *mut c_void {
+pub extern "sysv64" fn AMediaCodec_createEncoderByType(_mime: *const c_char) -> *mut c_void {
     ptr::null_mut()
 }
 
-pub extern "C" fn AMediaCodec_createCodecByName(_name: *const c_char) -> *mut c_void {
+pub extern "sysv64" fn AMediaCodec_createCodecByName(_name: *const c_char) -> *mut c_void {
     ptr::null_mut()
 }
 
-pub extern "C" fn AMediaCodec_configure(
+pub extern "sysv64" fn AMediaCodec_configure(
     _codec: *mut c_void,
     _format: *const c_void,
     _surface: *mut c_void,
@@ -187,23 +186,23 @@ pub extern "C" fn AMediaCodec_configure(
     AMEDIA_ERROR_UNKNOWN
 }
 
-pub extern "C" fn AMediaCodec_start(_codec: *mut c_void) -> c_int {
+pub extern "sysv64" fn AMediaCodec_start(_codec: *mut c_void) -> c_int {
     AMEDIA_ERROR_UNKNOWN
 }
 
-pub extern "C" fn AMediaCodec_stop(_codec: *mut c_void) -> c_int {
+pub extern "sysv64" fn AMediaCodec_stop(_codec: *mut c_void) -> c_int {
     AMEDIA_OK
 }
 
-pub extern "C" fn AMediaCodec_flush(_codec: *mut c_void) -> c_int {
+pub extern "sysv64" fn AMediaCodec_flush(_codec: *mut c_void) -> c_int {
     AMEDIA_OK
 }
 
-pub extern "C" fn AMediaCodec_delete(_codec: *mut c_void) -> c_int {
+pub extern "sysv64" fn AMediaCodec_delete(_codec: *mut c_void) -> c_int {
     AMEDIA_OK
 }
 
-pub extern "C" fn AMediaCodec_getInputBuffer(
+pub extern "sysv64" fn AMediaCodec_getInputBuffer(
     _codec: *mut c_void,
     _index: usize,
     _size: *mut usize,
@@ -211,7 +210,7 @@ pub extern "C" fn AMediaCodec_getInputBuffer(
     ptr::null_mut()
 }
 
-pub extern "C" fn AMediaCodec_getOutputBuffer(
+pub extern "sysv64" fn AMediaCodec_getOutputBuffer(
     _codec: *mut c_void,
     _index: usize,
     _size: *mut usize,
@@ -219,11 +218,14 @@ pub extern "C" fn AMediaCodec_getOutputBuffer(
     ptr::null_mut()
 }
 
-pub extern "C" fn AMediaCodec_dequeueInputBuffer(_codec: *mut c_void, _timeout_us: i64) -> isize {
+pub extern "sysv64" fn AMediaCodec_dequeueInputBuffer(
+    _codec: *mut c_void,
+    _timeout_us: i64,
+) -> isize {
     -1
 }
 
-pub extern "C" fn AMediaCodec_dequeueOutputBuffer(
+pub extern "sysv64" fn AMediaCodec_dequeueOutputBuffer(
     _codec: *mut c_void,
     _info: *mut c_void,
     _timeout_us: i64,
@@ -231,7 +233,7 @@ pub extern "C" fn AMediaCodec_dequeueOutputBuffer(
     -1
 }
 
-pub extern "C" fn AMediaCodec_queueInputBuffer(
+pub extern "sysv64" fn AMediaCodec_queueInputBuffer(
     _codec: *mut c_void,
     _index: usize,
     _offset: i64,
@@ -242,7 +244,7 @@ pub extern "C" fn AMediaCodec_queueInputBuffer(
     AMEDIA_ERROR_UNKNOWN
 }
 
-pub extern "C" fn AMediaCodec_releaseOutputBuffer(
+pub extern "sysv64" fn AMediaCodec_releaseOutputBuffer(
     _codec: *mut c_void,
     _index: usize,
     _render: bool,
@@ -250,7 +252,7 @@ pub extern "C" fn AMediaCodec_releaseOutputBuffer(
     AMEDIA_OK
 }
 
-pub extern "C" fn AMediaCodec_getOutputFormat(_codec: *mut c_void) -> *mut c_void {
+pub extern "sysv64" fn AMediaCodec_getOutputFormat(_codec: *mut c_void) -> *mut c_void {
     AMediaFormat_new()
 }
 
@@ -265,7 +267,7 @@ pub static mut AMEDIAFORMAT_KEY_SAMPLE_RATE: *const c_char = c"sample-rate".as_p
 pub static mut AMEDIAFORMAT_KEY_I_FRAME_INTERVAL: *const c_char = c"i-frame-interval".as_ptr();
 pub static mut AMEDIAFORMAT_KEY_STRIDE: *const c_char = c"stride".as_ptr();
 
-pub extern "C" fn AImageReader_newWithUsage(
+pub extern "sysv64" fn AImageReader_newWithUsage(
     _width: i32,
     _height: i32,
     _format: i32,
@@ -279,9 +281,9 @@ pub extern "C" fn AImageReader_newWithUsage(
     AMEDIA_ERROR_UNKNOWN
 }
 
-pub extern "C" fn AImageReader_delete(_reader: *mut c_void) {}
+pub extern "sysv64" fn AImageReader_delete(_reader: *mut c_void) {}
 
-pub unsafe extern "C" fn AImageReader_getWindow(
+pub unsafe extern "sysv64" fn AImageReader_getWindow(
     _reader: *mut c_void,
     window: *mut *mut c_void,
 ) -> c_int {
@@ -291,7 +293,7 @@ pub unsafe extern "C" fn AImageReader_getWindow(
     AMEDIA_ERROR_INVALID_PARAMETER
 }
 
-pub unsafe extern "C" fn AImageReader_acquireNextImage(
+pub unsafe extern "sysv64" fn AImageReader_acquireNextImage(
     _reader: *mut c_void,
     image: *mut *mut c_void,
 ) -> c_int {
@@ -301,9 +303,9 @@ pub unsafe extern "C" fn AImageReader_acquireNextImage(
     AMEDIA_ERROR_INVALID_PARAMETER
 }
 
-pub extern "C" fn AImage_delete(_image: *mut c_void) {}
+pub extern "sysv64" fn AImage_delete(_image: *mut c_void) {}
 
-pub unsafe extern "C" fn AImage_getHardwareBuffer(
+pub unsafe extern "sysv64" fn AImage_getHardwareBuffer(
     _image: *const c_void,
     buffer: *mut *mut c_void,
 ) -> c_int {
@@ -313,7 +315,10 @@ pub unsafe extern "C" fn AImage_getHardwareBuffer(
     AMEDIA_ERROR_INVALID_PARAMETER
 }
 
-pub unsafe extern "C" fn AImage_getTimestamp(_image: *const c_void, timestamp: *mut i64) -> c_int {
+pub unsafe extern "sysv64" fn AImage_getTimestamp(
+    _image: *const c_void,
+    timestamp: *mut i64,
+) -> c_int {
     if !timestamp.is_null() {
         *timestamp = 0;
     }

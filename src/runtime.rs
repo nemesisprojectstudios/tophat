@@ -10,76 +10,76 @@
 //! of Nightcap's mocktail names; Sober-compatible paths are kept for the
 //! sober-aware fallbacks.
 
-#[cfg(not(windows))]
 pub const DEFAULT_WINDOWED_APP_PARAMS: &str = "{\"launchMode\":\"normal\",\"placeId\":0}";
-#[cfg(not(windows))]
+
 pub const DEFAULT_HEADLESS_APP_PARAMS: &str = "{\"launchMode\":\"headless\",\"placeId\":0}";
 
-#[cfg(unix)]
 pub mod android_assets;
-#[cfg(unix)]
+
 #[allow(dead_code)]
 pub mod android_media;
-#[cfg(unix)]
+
 #[allow(dead_code)]
 pub mod android_stub;
-#[cfg(unix)]
+
 #[allow(dead_code)]
 pub mod android_system;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod app_policy;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod audio;
-#[cfg(unix)]
+
 #[allow(dead_code)]
 pub mod bionic_atfork;
-#[cfg(target_os = "linux")]
-#[cfg(target_os = "linux")]
+
 pub mod bionic_dns;
 #[allow(dead_code)]
 pub mod bionic_fortify;
-#[cfg(target_os = "linux")]
+
 #[allow(dead_code)]
 pub mod bionic_host;
-#[cfg(target_os = "linux")]
+
 #[allow(dead_code)]
 pub mod bionic_large_file;
-#[cfg(target_os = "linux")]
+
 #[allow(dead_code)]
+#[cfg(unix)]
 pub mod bionic_locale;
-#[cfg(target_os = "linux")]
+
 #[allow(dead_code)]
 pub mod bionic_path;
-#[cfg(target_os = "linux")]
+
 #[allow(dead_code)]
 pub mod bionic_pthread;
-#[cfg(target_os = "linux")]
+
 #[allow(dead_code)]
 pub mod bionic_pthread_primitives;
-#[cfg(target_os = "linux")]
+
 #[allow(dead_code)]
 pub mod bionic_pthread_sync;
-#[cfg(target_os = "linux")]
+
 #[allow(dead_code)]
-pub mod bionic_signal;
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-pub mod bionic_stdio;
 #[cfg(unix)]
+pub mod bionic_signal;
+
+#[allow(dead_code)]
+#[cfg(unix)]
+pub mod bionic_stdio;
+
 #[allow(dead_code)]
 pub mod bionic_sysconf;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod browser_service;
-#[cfg(target_os = "linux")]
+
 pub mod browser_tracker;
 #[allow(dead_code)]
 pub mod client_settings;
 #[allow(dead_code)]
 pub mod command_line;
-#[cfg(all(unix, target_pointer_width = "64"))]
+
 #[allow(dead_code)]
 pub mod dependency;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod discord;
 #[allow(dead_code)]
 pub mod display_size;
@@ -87,44 +87,46 @@ pub mod display_size;
 pub mod elf_loader;
 #[allow(dead_code)]
 pub mod elf_mapper;
-#[cfg(unix)]
+
 #[allow(dead_code)]
 pub mod errno;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod fullscreen;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
+#[cfg_attr(windows, path = "runtime/game_mode_windows.rs")]
 pub mod game_mode;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod gamepads;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod games;
-#[cfg(unix)]
+
 #[allow(dead_code)]
 pub mod graphics_stub;
 #[allow(dead_code)]
 pub mod guest;
-#[cfg(target_os = "linux")]
+pub mod guest_abi;
+
 pub mod guest_dl;
-#[cfg(unix)]
+
 pub mod guest_images;
-#[cfg(unix)]
+
 pub mod guest_lifecycle;
-#[cfg(target_os = "linux")]
+
 pub mod input;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod instance;
 #[allow(dead_code)]
 pub mod jni_ffi;
 #[allow(dead_code)]
 pub mod jni_roblox;
-#[cfg(target_pointer_width = "64")]
+
 #[allow(dead_code)]
 pub mod jni_roblox_graph;
 #[allow(dead_code)]
 pub mod jni_runtime;
 #[allow(dead_code)]
 pub mod jni_string;
-#[cfg(target_os = "linux")]
+
 pub mod jni_text_box;
 #[allow(dead_code)]
 pub mod jnivm;
@@ -132,49 +134,64 @@ pub mod launch;
 pub mod launch_uri;
 #[allow(dead_code)]
 pub mod linker;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod links;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
+#[cfg(windows)]
+pub mod local_stream;
 pub mod message_bus;
 pub mod paths;
-#[cfg(target_os = "linux")]
+
 pub mod performance;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod server_info;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod session;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod startup_bridges;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod stats_overlay;
-#[cfg(target_os = "linux")]
+
 pub mod store;
-#[cfg(target_os = "linux")]
+
 pub mod text_editor;
-#[cfg(target_os = "linux")]
+
 pub mod text_overlay;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod voice_chat;
-#[cfg(target_os = "linux")]
+
 pub mod vulkan;
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+mod vulkan_abi;
+
 pub mod vulkan_etc2;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 mod vulkan_keep;
-#[cfg(target_os = "linux")]
+
 pub mod vulkan_slow;
-#[cfg(target_os = "linux")]
+
 pub mod vulkan_text;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod web_pages;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod web_protocol;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod web_window;
-#[cfg(target_os = "linux")]
+
 pub mod window;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
 pub mod windowed;
+#[cfg(windows)]
+#[allow(clippy::missing_safety_doc)]
+pub mod winlibc;
+
+/// A path as Roblox gets to see it. Only Windows' differ.
+pub fn guest_path(path: &std::path::Path) -> String {
+    #[cfg(windows)]
+    return winlibc::guest_path(path);
+    #[cfg(unix)]
+    path.to_string_lossy().into_owned()
+}
 
 #[cfg(test)]
 use std::collections::HashMap;

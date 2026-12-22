@@ -147,15 +147,9 @@ pub fn overrides() -> String {
         return json;
     }
     let paths = RuntimePaths::from_environment(&ProcessEnvironment, None);
-    #[cfg(target_os = "linux")]
-    let host = {
-        super::performance::write_frame_rate_cap(&paths.android_data_root);
-        let mut host = super::performance::settings();
-        host.extend(super::app_policy::settings());
-        host
-    };
-    #[cfg(not(target_os = "linux"))]
-    let host = Vec::new();
+    super::performance::write_frame_rate_cap(&paths.android_data_root);
+    let mut host = super::performance::settings();
+    host.extend(super::app_policy::settings());
     std::fs::read_to_string(paths.config_root.join("fflags.json"))
         .ok()
         .and_then(|user| {

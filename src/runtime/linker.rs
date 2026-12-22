@@ -6,60 +6,68 @@
 //! module owns only the pure export policy, symbol registry and tests; it does
 //! not dlopen host libraries or register process-global symbols.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::collections::HashMap;
 
-#[cfg(unix)]
 use super::android_assets;
-#[cfg(unix)]
+
 use super::android_media;
-#[cfg(unix)]
+
 use super::android_stub;
-#[cfg(unix)]
+
 use super::android_system;
-#[cfg(unix)]
+
 use super::bionic_atfork::bionic_register_atfork_ffi;
-#[cfg(target_os = "linux")]
+
 use super::bionic_dns;
-#[cfg(target_os = "linux")]
+
 use super::bionic_fortify;
-#[cfg(target_os = "linux")]
+
 use super::bionic_host;
-#[cfg(target_os = "linux")]
+
 use super::bionic_large_file::{bionic_lseek64_ffi, bionic_pread64_ffi, bionic_pwrite64_ffi};
-#[cfg(target_os = "linux")]
+
+#[cfg(unix)]
 use super::bionic_locale;
-#[cfg(target_os = "linux")]
+
 use super::bionic_path;
-#[cfg(target_os = "linux")]
+
 use super::bionic_pthread;
-#[cfg(target_os = "linux")]
+
 use super::bionic_pthread_primitives;
-#[cfg(target_os = "linux")]
+
 use super::bionic_pthread_sync;
-#[cfg(target_os = "linux")]
+
+#[cfg(unix)]
 use super::bionic_signal;
-#[cfg(target_os = "linux")]
+
+#[cfg(unix)]
 use super::bionic_stdio;
-#[cfg(unix)]
+
 use super::bionic_sysconf::bionic_sysconf_ffi;
-#[cfg(target_os = "linux")]
+
 use super::errno::bionic_errno_ffi;
-#[cfg(unix)]
+
 use super::graphics_stub;
-#[cfg(target_os = "linux")]
+
 use super::guest_dl;
-#[cfg(unix)]
+
 use super::guest_images;
-#[cfg(unix)]
+
 use super::guest_lifecycle;
 
 pub type SymbolMap = HashMap<String, usize>;
 
-#[cfg(unix)]
 pub struct HostSymbolResolver;
 
-#[cfg(unix)]
 impl HostSymbolResolver {
+    #[cfg(windows)]
+    pub fn resolve(&self, name: &str) -> Option<usize> {
+        super::winlibc::exports().get(name).copied()
+    }
+
+    #[cfg(unix)]
     pub fn resolve(&self, name: &str) -> Option<usize> {
         let name = std::ffi::CString::new(name).ok()?;
         let address = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
@@ -71,7 +79,6 @@ impl HostSymbolResolver {
     }
 }
 
-#[cfg(unix)]
 macro_rules! register_android_symbol {
     ($registry:expr, $name:ident) => {
         $registry.register_synthetic_symbol(
@@ -333,12 +340,16 @@ impl LinkerRegistry {
     }
 
     pub fn register_startup_shims(&mut self) {
-        #[cfg(unix)]
+        // First, so that the adapters below replace what they improve on.
+        #[cfg(windows)]
+        for (name, address) in super::winlibc::exports() {
+            self.register_synthetic_symbol("libc.so", name, *address);
+        }
         self.register_symbol(
             "dl_iterate_phdr",
             guest_images::dl_iterate_phdr_ffi as *const () as usize,
         );
-        #[cfg(target_os = "linux")]
+
         for (name, address) in [
             ("dlopen", guest_dl::dlopen_ffi as *const () as usize),
             ("dlsym", guest_dl::dlsym_ffi as *const () as usize),
@@ -347,7 +358,7 @@ impl LinkerRegistry {
         ] {
             self.register_symbol(name, address);
         }
-        #[cfg(unix)]
+
         {
             self.register_synthetic_symbol(
                 "libc.so",
@@ -360,25 +371,25 @@ impl LinkerRegistry {
                 guest_lifecycle::cxa_atexit_ffi as *const () as usize,
             );
         }
-        #[cfg(unix)]
+
         self.register_synthetic_symbol(
             "libc.so",
             "sysconf",
             bionic_sysconf_ffi as *const () as usize,
         );
-        #[cfg(unix)]
+
         self.register_synthetic_symbol(
             "libc.so",
             "__register_atfork",
             bionic_register_atfork_ffi as *const () as usize,
         );
-        #[cfg(target_os = "linux")]
+
         self.register_synthetic_symbol(
             "libc.so",
             "__errno",
             bionic_errno_ffi as *const () as usize,
         );
-        #[cfg(target_os = "linux")]
+
         {
             self.register_synthetic_symbol(
                 "libc.so",
@@ -396,29 +407,31 @@ impl LinkerRegistry {
                 bionic_lseek64_ffi as *const () as usize,
             );
         }
-        #[cfg(target_os = "linux")]
+
+        #[cfg(unix)]
         self.register_bionic_stdio_shims();
-        #[cfg(target_os = "linux")]
+
         self.register_bionic_fortify_shims();
-        #[cfg(target_os = "linux")]
+
         self.register_bionic_pthread_shims();
-        #[cfg(target_os = "linux")]
+
+        #[cfg(unix)]
         self.register_bionic_locale_shims();
-        #[cfg(target_os = "linux")]
+
         self.register_bionic_path_shims();
-        #[cfg(target_os = "linux")]
+
         self.register_bionic_host_shims();
-        #[cfg(unix)]
+
         self.register_android_system_shims();
-        #[cfg(unix)]
+
         self.register_graphics_shims();
-        #[cfg(unix)]
+
         self.register_android_shims();
-        #[cfg(unix)]
+
         self.register_android_media_shims();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn register_bionic_stdio_shims(&mut self) {
         macro_rules! register_stdio {
             ($name:literal, $function:path) => {
@@ -462,7 +475,6 @@ impl LinkerRegistry {
         register_stdio!("vfscanf", bionic_stdio::bionic_vfscanf_ffi);
     }
 
-    #[cfg(target_os = "linux")]
     fn register_bionic_fortify_shims(&mut self) {
         macro_rules! register_fortify {
             ($name:literal, $function:path) => {
@@ -491,7 +503,6 @@ impl LinkerRegistry {
         register_fortify!("__vsnprintf_chk", bionic_fortify::bionic_vsnprintf_chk_ffi);
     }
 
-    #[cfg(target_os = "linux")]
     fn register_bionic_pthread_shims(&mut self) {
         macro_rules! register_pthread {
             ($name:literal, $function:path) => {
@@ -655,7 +666,7 @@ impl LinkerRegistry {
         register_pthread!("nanosleep", bionic_pthread_primitives::bionic_nanosleep_ffi);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn register_bionic_locale_shims(&mut self) {
         macro_rules! register_locale {
             ($name:literal, $function:path) => {
@@ -678,7 +689,6 @@ impl LinkerRegistry {
         register_locale!("strftime_l", bionic_locale::bionic_strftime_l_ffi);
     }
 
-    #[cfg(unix)]
     fn register_graphics_shims(&mut self) {
         macro_rules! register_gl {
             ($name:ident) => {
@@ -807,7 +817,6 @@ impl LinkerRegistry {
         register_zstd!(ZSTD_trace_decompress_end);
     }
 
-    #[cfg(unix)]
     fn register_android_system_shims(&mut self) {
         self.register_synthetic_symbol(
             "libc.so",
@@ -841,7 +850,6 @@ impl LinkerRegistry {
         );
     }
 
-    #[cfg(target_os = "linux")]
     fn register_bionic_host_shims(&mut self) {
         macro_rules! register_host {
             ($name:literal, $function:path) => {
@@ -864,14 +872,16 @@ impl LinkerRegistry {
         register_host!("getuid", bionic_host::bionic_getuid_ffi);
         register_host!("mallinfo", bionic_host::bionic_mallinfo_ffi);
         register_host!("strerror_r", bionic_host::bionic_strerror_r_ffi);
+        #[cfg(unix)]
         register_host!("strtoll_l", bionic_host::bionic_strtoll_l_ffi);
+        #[cfg(unix)]
         register_host!("strtoull_l", bionic_host::bionic_strtoull_l_ffi);
+        #[cfg(unix)]
         register_host!("sigaction", bionic_signal::bionic_sigaction_ffi);
         register_host!("sysinfo", bionic_host::bionic_sysinfo_ffi);
         register_host!("uname", bionic_host::bionic_uname_ffi);
     }
 
-    #[cfg(target_os = "linux")]
     fn register_bionic_path_shims(&mut self) {
         macro_rules! register_path {
             ($name:literal, $function:path) => {
@@ -897,7 +907,6 @@ impl LinkerRegistry {
         register_path!("__readlink_chk", bionic_path::bionic_readlink_chk_ffi);
     }
 
-    #[cfg(unix)]
     fn register_android_media_shims(&mut self) {
         macro_rules! register_media {
             ($name:literal, $function:path) => {
@@ -1027,7 +1036,6 @@ impl LinkerRegistry {
         register_media!("AImage_getTimestamp", android_media::AImage_getTimestamp);
     }
 
-    #[cfg(unix)]
     fn register_android_shims(&mut self) {
         self.register_synthetic_symbol(
             "libandroid.so",
@@ -1410,7 +1418,6 @@ mod tests {
         assert_eq!(registry.legacy_symbols().get("sharedName"), Some(&0x3));
     }
 
-    #[cfg(unix)]
     #[test]
     fn host_resolver_is_local_and_bounded() {
         let resolver = HostSymbolResolver;
@@ -1425,21 +1432,21 @@ mod tests {
     fn startup_shims_and_filtered_host_fallback_resolve() {
         let mut registry = LinkerRegistry::new();
         registry.register_symbol("pthread_key_create", 0x999);
-        #[cfg(unix)]
+
         assert!(registry
             .resolve_symbol("libc.so", "sysconf", true)
             .is_some());
-        #[cfg(unix)]
+
         assert!(registry
             .resolve_symbol("libc.so", "__register_atfork", true)
             .is_some());
-        #[cfg(unix)]
+
         assert!(registry
             .resolve_symbol_with("libroblox.so", "sysconf", true, |_| {
                 panic!("Bionic sysconf must not use the host fallback")
             })
             .is_some());
-        #[cfg(unix)]
+
         for name in ["atexit", "__cxa_atexit"] {
             assert!(registry
                 .resolve_symbol_with("libroblox.so", name, true, |_| {
@@ -1447,15 +1454,15 @@ mod tests {
                 })
                 .is_some());
         }
-        #[cfg(target_os = "linux")]
+
         assert!(registry
             .resolve_symbol("libc.so", "pthread_key_create", true)
             .is_some());
-        #[cfg(unix)]
+
         assert!(registry
             .resolve_symbol("libroblox.so", "ALooper_acquire", true)
             .is_some());
-        #[cfg(target_os = "linux")]
+
         {
             assert!(registry
                 .resolve_symbol("libc.so", "pread64", true)

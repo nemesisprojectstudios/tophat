@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Downloads, checks and activates the newest Roblox version Tophat supports,
-//! for the window's Install button. Windows gets Roblox's own app instead.
+//! for the window's Install button.
 
-#[cfg(not(windows))]
 use std::path::Path;
 
 use crate::{apksig, payload, provider};
-#[cfg(not(windows))]
 use crate::{bundle, catalog, logger, paths, progress};
 
 /// Nightcap's list of supported versions.
@@ -28,17 +26,12 @@ pub fn reject_archive(result: &provider::ProviderDownloadResult) -> String {
     }
 }
 
-#[cfg(windows)]
-pub use crate::windows_client::{install, installed_version, newest_version};
-
 /// The newest version `install` can get.
-#[cfg(not(windows))]
 pub fn newest_version() -> Result<String, String> {
     supported_version().ok_or_else(|| "this Tophat supports no Roblox version".to_string())
 }
 
 /// The version that is active now.
-#[cfg(not(windows))]
 pub fn installed_version() -> Option<String> {
     let current = payload::PayloadStore::new(payload::default_root()).current();
     Some(current.ok()??.version_name)
@@ -63,7 +56,6 @@ pub fn supported_version() -> Option<String> {
     Some(newest["version_name"].as_str()?.to_string())
 }
 
-#[cfg(not(windows))]
 fn install_in(folder: &Path) -> Result<String, String> {
     let supported = folder.join("supported.json");
     std::fs::create_dir_all(folder)
@@ -117,7 +109,6 @@ fn install_in(folder: &Path) -> Result<String, String> {
 }
 
 /// Returns the installed version. A failed download is not kept.
-#[cfg(not(windows))]
 pub fn install() -> Result<String, String> {
     let folder = paths::get().data_root.join("install");
     let result = install_in(&folder);

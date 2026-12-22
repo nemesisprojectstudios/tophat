@@ -46,7 +46,6 @@ mod gamejoin;
 #[allow(dead_code)]
 mod http;
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod history;
 mod install;
 mod integrity;
@@ -76,15 +75,12 @@ mod state;
 mod status;
 mod ui;
 mod updates;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod windows_client;
 #[allow(dead_code)]
 mod yamlcfg;
 
 mod ziparchive;
 
 use logger::info;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 use logger::warn;
 
 const USAGE_EXIT_CODE: i32 = 2;
@@ -208,7 +204,6 @@ fn cmd_config(args: &[String]) -> Result<(), String> {
 }
 
 /// Parameters that open Roblox's home screen.
-#[cfg(not(windows))]
 fn home_app_params() -> &'static str {
     if is_headless(&config::load_text()) {
         runtime::DEFAULT_HEADLESS_APP_PARAMS
@@ -217,35 +212,14 @@ fn home_app_params() -> &'static str {
     }
 }
 
-#[cfg(not(windows))]
 fn is_headless(config: &str) -> bool {
-    !cfg!(target_os = "linux")
-        || yamlcfg::get(config, "runtime.headless").as_deref() == Some("true")
+    yamlcfg::get(config, "runtime.headless").as_deref() == Some("true")
 }
 
-/// Roblox's own app starts. A link that needs an update first opens the
-/// window, which shows the download.
-#[cfg(windows)]
-fn cmd_launch(args: &[String]) -> Result<(), String> {
-    windows_client::launch(args.first().map_or("", String::as_str))
-}
-
-#[cfg(windows)]
-fn cmd_open(link: &str) -> Result<(), String> {
-    if windows_client::is_current() {
-        return windows_client::launch(link);
-    }
-    memory::start_idle_releaser();
-    ui::run(Some(link.to_string()));
-    Ok(())
-}
-
-#[cfg(not(windows))]
 fn cmd_open(link: &str) -> Result<(), String> {
     cmd_launch(&[link.to_string()])
 }
 
-#[cfg(not(windows))]
 fn cmd_launch(args: &[String]) -> Result<(), String> {
     let mut uri = args.first().cloned().unwrap_or_default();
     if uri.starts_with("recent:") {
@@ -253,7 +227,6 @@ fn cmd_launch(args: &[String]) -> Result<(), String> {
         uri = server.ok_or("That server is no longer in the list")?.link();
     }
     let uri = uri.as_str();
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     if !is_headless(&config::load_text()) {
         if runtime::instance::hand_over(uri) {
             info("Roblox is running already; it opens the link, if there is one");
@@ -265,7 +238,6 @@ fn cmd_launch(args: &[String]) -> Result<(), String> {
         info("Launch requested: home screen (no URI)");
         return launch_active_payload(home_app_params());
     }
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     if !is_headless(&config::load_text()) {
         match runtime::links::check(uri) {
             Ok(()) => {
@@ -342,9 +314,40 @@ impl LaunchStop {
     }
 }
 
+#[cfg(windows)]
+static LAUNCH_STOP_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Runs on a thread of Windows' own. A second request quits a stuck launch.
+#[cfg(windows)]
+unsafe extern "system" fn request_launch_stop(_: u32) -> i32 {
+    if LAUNCH_STOP_REQUESTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        std::process::exit(130);
+    }
+    1
+}
+
+#[cfg(windows)]
+struct LaunchStop;
+
+#[cfg(windows)]
+impl LaunchStop {
+    fn install() -> Result<LaunchStop, String> {
+        use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+        unsafe { SetConsoleCtrlHandler(Some(request_launch_stop), 1) };
+        Ok(LaunchStop)
+    }
+
+    fn wait(&mut self) -> Result<(), String> {
+        while !LAUNCH_STOP_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Ok(())
+    }
+}
+
 /// Ends a process whose guest has started. Its worker threads cannot be joined,
 /// so running destructors or unmapping its code under them would crash.
-#[cfg(unix)]
 fn exit_after_guest(result: Result<(), String>) -> ! {
     let status = match result {
         Ok(()) => 0,
@@ -355,26 +358,27 @@ fn exit_after_guest(result: Result<(), String>) -> ! {
         }
     };
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    unsafe { libc::_exit(status) }
+    #[cfg(windows)]
+    unsafe {
+        runtime::winlibc::_exit(status)
+    }
+    #[cfg(unix)]
+    unsafe {
+        libc::_exit(status)
+    }
 }
 
 /// Symbols for relocation; on Linux `dlsym` answers from the same registry.
-#[cfg(unix)]
 fn runtime_registry() -> &'static runtime::linker::LinkerRegistry {
-    #[cfg(target_os = "linux")]
-    return runtime::guest_dl::registry();
-    #[cfg(not(target_os = "linux"))]
-    Box::leak(Box::new(runtime::linker::LinkerRegistry::new()))
+    runtime::guest_dl::registry()
 }
 
-#[cfg(target_os = "linux")]
 fn game_settings() -> runtime::windowed::Settings {
     let text = config::load_text();
     let deadzone = yamlcfg::get(&text, "input.controller_deadzone")
         .and_then(|percent| percent.parse::<u8>().ok())
         .filter(|percent| *percent <= 50);
     let enabled = |path: &str| yamlcfg::get(&text, path).as_deref() == Some("true");
-    #[cfg(target_pointer_width = "64")]
     runtime::games::remember_servers(
         yamlcfg::get(&text, "games.history").as_deref() != Some("false"),
     );
@@ -389,7 +393,6 @@ fn game_settings() -> runtime::windowed::Settings {
 }
 
 /// Opens the window from config.yaml, or none when `runtime.headless` is set.
-#[cfg(target_os = "linux")]
 fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
     let text = config::load_text();
     let enabled = |path: &str| yamlcfg::get(&text, path).as_deref() == Some("true");
@@ -417,7 +420,6 @@ fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
         .map_err(|error| format!("{error}. Set runtime.headless to true to run without one"))
 }
 
-#[cfg(unix)]
 fn launch_active_payload(app_params: &str) -> Result<(), String> {
     let environment = runtime::ProcessEnvironment;
     let paths = runtime::paths::RuntimePaths::from_environment(&environment, None);
@@ -431,16 +433,15 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
     let mut stop = LaunchStop::install()?;
     // NVIDIA's driver throws compiled shaders away once its cache is full, and
     // building them again holds up frames.
+    #[cfg(unix)]
     if std::env::var_os("__GL_SHADER_DISK_CACHE_SIZE").is_none() {
         std::env::set_var("__GL_SHADER_DISK_CACHE_SIZE", "2147483648");
     }
     // Roblox needs both later; its library takes longer to load than they do.
-    #[cfg(target_os = "linux")]
     std::thread::spawn(|| {
         runtime::client_settings::current();
         runtime::session::startup_cookies();
     });
-    #[cfg(target_os = "linux")]
     let mut window = open_game_window()?;
     std::env::set_var("MOCKTAIL_ROBLOX_VERSION", &active.version_name);
     std::env::set_var(
@@ -451,7 +452,6 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
     runtime::paths::prepare_managed_payload_working_directory(&paths, &active)?;
     let library = active.roblox_library.clone();
     let asset_path = active.assets_content.to_string_lossy().into_owned();
-    #[cfg(target_os = "linux")]
     {
         runtime::session::startup_cookies();
         runtime::app_policy::prepare(&asset_path);
@@ -469,7 +469,6 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
         |name| runtime::linker::HostSymbolResolver.resolve(name),
         runtime::guest::ConstructorPolicy::RunAll,
     )?;
-    #[cfg(target_os = "linux")]
     if let Some(window) = &mut window {
         let policy = yamlcfg::get(&config::load_text(), "performance.gamemode");
         runtime::discord::start();
@@ -1141,7 +1140,6 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        #[cfg(unix)]
         Some("load") => {
             let path = args
                 .get(1)
@@ -1166,7 +1164,6 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("constructors: {} (skipped)", metadata.initializers.len());
             Ok(())
         }
-        #[cfg(unix)]
         Some("initialize") => {
             let path = args
                 .get(1)
@@ -1215,10 +1212,6 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("app bridge start lua app: ok");
             println!("app bridge send app ready: ok");
             exit_after_guest(Ok(()))
-        }
-        #[cfg(not(unix))]
-        Some("load" | "initialize") => {
-            Err("runtime loading is unsupported on this platform".to_string())
         }
         Some("launch-uri") => {
             let uri = args
@@ -1296,7 +1289,6 @@ fn real_main() -> Result<(), String> {
 }
 
 fn main() {
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     if std::env::args().nth(1).as_deref() == Some(runtime::web_window::ARGUMENT) {
         if let Err(error) = runtime::web_window::run() {
             eprintln!("Error: {error}");

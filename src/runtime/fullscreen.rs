@@ -85,7 +85,7 @@ pub fn observe_log(message: &str) {
     }
 }
 
-unsafe extern "C" fn set_window_flags(
+unsafe extern "sysv64" fn set_window_flags(
     _: *mut JniEnv,
     _: *mut c_void,
     args: *const JValue,

@@ -6,12 +6,14 @@
 //! Payload files are mapped instead of copied, so large assets share the page
 //! cache. Overlay files can change while Roblox runs, so those are copied.
 
-#![cfg(unix)]
 #![allow(non_snake_case)]
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fs::File;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -50,15 +52,23 @@ enum Data {
 impl Data {
     fn load(file: &mut File, length: usize, immutable: bool) -> std::io::Result<Data> {
         if immutable && length >= MAP_THRESHOLD {
+            #[cfg(unix)]
+            let descriptor = file.as_raw_fd();
+            #[cfg(windows)]
+            let descriptor = libc::adopt(file.try_clone()?);
             let address = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
                     length,
                     libc::PROT_READ,
                     libc::MAP_PRIVATE,
-                    file.as_raw_fd(),
+                    descriptor,
                     0,
                 )
+            };
+            #[cfg(windows)]
+            unsafe {
+                libc::close(descriptor)
             };
             if address != libc::MAP_FAILED {
                 return Ok(Data::Mapped { address, length });
@@ -147,11 +157,14 @@ unsafe fn asset<'a>(asset: *mut c_void) -> Option<&'a mut Asset> {
     asset.cast::<Asset>().as_mut()
 }
 
-pub extern "C" fn AAssetManager_fromJava(_env: *mut c_void, _manager: *mut c_void) -> *mut c_void {
+pub extern "sysv64" fn AAssetManager_fromJava(
+    _env: *mut c_void,
+    _manager: *mut c_void,
+) -> *mut c_void {
     (&ASSET_MANAGER as *const u8).cast_mut().cast()
 }
 
-pub unsafe extern "C" fn AAssetManager_open(
+pub unsafe extern "sysv64" fn AAssetManager_open(
     manager: *mut c_void,
     filename: *const c_char,
     _mode: c_int,
@@ -176,13 +189,13 @@ pub unsafe extern "C" fn AAssetManager_open(
     }
 }
 
-pub unsafe extern "C" fn AAsset_close(asset: *mut c_void) {
+pub unsafe extern "sysv64" fn AAsset_close(asset: *mut c_void) {
     if !asset.is_null() {
         drop(Box::from_raw(asset.cast::<Asset>()));
     }
 }
 
-pub unsafe extern "C" fn AAsset_read(
+pub unsafe extern "sysv64" fn AAsset_read(
     handle: *mut c_void,
     buffer: *mut c_void,
     count: usize,
@@ -197,7 +210,7 @@ pub unsafe extern "C" fn AAsset_read(
     length as c_int
 }
 
-pub unsafe extern "C" fn AAsset_seek(handle: *mut c_void, offset: i64, whence: c_int) -> i64 {
+pub unsafe extern "sysv64" fn AAsset_seek(handle: *mut c_void, offset: i64, whence: c_int) -> i64 {
     let Some(asset) = asset(handle) else {
         return -1;
     };
@@ -223,7 +236,7 @@ pub unsafe extern "C" fn AAsset_seek(handle: *mut c_void, offset: i64, whence: c
     }
 }
 
-pub unsafe extern "C" fn AAsset_getBuffer(handle: *mut c_void) -> *const c_void {
+pub unsafe extern "sysv64" fn AAsset_getBuffer(handle: *mut c_void) -> *const c_void {
     match asset(handle) {
         Some(asset) if asset.data.bytes().is_empty() => c"".as_ptr().cast(),
         Some(asset) => asset.data.bytes().as_ptr().cast(),
@@ -231,15 +244,15 @@ pub unsafe extern "C" fn AAsset_getBuffer(handle: *mut c_void) -> *const c_void 
     }
 }
 
-pub unsafe extern "C" fn AAsset_getLength(handle: *mut c_void) -> i64 {
+pub unsafe extern "sysv64" fn AAsset_getLength(handle: *mut c_void) -> i64 {
     asset(handle).map_or(0, |asset| asset.data.bytes().len() as i64)
 }
 
-pub unsafe extern "C" fn AAsset_getRemainingLength(handle: *mut c_void) -> i64 {
+pub unsafe extern "sysv64" fn AAsset_getRemainingLength(handle: *mut c_void) -> i64 {
     asset(handle).map_or(0, |asset| (asset.data.bytes().len() - asset.offset) as i64)
 }
 
-pub unsafe extern "C" fn AAsset_openFileDescriptor(
+pub unsafe extern "sysv64" fn AAsset_openFileDescriptor(
     handle: *mut c_void,
     start: *mut i64,
     length: *mut i64,
@@ -256,6 +269,9 @@ pub unsafe extern "C" fn AAsset_openFileDescriptor(
     if !length.is_null() {
         *length = asset.data.bytes().len() as i64;
     }
+    #[cfg(windows)]
+    return libc::adopt(file);
+    #[cfg(unix)]
     file.into_raw_fd()
 }
 

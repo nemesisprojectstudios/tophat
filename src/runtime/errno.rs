@@ -2,38 +2,18 @@
 
 //! Minimal host errno access for C ABI adapters.
 
-#![cfg(unix)]
+#[cfg(windows)]
+use super::winlibc as libc;
 
 pub fn set(error: i32) {
-    #[cfg(target_os = "linux")]
-    unsafe {
-        *libc::__errno_location() = error;
-    }
-    #[cfg(target_os = "macos")]
-    unsafe {
-        *libc::__error() = error;
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let _ = error;
+    unsafe { *libc::__errno_location() = error };
 }
 
 pub fn last() -> i32 {
-    #[cfg(target_os = "linux")]
-    {
-        unsafe { *libc::__errno_location() }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        unsafe { *libc::__error() }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        0
-    }
+    unsafe { *libc::__errno_location() }
 }
 
-#[cfg(target_os = "linux")]
-pub extern "C" fn bionic_errno_ffi() -> *mut i32 {
+pub extern "sysv64" fn bionic_errno_ffi() -> *mut i32 {
     unsafe { libc::__errno_location() }
 }
 
@@ -47,7 +27,6 @@ mod tests {
         assert_eq!(last(), libc::EINVAL);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn bionic_errno_uses_the_host_thread_location() {
         unsafe {

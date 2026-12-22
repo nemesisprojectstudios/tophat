@@ -7,6 +7,8 @@
 
 #![cfg(target_pointer_width = "64")]
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::collections::HashMap;
 
 use super::display_size;
@@ -373,18 +375,13 @@ fn memory_profile(host_bytes: u64) -> MemoryProfile {
 }
 
 fn host_memory_bytes() -> u64 {
-    #[cfg(unix)]
-    {
-        let (pages, size) = unsafe {
-            (
-                libc::sysconf(libc::_SC_PHYS_PAGES),
-                libc::sysconf(libc::_SC_PAGESIZE),
-            )
-        };
-        u64::try_from(pages).unwrap_or(0) * u64::try_from(size).unwrap_or(0)
-    }
-    #[cfg(not(unix))]
-    0
+    let (pages, size) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    u64::try_from(pages).unwrap_or(0) * u64::try_from(size).unwrap_or(0)
 }
 
 pub fn ensure_device_params(vm: &mut Vm) -> Result<JObjectHandle, String> {
@@ -494,7 +491,7 @@ pub fn ensure_platform_params(
         ("platform", "Android"),
         ("deviceName", device_name.as_str()),
         ("locale", "en_us"),
-        ("assetFolderPath", asset_path),
+        ("assetFolderPath", &super::guest_path(asset_path.as_ref())),
     ] {
         let value = vm.new_string_utf(value.as_bytes());
         set_platform!(field, FieldValue::Object(value.get()));
@@ -574,7 +571,7 @@ pub fn ensure_app_bridge_init_params(
         ("appParamsJson", app_params),
         ("appParams", app_params),
         ("launchParams", app_params),
-        ("assetPath", asset_path),
+        ("assetPath", &super::guest_path(asset_path.as_ref())),
     ];
     for (field, value) in strings {
         let value = vm.new_string_utf(value.as_bytes());

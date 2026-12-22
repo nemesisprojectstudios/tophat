@@ -5,11 +5,15 @@
 //! Nightcap clamps a proven overflow to the destination bound and sets
 //! `ERANGE`; glibc's corresponding fortified functions abort instead.
 
-#![cfg(target_os = "linux")]
-
-use super::bionic_stdio;
+#[cfg(windows)]
+use super::winlibc as libc;
+#[cfg(unix)]
+use super::bionic_stdio::call_vsnprintf;
+#[cfg(windows)]
+use super::winlibc::vsnprintf as call_vsnprintf;
 use super::errno;
-use std::ffi::{c_char, c_int, c_void, VaList};
+use super::guest_abi::VaList;
+use std::ffi::{c_char, c_int, c_void};
 
 fn clamp(count: usize, bound: usize) -> usize {
     if count > bound {
@@ -20,7 +24,7 @@ fn clamp(count: usize, bound: usize) -> usize {
     }
 }
 
-pub unsafe extern "C" fn bionic_memcpy_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_memcpy_chk_ffi(
     destination: *mut c_void,
     source: *const c_void,
     count: usize,
@@ -29,7 +33,7 @@ pub unsafe extern "C" fn bionic_memcpy_chk_ffi(
     libc::memcpy(destination, source, clamp(count, destination_size))
 }
 
-pub unsafe extern "C" fn bionic_memmove_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_memmove_chk_ffi(
     destination: *mut c_void,
     source: *const c_void,
     count: usize,
@@ -38,7 +42,7 @@ pub unsafe extern "C" fn bionic_memmove_chk_ffi(
     libc::memmove(destination, source, clamp(count, destination_size))
 }
 
-pub unsafe extern "C" fn bionic_memset_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_memset_chk_ffi(
     destination: *mut c_void,
     value: c_int,
     count: usize,
@@ -47,11 +51,14 @@ pub unsafe extern "C" fn bionic_memset_chk_ffi(
     libc::memset(destination, value, clamp(count, destination_size))
 }
 
-pub unsafe extern "C" fn bionic_strlen_chk_ffi(value: *const c_char, _value_size: usize) -> usize {
+pub unsafe extern "sysv64" fn bionic_strlen_chk_ffi(
+    value: *const c_char,
+    _value_size: usize,
+) -> usize {
     libc::strlen(value)
 }
 
-pub unsafe extern "C" fn bionic_strchr_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_strchr_chk_ffi(
     value: *const c_char,
     character: c_int,
     _value_size: usize,
@@ -59,7 +66,7 @@ pub unsafe extern "C" fn bionic_strchr_chk_ffi(
     libc::strchr(value, character)
 }
 
-pub unsafe extern "C" fn bionic_strcpy_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_strcpy_chk_ffi(
     destination: *mut c_char,
     source: *const c_char,
     destination_size: usize,
@@ -73,7 +80,7 @@ pub unsafe extern "C" fn bionic_strcpy_chk_ffi(
     destination
 }
 
-pub unsafe extern "C" fn bionic_strncpy_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_strncpy_chk_ffi(
     destination: *mut c_char,
     source: *const c_char,
     count: usize,
@@ -86,7 +93,7 @@ pub unsafe extern "C" fn bionic_strncpy_chk_ffi(
     destination
 }
 
-pub unsafe extern "C" fn bionic_strncpy_chk2_ffi(
+pub unsafe extern "sysv64" fn bionic_strncpy_chk2_ffi(
     destination: *mut c_char,
     source: *const c_char,
     count: usize,
@@ -100,7 +107,7 @@ pub unsafe extern "C" fn bionic_strncpy_chk2_ffi(
     destination
 }
 
-pub unsafe extern "C" fn bionic_strcat_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_strcat_chk_ffi(
     destination: *mut c_char,
     source: *const c_char,
     destination_size: usize,
@@ -114,7 +121,7 @@ pub unsafe extern "C" fn bionic_strcat_chk_ffi(
     destination
 }
 
-pub unsafe extern "C" fn bionic_read_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_read_chk_ffi(
     fd: c_int,
     buffer: *mut c_void,
     count: usize,
@@ -123,7 +130,7 @@ pub unsafe extern "C" fn bionic_read_chk_ffi(
     libc::read(fd, buffer, clamp(count, buffer_size))
 }
 
-pub unsafe extern "C" fn bionic_write_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_write_chk_ffi(
     fd: c_int,
     buffer: *const c_void,
     count: usize,
@@ -132,7 +139,7 @@ pub unsafe extern "C" fn bionic_write_chk_ffi(
     libc::write(fd, buffer, clamp(count, buffer_size))
 }
 
-pub unsafe extern "C" fn bionic_pread_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_pread_chk_ffi(
     fd: c_int,
     buffer: *mut c_void,
     count: usize,
@@ -142,7 +149,7 @@ pub unsafe extern "C" fn bionic_pread_chk_ffi(
     libc::pread(fd, buffer, clamp(count, buffer_size), offset)
 }
 
-pub unsafe extern "C" fn bionic_poll_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_poll_chk_ffi(
     descriptors: *mut libc::pollfd,
     count: libc::nfds_t,
     timeout: c_int,
@@ -155,7 +162,7 @@ pub unsafe extern "C" fn bionic_poll_chk_ffi(
     libc::poll(descriptors, count, timeout)
 }
 
-pub unsafe extern "C" fn bionic_sendto_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_sendto_chk_ffi(
     socket: c_int,
     buffer: *const c_void,
     length: usize,
@@ -193,7 +200,11 @@ unsafe fn fd_word(fd: c_int, set: *mut libc::fd_set) -> *mut libc::c_ulong {
     .cast()
 }
 
-pub unsafe extern "C" fn bionic_fd_set_chk_ffi(fd: c_int, set: *mut libc::fd_set, set_size: usize) {
+pub unsafe extern "sysv64" fn bionic_fd_set_chk_ffi(
+    fd: c_int,
+    set: *mut libc::fd_set,
+    set_size: usize,
+) {
     if !valid_fd_set(fd, set, set_size) {
         return;
     }
@@ -202,7 +213,11 @@ pub unsafe extern "C" fn bionic_fd_set_chk_ffi(fd: c_int, set: *mut libc::fd_set
     *word |= bit;
 }
 
-pub unsafe extern "C" fn bionic_fd_clr_chk_ffi(fd: c_int, set: *mut libc::fd_set, set_size: usize) {
+pub unsafe extern "sysv64" fn bionic_fd_clr_chk_ffi(
+    fd: c_int,
+    set: *mut libc::fd_set,
+    set_size: usize,
+) {
     if !valid_fd_set(fd, set, set_size) {
         return;
     }
@@ -211,7 +226,7 @@ pub unsafe extern "C" fn bionic_fd_clr_chk_ffi(fd: c_int, set: *mut libc::fd_set
     *word &= !bit;
 }
 
-pub unsafe extern "C" fn bionic_fd_isset_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_fd_isset_chk_ffi(
     fd: c_int,
     set: *mut libc::fd_set,
     set_size: usize,
@@ -224,17 +239,17 @@ pub unsafe extern "C" fn bionic_fd_isset_chk_ffi(
     c_int::from(*word & bit != 0)
 }
 
-pub unsafe extern "C" fn bionic_vsprintf_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_vsprintf_chk_ffi(
     destination: *mut c_char,
     _flags: c_int,
     destination_size: usize,
     format: *const c_char,
     arguments: VaList,
 ) -> c_int {
-    bionic_stdio::call_vsnprintf(destination, destination_size, format, arguments)
+    call_vsnprintf(destination, destination_size, format, arguments)
 }
 
-pub unsafe extern "C" fn bionic_vsnprintf_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_vsnprintf_chk_ffi(
     destination: *mut c_char,
     count: usize,
     _flags: c_int,
@@ -242,7 +257,7 @@ pub unsafe extern "C" fn bionic_vsnprintf_chk_ffi(
     format: *const c_char,
     arguments: VaList,
 ) -> c_int {
-    bionic_stdio::call_vsnprintf(destination, count.min(destination_size), format, arguments)
+    call_vsnprintf(destination, count.min(destination_size), format, arguments)
 }
 
 #[cfg(test)]

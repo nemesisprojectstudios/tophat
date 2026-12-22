@@ -910,9 +910,6 @@ impl Files {
     }
 
     pub fn roblox_file() -> PathBuf {
-        if cfg!(windows) {
-            return crate::windows_client::settings_file();
-        }
         let environment = &crate::runtime::ProcessEnvironment;
         let paths = crate::runtime::paths::RuntimePaths::from_environment(environment, None);
         roblox_settings::file_in(&paths.android_data_root)

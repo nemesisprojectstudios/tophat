@@ -81,7 +81,7 @@ pub fn start(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
         Some(getter) => {
             // The handle is returned through a slot, which is never given back.
             let slot = Box::leak(Box::new(0usize)) as *mut usize;
-            let acquire: unsafe extern "C" fn(*mut usize) -> *mut usize =
+            let acquire: unsafe extern "sysv64" fn(*mut usize) -> *mut usize =
                 unsafe { std::mem::transmute(getter) };
             unsafe { acquire(slot) };
         }

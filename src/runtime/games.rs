@@ -205,11 +205,11 @@ struct Calls {
     jni: JniRuntime,
     class: Object,
     asset_path: String,
-    set_background: unsafe extern "C" fn(Env, Object, u8, Object),
-    start: unsafe extern "C" fn(Env, Object, Object) -> i32,
-    update_surface: unsafe extern "C" fn(Env, Object, Object, Object, Object),
-    pause: unsafe extern "C" fn(Env, Object),
-    leave: unsafe extern "C" fn(Env, Object),
+    set_background: unsafe extern "sysv64" fn(Env, Object, u8, Object),
+    start: unsafe extern "sysv64" fn(Env, Object, Object) -> i32,
+    update_surface: unsafe extern "sysv64" fn(Env, Object, Object, Object, Object),
+    pause: unsafe extern "sysv64" fn(Env, Object),
+    leave: unsafe extern "sysv64" fn(Env, Object),
 }
 
 // The Java objects are never freed, and each call attaches its own thread.
@@ -234,10 +234,10 @@ impl Calls {
                 }
             }};
         }
-        type SetBackground = unsafe extern "C" fn(Env, Object, u8, Object);
-        type Start = unsafe extern "C" fn(Env, Object, Object) -> i32;
-        type Update = unsafe extern "C" fn(Env, Object, Object, Object, Object);
-        type Simple = unsafe extern "C" fn(Env, Object);
+        type SetBackground = unsafe extern "sysv64" fn(Env, Object, u8, Object);
+        type Start = unsafe extern "sysv64" fn(Env, Object, Object) -> i32;
+        type Update = unsafe extern "sysv64" fn(Env, Object, Object, Object, Object);
+        type Simple = unsafe extern "sysv64" fn(Env, Object);
         let set_background = entry!("setTaskSchedulerBackgroundMode");
         let start = entry!("nativeAppBridgeV2StartGameWithParam");
         let update = entry!("nativeAppBridgeV2UpdateSurfaceGameWithPlatformParams");
@@ -611,8 +611,9 @@ mod tests {
 
     #[test]
     fn roblox_logs_a_broken_connection_with_a_format() {
-        let print: unsafe extern "C" fn(i32, *const c_char, *const c_char, ...) -> i32 =
-            crate::runtime::android_stub::__android_log_print;
+        let print: unsafe extern "sysv64" fn(i32, *const c_char, *const c_char, ...) -> i32 = unsafe {
+            std::mem::transmute(crate::runtime::android_stub::__android_log_print as *const ())
+        };
         let (tag, format) = (c"rbx".as_ptr(), c"%s: %d".as_ptr());
         let reason = c"Disconnect reason received".as_ptr();
         unsafe { print(4, tag, format, reason, 277i32) };

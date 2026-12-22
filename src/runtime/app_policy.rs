@@ -6,6 +6,8 @@
 //! The app's scripts read a policy that depends on the platform. Without a
 //! change they get the one for phones.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::path::Path;
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 use std::sync::OnceLock;

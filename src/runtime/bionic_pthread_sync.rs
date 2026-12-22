@@ -2,8 +2,8 @@
 
 //! Bionic futex-backed mutex and condition-variable ABI.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(windows)]
+use super::winlibc as libc;
 use super::bionic_pthread::current_tid as tid;
 use super::errno;
 use super::vulkan_slow::{wait, wakes, Work};
@@ -131,12 +131,12 @@ unsafe fn futex(
 ) -> c_int {
     libc::syscall(
         libc::SYS_futex,
-        address,
-        operation,
-        value,
-        timeout,
-        ptr::null::<c_void>(),
-        bitset,
+        address as usize,
+        operation as usize,
+        value as usize,
+        timeout as usize,
+        0_usize,
+        bitset as usize,
     ) as c_int
 }
 
@@ -323,7 +323,7 @@ fn mutex_kind_from_attr(attr: *const i64) -> i32 {
     }
 }
 
-pub unsafe extern "C" fn bionic_pthread_mutexattr_init_ffi(attr: *mut i64) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_mutexattr_init_ffi(attr: *mut i64) -> c_int {
     if invalid(attr.cast()) {
         return libc::EINVAL;
     }
@@ -331,7 +331,7 @@ pub unsafe extern "C" fn bionic_pthread_mutexattr_init_ffi(attr: *mut i64) -> c_
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_mutexattr_destroy_ffi(attr: *mut i64) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_mutexattr_destroy_ffi(attr: *mut i64) -> c_int {
     if invalid(attr.cast()) {
         return libc::EINVAL;
     }
@@ -339,7 +339,7 @@ pub unsafe extern "C" fn bionic_pthread_mutexattr_destroy_ffi(attr: *mut i64) ->
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_mutexattr_settype_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_mutexattr_settype_ffi(
     attr: *mut i64,
     kind: c_int,
 ) -> c_int {
@@ -350,7 +350,7 @@ pub unsafe extern "C" fn bionic_pthread_mutexattr_settype_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_mutex_init_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_mutex_init_ffi(
     mutex: *mut c_void,
     attr: *const i64,
 ) -> c_int {
@@ -373,7 +373,7 @@ pub unsafe extern "C" fn bionic_pthread_mutex_init_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_mutex_destroy_ffi(mutex: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_mutex_destroy_ffi(mutex: *mut c_void) -> c_int {
     if invalid(mutex) {
         return if mutex.is_null() { libc::EINVAL } else { 0 };
     }
@@ -395,7 +395,7 @@ pub unsafe extern "C" fn bionic_pthread_mutex_destroy_ffi(mutex: *mut c_void) ->
     }
 }
 
-pub unsafe extern "C" fn bionic_pthread_mutex_lock_ffi(mutex: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_mutex_lock_ffi(mutex: *mut c_void) -> c_int {
     if invalid(mutex) {
         return if mutex.is_null() { libc::EINVAL } else { 0 };
     }
@@ -415,7 +415,7 @@ pub unsafe extern "C" fn bionic_pthread_mutex_lock_ffi(mutex: *mut c_void) -> c_
     }
 }
 
-pub unsafe extern "C" fn bionic_pthread_mutex_trylock_ffi(mutex: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_mutex_trylock_ffi(mutex: *mut c_void) -> c_int {
     if invalid(mutex) {
         return if mutex.is_null() { libc::EINVAL } else { 0 };
     }
@@ -435,7 +435,7 @@ pub unsafe extern "C" fn bionic_pthread_mutex_trylock_ffi(mutex: *mut c_void) ->
     }
 }
 
-pub unsafe extern "C" fn bionic_pthread_mutex_unlock_ffi(mutex: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_mutex_unlock_ffi(mutex: *mut c_void) -> c_int {
     if invalid(mutex) {
         return 0;
     }
@@ -531,7 +531,7 @@ unsafe fn cond_timedwait(
     result
 }
 
-pub unsafe extern "C" fn bionic_pthread_condattr_init_ffi(attr: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_condattr_init_ffi(attr: *mut c_void) -> c_int {
     if invalid(attr) {
         return libc::EINVAL;
     }
@@ -539,7 +539,7 @@ pub unsafe extern "C" fn bionic_pthread_condattr_init_ffi(attr: *mut c_void) -> 
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_condattr_destroy_ffi(attr: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_condattr_destroy_ffi(attr: *mut c_void) -> c_int {
     if invalid(attr) {
         return libc::EINVAL;
     }
@@ -548,7 +548,7 @@ pub unsafe extern "C" fn bionic_pthread_condattr_destroy_ffi(attr: *mut c_void) 
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_condattr_setclock_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_condattr_setclock_ffi(
     attr: *mut c_void,
     clock: libc::clockid_t,
 ) -> c_int {
@@ -560,7 +560,7 @@ pub unsafe extern "C" fn bionic_pthread_condattr_setclock_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_cond_init_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_cond_init_ffi(
     cond: *mut c_void,
     attr: *const c_void,
 ) -> c_int {
@@ -580,7 +580,7 @@ pub unsafe extern "C" fn bionic_pthread_cond_init_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_cond_destroy_ffi(cond: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_cond_destroy_ffi(cond: *mut c_void) -> c_int {
     if invalid(cond) {
         return if cond.is_null() { libc::EINVAL } else { 0 };
     }
@@ -588,21 +588,21 @@ pub unsafe extern "C" fn bionic_pthread_cond_destroy_ffi(cond: *mut c_void) -> c
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_cond_signal_ffi(cond: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_cond_signal_ffi(cond: *mut c_void) -> c_int {
     if invalid(cond) {
         return if cond.is_null() { libc::EINVAL } else { 0 };
     }
     cond_pulse(cond, 1)
 }
 
-pub unsafe extern "C" fn bionic_pthread_cond_broadcast_ffi(cond: *mut c_void) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_cond_broadcast_ffi(cond: *mut c_void) -> c_int {
     if invalid(cond) {
         return if cond.is_null() { libc::EINVAL } else { 0 };
     }
     cond_pulse(cond, c_int::MAX)
 }
 
-pub unsafe extern "C" fn bionic_pthread_cond_wait_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_cond_wait_ffi(
     cond: *mut c_void,
     mutex: *mut c_void,
 ) -> c_int {
@@ -612,7 +612,7 @@ pub unsafe extern "C" fn bionic_pthread_cond_wait_ffi(
     cond_timedwait(cond, mutex, false, ptr::null())
 }
 
-pub unsafe extern "C" fn bionic_pthread_cond_timedwait_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_cond_timedwait_ffi(
     cond: *mut c_void,
     mutex: *mut c_void,
     deadline: *const libc::timespec,
