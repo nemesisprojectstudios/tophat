@@ -243,7 +243,9 @@ pub fn run(
         gamepads.serve(Instant::now(), focused, input.roblox_mut());
         input.apply_text_commands();
         web_pages::serve(Instant::now());
-        let app_missed_resize = games.serve()?;
+        if games.serve()? {
+            calls.restart_app(session.asset_path, session.app_params)?;
+        }
         input.set_playing(games.is_playing());
         if phase.update(games.is_playing(), vulkan::frame_count(), Instant::now()) {
             stats.restart();
@@ -275,7 +277,7 @@ pub fn run(
             vulkan_text::show((!picture.is_empty()).then_some(picture));
         }
         let resized = resizes.changed(display_size::window_size(), Instant::now());
-        if app_missed_resize || (resized && !games.resize()?) {
+        if resized && !games.resize()? {
             calls.update_surface(session.asset_path)?;
         }
     }
