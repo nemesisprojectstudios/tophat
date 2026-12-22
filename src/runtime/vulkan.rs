@@ -816,7 +816,7 @@ unsafe extern "system" fn queue_present(
         }
     }
     if result == vk::Result::SUCCESS && FRAMES.fetch_add(1, Ordering::Relaxed) == 0 {
-        info("First frame presented");
+        crate::startup::reached(crate::startup::Step::FirstFrame);
     }
     result
 }

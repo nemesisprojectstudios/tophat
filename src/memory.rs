@@ -303,6 +303,21 @@ fn memory_now() -> String {
     format!("working set {} MB", working_set_mb())
 }
 
+/// Hands back what Roblox freed, on a thread of its own. Takes about 14 ms, so it
+/// is not for the middle of a game.
+#[cfg(target_os = "linux")]
+pub fn release_after_loading() {
+    std::thread::spawn(|| {
+        let before = working_set_mb();
+        release_unused_memory();
+        let after = working_set_mb();
+        logger::info(&format!(
+            "Memory: released {} MB, {after} MB in use",
+            before.saturating_sub(after)
+        ));
+    });
+}
+
 /// First trim shortly after the window and its graphics come up: loading
 /// the graphics driver touches memory nothing touches again. Runs on a
 /// thread of its own so the first frame never waits for it. On Linux the

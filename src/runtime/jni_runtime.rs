@@ -3594,6 +3594,9 @@ fn dispatch_method(
             {
                 super::web_pages::notified(&kind, &data);
                 super::session::notified(&kind);
+                if kind == "HOME_PAGE_INTERACTIVE" {
+                    crate::startup::reached(crate::startup::Step::Menu);
+                }
             }
             return JValue::zero();
         }

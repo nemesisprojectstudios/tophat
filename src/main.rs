@@ -73,6 +73,8 @@ mod runtime;
 #[allow(dead_code)]
 mod state;
 
+#[cfg(target_os = "linux")]
+mod startup;
 mod status;
 mod ui;
 mod updates;

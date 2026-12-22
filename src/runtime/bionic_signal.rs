@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn mask_conversion_round_trips_all_64_signals() {
         unsafe {
-            let guest = u64::MAX & !((1_u64 << 31) | (1_u64 << 32));
+            let guest = !((1_u64 << 31) | (1_u64 << 32));
             let mut host: HostSigSet = std::mem::zeroed();
             guest_mask_to_host(guest, &mut host);
             assert_eq!(host_mask_to_guest(&host), guest);

@@ -475,6 +475,20 @@ const LINUX: &[Section] = &[
                 "true",
             ),
             setting(
+                "Replace textures (experimental)",
+                "Uses the pictures in Tophat's textures folder. docs/textures.md explains how.",
+                Place::Tophat("assets.texture_overrides"),
+                ON_OFF,
+                "false",
+            ),
+            setting(
+                "Save textures (experimental)",
+                "Writes Roblox's textures to textures/saved, to find the ones to replace. Slower.",
+                Place::Tophat("assets.save_textures"),
+                ON_OFF,
+                "false",
+            ),
+            setting(
                 "Roblox theme",
                 "",
                 Place::Tophat("appearance.theme"),
