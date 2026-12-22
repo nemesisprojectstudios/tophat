@@ -1227,6 +1227,15 @@ fn real_main() -> Result<(), String> {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    if std::env::args().nth(1).as_deref() == Some(runtime::web_window::ARGUMENT) {
+        if let Err(error) = runtime::web_window::run() {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // allocator settings must land before anything allocates much
     memory::tune_allocator();
 

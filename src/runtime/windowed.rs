@@ -13,7 +13,7 @@ use super::guest::{GuestLibrary, MainThread, NativeCalls};
 use super::input::{GuestInput, Input};
 use super::text_overlay::TextOverlay;
 use super::window::GameWindow;
-use super::{vulkan, vulkan_text};
+use super::{vulkan, vulkan_text, web_pages};
 
 // Roblox posts main-thread work without any signal to wait for, so it has to be
 // polled. The default 50 us timer slack would stretch every rest by half.
@@ -147,6 +147,7 @@ pub fn run(
             input.handle(event);
         }
         input.apply_text_commands();
+        web_pages::serve(Instant::now());
         window.set_mouse_locked(input.update_lock(Instant::now()), input.position());
         window.set_text_area(input.text_area());
         if let Some(editor) = input.changed_editor(Instant::now()) {

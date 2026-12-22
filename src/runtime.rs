@@ -127,6 +127,12 @@ pub mod vulkan;
 pub mod vulkan_etc2;
 #[cfg(target_os = "linux")]
 pub mod vulkan_text;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod web_pages;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod web_protocol;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod web_window;
 #[cfg(target_os = "linux")]
 pub mod window;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

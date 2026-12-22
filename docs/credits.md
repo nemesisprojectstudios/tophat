@@ -51,6 +51,7 @@ dependency tree:
 | ETC2/EAC texture emulation | `src/runtime/vulkan_etc2.rs`; the GLSL shader in `src/runtime/shaders/` is ported from Nightcap and committed with its compiled SPIR-V |
 | SDL3 input, utf8proc | `winit` events, `arboard` for the clipboard and `unicode-segmentation` for characters and words |
 | SDL3_ttf, fontconfig (typed text) | `epaint`, already used by egui, with the fonts in the Roblox payload; the GLSL shaders in `src/runtime/shaders/text.*` are original and committed with their compiled SPIR-V |
+| WebKitGTK 6.0 (kept) | No Rust web engine can show Roblox's captchas. `src/runtime/web_window.rs` opens `libwebkitgtk-6.0.so.4` at run time in its own process; nothing links to it, and only web pages need it |
 | EGL/GLES/OpenSL ES | fail-closed Rust stubs until a real backend is composed; no native graphics/audio dependency |
 
 All crates are pure Rust (flate2 uses the `rust_backend` miniz_oxide
