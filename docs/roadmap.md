@@ -226,8 +226,8 @@ Ruststrap wherever possible.
   and captcha pages open through `src/runtime/web_pages.rs`. The session is
   kept between launches by `src/runtime/session.rs`. The real payload is pending.
 - [ ] Sound (`src/runtime/audio.rs`): FMOD's output through PulseAudio or
-  PipeWire. Works with a stand-in library; the real payload, the microphone and
-  voice chat are pending.
+  PipeWire. Game sound works with the real payload; voice chat
+  (`src/runtime/voice_chat.rs`) works with a stand-in library.
 - [ ] Games (`src/runtime/games.rs`): joining from Roblox's app, web pages and
   links, switching, resizing and leaving. Works with a stand-in library; the
   real payload is pending.
