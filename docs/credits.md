@@ -101,6 +101,14 @@ JNI native/invocation slot ordering and C layouts. Nightcap's bundled Oracle
 code is linked or redistributed here. That header is distributed under GPL-2.0
 with Oracle's Classpath exception (see Nightcap's `third_party/jni/LICENSE`).
 
+## Server locations
+
+`config/roblox_compatibility.json` is Nightcap's list of supported Roblox
+versions. `src/runtime/server_info.rs` downloads the lists of server locations
+by [Nightcap](https://github.com/CoderDayton/nightcap) and
+[Maneetbal](https://github.com/Maneetbal/roblox-server-locations) at run time;
+Tophat does not contain them.
+
 ## Bionic ELF loading reference
 
 `src/runtime/elf_loader.rs` and `src/runtime/elf_mapper.rs` are Rust

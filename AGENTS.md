@@ -97,6 +97,7 @@ relicense them):
 | `src/progress.rs` | `src/progress.rs` | shared progress slot |
 | `src/http.rs` | `src/http.rs` | one shared agent + streaming MD5 |
 | `src/gamejoin.rs` | `src/gamejoin.rs` | launch-URI parsing/translation |
+| `src/roblox_settings.rs` | from `src/gbs.rs` | Roblox's settings file, edited as text |
 | `src/yamlcfg.rs` | from `src/mocktail.rs` | comment-preserving YAML scalar editor |
 
 When a milestone needs a capability Ruststrap already has (fast flags,

@@ -43,6 +43,7 @@ mod gamejoin;
 #[allow(dead_code)]
 mod http;
 
+mod install;
 mod integrity;
 #[allow(dead_code)]
 mod lock;
@@ -58,6 +59,9 @@ mod payload;
 #[allow(dead_code)]
 mod progress;
 mod provider;
+#[allow(dead_code)]
+mod roblox_settings;
+mod settings;
 
 mod runtime;
 #[allow(dead_code)]
@@ -326,6 +330,9 @@ fn game_settings() -> runtime::windowed::Settings {
     runtime::windowed::Settings {
         close_on_leave: enabled("window.close_on_leave"),
         shows_frame_rate: enabled("overlay.fps"),
+        shows_ping: enabled("overlay.ping"),
+        shows_place: enabled("overlay.location"),
+        rejoins: enabled("games.auto_rejoin"),
         system_cursor: enabled("input.system_cursor"),
         stick_deadzone: deadzone.map_or(runtime::gamepads::DEFAULT_STICK_DEADZONE, |percent| {
             f32::from(percent) / 100.0
@@ -351,6 +358,7 @@ fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
         width: size("window.width", 1280),
         height: size("window.height", 720),
         high_dpi: enabled("window.high_dpi"),
+        raw_mouse: enabled("input.raw_mouse"),
         pacing: runtime::vulkan::Pacing::from_config(
             yamlcfg::get(&text, "graphics.vsync").as_deref(),
             yamlcfg::get(&text, "graphics.frame_rate_limit").as_deref(),
@@ -413,6 +421,7 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
         let policy = yamlcfg::get(&config::load_text(), "performance.gamemode");
         runtime::discord::start();
         let game_mode = runtime::game_mode::start(policy.as_deref());
+        runtime::performance::limit_memory();
         let session = runtime::windowed::Session {
             elf: &elf,
             asset_path: &asset_path,
@@ -639,25 +648,10 @@ fn cmd_provider(args: &[String]) -> Result<(), String> {
                 version_code: parse_code(args.get(3))?,
                 error: String::new(),
             };
-            let validate = |result: &provider::ProviderDownloadResult| -> String {
-                let Some(archive) = result.archives.first() else {
-                    return "no archive to verify".to_string();
-                };
-                match apksig::verify_apk(archive) {
-                    Ok(hashes) => match apksig::is_trusted(&hashes) {
-                        Ok(true) => String::new(),
-                        Ok(false) => {
-                            format!("APK signer is not a pinned Roblox certificate: {hashes:?}")
-                        }
-                        Err(error) => error,
-                    },
-                    Err(error) => error,
-                }
-            };
             let result = provider::ApkPureProvider::download_verified(
                 &version,
                 std::path::Path::new(dir),
-                Some(&validate),
+                Some(&install::reject_archive),
             );
             if !result.is_ok() {
                 return Err(result.error);

@@ -473,7 +473,12 @@ impl GuestLibrary {
     ) -> Result<i32, String> {
         super::android_assets::configure(
             std::path::Path::new(asset_path),
-            std::env::var_os("TOPHAT_ASSET_OVERLAY_DIR").map(Into::into),
+            std::env::var_os("TOPHAT_ASSET_OVERLAY_DIR")
+                .filter(|_| {
+                    let config = crate::config::load_text();
+                    crate::yamlcfg::get(&config, "assets.overlay").as_deref() != Some("false")
+                })
+                .map(Into::into),
         );
         let mut steps = StepTimer::new();
         self.call_set_asset_path(elf, asset_path)?;

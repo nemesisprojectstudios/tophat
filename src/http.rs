@@ -266,6 +266,10 @@ impl Http {
     /// the provider tries the next candidate URL instead of retrying.
     pub fn download_capped(&self, url: &str, dest: &Path, max_bytes: u64) -> Result<(), String> {
         let response = self.agent.get(url).call().map_err(|e| e.to_string())?;
+        let length = response
+            .header("Content-Length")
+            .and_then(|length| length.parse().ok())
+            .unwrap_or(0);
         let mut reader = response.into_reader();
         let mut file =
             std::fs::File::create(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
@@ -283,6 +287,7 @@ impl Http {
                 return Err(format!("download from {url} exceeds {max_bytes} bytes"));
             }
             file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            crate::progress::set_counted("Downloading", total, length);
         }
         file.flush().ok();
         logger::info(&format!("Downloaded {url} ({total} bytes)"));

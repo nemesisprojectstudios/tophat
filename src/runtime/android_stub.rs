@@ -233,7 +233,11 @@ unsafe fn observe_log(text: *const c_char) {
     }
     let text = std::ffi::CStr::from_ptr(text).to_string_lossy();
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-    super::fullscreen::observe_log(&text);
+    {
+        super::fullscreen::observe_log(&text);
+        super::server_info::observe_log(&text);
+        super::games::observe_log(&text);
+    }
     if *SHOWN.get_or_init(|| std::env::var_os("TOPHAT_ROBLOX_LOG").is_some()) {
         eprintln!("[roblox] {text}");
     }

@@ -56,9 +56,13 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 41. The frame rate limit follows the display (up to 240) unless `graphics.frame_rate_limit` says otherwise; higher limits and `unlimited` go into Roblox's own settings file. The log tells menus and games apart, with the slowest hundredth of frames, and warns if no picture is drawn for 5 seconds.
 42. F11 and Roblox's own requests (`src/runtime/fullscreen.rs`) switch to fullscreen. The desktop's cursor is hidden once Roblox draws, unless `input.system_cursor` is on. The mouse is only locked in games. Menus are not throttled while idle. Slow startup steps are logged, and `TOPHAT_ROBLOX_LOG=1` prints Roblox's own log to the terminal.
 
+43. `src/ui.rs` installs (`src/install.rs`), updates and starts Roblox and edits every setting. The settings are one table in `src/settings.rs`; add a setting there and it shows up, is searchable and is saved. Edits are applied to what is in the file at that moment. `src/roblox_settings.rs` edits Roblox's own XML file as text and keeps it read-only if it was.
+44. `src/runtime/server_info.rs` shows the server's city and ping. Both start from Roblox's `UDMUX Address` log line. The ping goes to STUN servers next to the game server; ipinfo.io is not used on purpose.
+45. `input.raw_mouse`, `performance.multithreaded_rendering`, `performance.memory_limit_mb` and `assets.overlay` work as in Nightcap. `games.auto_rejoin` is from Ruststrap, but does not rejoin after kicks, moderation or idling.
+
 ## Validation of this change
 
-- 323 unit tests pass, including race tests that hung on the previous code.
+- 339 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -86,6 +90,8 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - The browser service was checked with a stand-in library and a local HTTPS server: opening, a foreign address, a script and its answer, changes and closing. Resolving friend and share links was only unit-tested, because it needs a signed-in Roblox user.
 - ETC2: 1,200 subresources of random blocks in all ten formats matched Nightcap's CPU decoder exactly (odd sizes, mips, layers, padded rows, secondary and resubmitted command buffers, both copy and submit variants). Vulkan's validation layer reported nothing about the emulation.
 - BC textures: the same 1,200 subresources of random blocks, sampled through the driver, came within 28.9 dB (RGB), 25.2 dB (cutout) and 25.7 dB (RGBA) of Nightcap's CPU decoder, which matches Nightcap's published figures; EAC reached 37.2 dB. The quick encoder loses under 1 dB, and no cutout edge changed. Random noise is the worst case. Speed on real GPUs is unmeasured.
+- Real Roblox 2.749.1427 also runs in the cloud container with Mesa's software driver, if a throwaway build reports it as a discrete GPU; Roblox refuses CPU devices. It got to its first screen, obeyed a `FramerateCap` written by Tophat (20 gave 18.9 frames per second) and left the settings file alone on exit.
+- The window was checked on X11 with screenshots: every page, editing, undo, search, saving, the question when closing, starting Roblox, and a failed download. A whole installation was not, because the container's network needs a proxy. The city and the frame rate were checked with a stand-in library; ping and rejoining only by unit tests.
 
 ## Remaining increments
 
@@ -103,10 +109,9 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - Web pages: buying Robux and a proxy are not handled. The page after a failed load is WebKit's own.
 - First run on an RTX 2060 (Hyprland, 240 Hz, commit `56cce50`): sign-in, saved session, joining a game, sound and leaving worked. Menus loaded slowly, typed text did not reach text boxes, and the menus froze after a game. Items 39 to 41 are meant for the slow menus and the freeze, which was not reproduced here. The cause of the text box problem is not known; the log now says `Roblox answered to the text box` if Roblox takes part.
 - Second run there (`4d0083b`): 235 frames per second in a game. Menus drew 27 per second before the game and 12 after it, when they did not react any more. Item 42 is meant for that, but the cause is not confirmed. Startup took 9 seconds until the first frame. An unreadable overlay at the top left is unexplained.
-- `overlay.ping` and `overlay.location` do nothing yet. Haptics exist only for VR in Nightcap.
+- Haptics exist only for VR in Nightcap.
 - Text drawing has no fallback fonts beyond Roblox's own, its emoji and egui's, so some scripts show boxes.
-- Input still missing: touch, input-method preview text and `input.raw_mouse`.
-- The desktop cursor stays visible unless the mouse is locked. Nightcap hides it because Roblox draws its own; decide after the live test.
+- Input still missing: touch and input-method preview text.
 - On X11, synthetic wheel clicks and locked movement arrived twice from winit. Check with a real mouse.
 - The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.
 - Copying an ETC2 image to a buffer is skipped with a warning, and ETC2 copies to or from other formats are not translated. Nightcap handles both.

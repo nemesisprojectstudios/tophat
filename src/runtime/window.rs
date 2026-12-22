@@ -37,6 +37,8 @@ pub struct Options {
     pub width: u32,
     pub height: u32,
     pub high_dpi: bool,
+    /// Turns the camera by what the mouse reports, whatever the display's scale.
+    pub raw_mouse: bool,
     pub pacing: Pacing,
 }
 
@@ -241,9 +243,12 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let (true, DeviceEvent::MouseMotion { delta }) = (self.mouse_locked, event) {
-            let scale = self.surface.as_ref().map_or(1.0, |surface| {
-                self.render_scale() * surface.window.scale_factor() as f32
-            });
+            let scale = match &self.surface {
+                Some(surface) if !self.options.raw_mouse => {
+                    self.render_scale() * surface.window.scale_factor() as f32
+                }
+                _ => 1.0,
+            };
             self.events.push(InputEvent::Motion(
                 delta.0 as f32 * scale,
                 delta.1 as f32 * scale,

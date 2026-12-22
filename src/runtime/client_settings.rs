@@ -51,7 +51,7 @@ fn setting_count(json: &str) -> Option<usize> {
 }
 
 /// Writes the whole file, private to the user, or leaves the old one.
-pub(super) fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

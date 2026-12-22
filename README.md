@@ -30,6 +30,10 @@ Ruststrap's foundation code.
 
 ```
 src/
+  ui.rs        the window: install, play and edit settings
+  settings.rs  table of all settings and the files they live in
+  roblox_settings.rs  editor for Roblox's own settings file (from Ruststrap)
+  install.rs   downloads, checks and activates Roblox for the window
   main.rs      CLI for payload, inspection and runtime commands
   elfid.rs     pure-Rust ELF identity and dynamic-table inspection
   android_reloc.rs  MIT-licensed Android APS2 relocation decoder
@@ -53,6 +57,11 @@ AGENTS.md      instructions for AI coding agents (binding)
   release.yml  tag pushes build all platforms; -experimental tags are
                pre-releases
 ```
+
+## Using it
+
+Run `tophat` without arguments. The window installs Roblox, starts it and
+changes all settings.
 
 ## Building
 

@@ -15,7 +15,9 @@ use super::guest::{GuestLibrary, MainThread};
 use super::input::{GuestInput, Input};
 use super::text_overlay::TextOverlay;
 use super::window::GameWindow;
-use super::{app_policy, fullscreen, performance, vulkan, vulkan_etc2, vulkan_text, web_pages};
+use super::{
+    app_policy, fullscreen, performance, server_info, vulkan, vulkan_etc2, vulkan_text, web_pages,
+};
 
 // Roblox posts main-thread work without any signal to wait for, so it has to be
 // polled. The default 50 us timer slack would stretch every rest by half.
@@ -25,6 +27,8 @@ const TIMER_SLACK_NANOS: libc::c_ulong = 10_000;
 // had already read, which do not wake it.
 const EVENT_INTERVAL: Duration = Duration::from_millis(4);
 const STUCK: Duration = Duration::from_secs(5);
+/// How long the server's place is shown after joining.
+const PLACE_NOTICE: Duration = Duration::from_secs(8);
 const STARTUP_STACK: usize = 64 * 1024 * 1024;
 // Leaving a game waits for its server.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -113,6 +117,9 @@ impl Phase {
         if is_game != self.is_game {
             self.report(frames, now);
             app_policy::set_in_game(is_game);
+            if !is_game {
+                server_info::left();
+            }
             *self = Phase::new(is_game);
         } else if frames != self.seen {
             if self.is_stuck {
@@ -144,6 +151,10 @@ impl Phase {
 pub struct Settings {
     pub close_on_leave: bool,
     pub shows_frame_rate: bool,
+    pub shows_ping: bool,
+    pub shows_place: bool,
+    /// Joins again after the connection to a game was lost.
+    pub rejoins: bool,
     /// Keeps the desktop's cursor over Roblox's own.
     pub system_cursor: bool,
     /// How far a controller's stick moves before it counts, from 0 to 1.
@@ -189,7 +200,13 @@ pub fn run(
     let calls = guest.native_calls(session.elf)?;
     let env = calls.attach()?;
     let roblox_input = GuestInput::new(guest, session.elf, env)?;
-    let mut games = Games::new(guest, session.elf, session.asset_path)?;
+    let mut games = Games::new(
+        guest,
+        session.elf,
+        session.asset_path,
+        session.settings.rejoins,
+    )?;
+    server_info::start(session.settings.shows_place, session.settings.shows_ping);
     let main_thread = MainThread::new(window.refresh_rate());
     if let Some(rate) = window.refresh_rate() {
         performance::set_display_rate(rate);
@@ -241,9 +258,13 @@ pub fn run(
     let mut gamepads = Gamepads::new(session.settings.stick_deadzone);
     let mut overlay = TextOverlay::new(std::path::Path::new(session.asset_path));
     let (mut text, mut counted) = (Vec::new(), Vec::new());
-    let mut counter = session
-        .settings
-        .shows_frame_rate
+    let Settings {
+        shows_frame_rate,
+        shows_ping,
+        shows_place,
+        ..
+    } = session.settings;
+    let mut counter = (shows_frame_rate || shows_ping || shows_place)
         .then(|| FrameCounter::new(vulkan::frame_count(), Instant::now()));
     let mut phase = Phase::new(false);
     while turn(window)? {
@@ -279,8 +300,17 @@ pub fn run(
             .as_mut()
             .and_then(|counter| counter.update(vulkan::frame_count(), Instant::now()))
         {
-            let height = display_size::window_size().height as f32;
-            counted = overlay.draw_counter(format!("{rate} FPS"), height);
+            let size = display_size::window_size();
+            let frames = shows_frame_rate.then(|| format!("{rate} FPS"));
+            let ping = server_info::ping()
+                .filter(|_| shows_ping)
+                .map(|ping| format!("{ping} ms"));
+            let line = frames.into_iter().chain(ping).collect::<Vec<_>>();
+            counted = overlay.draw_counter(line.join("   "), size);
+            let place = server_info::new_place(PLACE_NOTICE).filter(|_| shows_place);
+            if let Some(place) = place {
+                counted.extend(overlay.draw_notice(format!("Server: {place}"), size));
+            }
             picture_changed = true;
         }
         if picture_changed {

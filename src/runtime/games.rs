@@ -12,6 +12,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use super::discord;
 use super::guest::GuestLibrary;
@@ -37,6 +38,12 @@ static LAST_FROM_BUS: Mutex<String> = Mutex::new(String::new());
 /// Set when a request arrives or Roblox is back in its app.
 static NEWS: AtomicBool = AtomicBool::new(false);
 static RETURNED: AtomicBool = AtomicBool::new(false);
+static DISCONNECTED: AtomicBool = AtomicBool::new(false);
+// Ruststrap's (and Froststrap's) limits.
+const REJOIN_DELAY: Duration = Duration::from_secs(3);
+const MAXIMUM_REJOINS: u32 = 3;
+/// A game that ran this long counts as joined, so it may be rejoined again.
+const STABLE: Duration = Duration::from_secs(120);
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value
@@ -98,6 +105,24 @@ fn request_linked() {
 pub fn returned_to_app() {
     RETURNED.store(true, Ordering::Release);
     NEWS.store(true, Ordering::Release);
+}
+
+/// Whether Roblox logged a connection that broke by itself. Kicks, moderation,
+/// idling and joining elsewhere are meant to end the game.
+fn is_disconnect(message: &str) -> bool {
+    if message.contains("ID_CONNECTION_LOST") {
+        return true;
+    }
+    let reason = message
+        .split_once("Disconnect reason received: ")
+        .and_then(|(_, reason)| reason.trim().parse::<u32>().ok());
+    matches!(reason, Some(259..=262 | 274 | 277 | 279))
+}
+
+pub fn observe_log(message: &str) {
+    if is_disconnect(message) {
+        DISCONNECTED.store(true, Ordering::Release);
+    }
 }
 
 /// How the game is joined, as numbered by the Android app.
@@ -286,10 +311,61 @@ pub struct Games {
     resized: bool,
     /// A game was left and none was asked for since.
     has_ended: bool,
+    rejoins: Option<Rejoins>,
+}
+
+/// Joins the last game again after its connection broke.
+#[derive(Default)]
+struct Rejoins {
+    last: Option<RobloxExperienceLaunchRequest>,
+    joined: Option<Instant>,
+    due: Option<Instant>,
+    count: u32,
+}
+
+impl Rejoins {
+    fn joined(&mut self, request: &RobloxExperienceLaunchRequest, now: Instant) {
+        if self
+            .last
+            .as_ref()
+            .is_none_or(|last| last.place_id != request.place_id)
+        {
+            self.count = 0;
+        }
+        self.last = Some(request.clone());
+        self.joined = Some(now);
+        self.due = None;
+    }
+
+    fn disconnected(&mut self, now: Instant) {
+        if self
+            .joined
+            .is_some_and(|joined| now.duration_since(joined) >= STABLE)
+        {
+            self.count = 0;
+        }
+        if self.due.is_none() && self.count < MAXIMUM_REJOINS {
+            self.due = Some(now + REJOIN_DELAY);
+        }
+    }
+
+    fn take(&mut self, now: Instant) -> Option<RobloxExperienceLaunchRequest> {
+        self.due.take_if(|due| now >= *due)?;
+        self.count += 1;
+        let mut request = self.last.clone()?;
+        // That server may be gone.
+        request.game_instance_id.clear();
+        Some(request)
+    }
 }
 
 impl Games {
-    pub fn new(guest: &GuestLibrary, elf: &ElfFile, asset_path: &str) -> Result<Games, String> {
+    pub fn new(
+        guest: &GuestLibrary,
+        elf: &ElfFile,
+        asset_path: &str,
+        rejoins: bool,
+    ) -> Result<Games, String> {
         Ok(Games {
             calls: Calls::find(guest, elf, asset_path)?.map(Arc::new),
             state: State::App,
@@ -297,6 +373,7 @@ impl Games {
             place: 0,
             resized: false,
             has_ended: false,
+            rejoins: rejoins.then(Rejoins::default),
         })
     }
 
@@ -306,6 +383,27 @@ impl Games {
 
     pub fn is_playing(&self) -> bool {
         matches!(self.state, State::Playing)
+    }
+
+    fn rejoin(&mut self) {
+        let is_playing = self.is_playing();
+        let Some(rejoins) = &mut self.rejoins else {
+            return;
+        };
+        let now = Instant::now();
+        if DISCONNECTED.swap(false, Ordering::AcqRel) && is_playing {
+            rejoins.disconnected(now);
+        }
+        if !is_playing {
+            rejoins.due = None;
+        } else if let Some(next) = rejoins.take(now) {
+            info(&format!(
+                "The connection was lost; rejoining ({} of {MAXIMUM_REJOINS})",
+                rejoins.count
+            ));
+            self.active.clear();
+            request(next);
+        }
     }
 
     fn start(
@@ -345,6 +443,7 @@ impl Games {
     /// Moves between Roblox's app and its games, on the main thread. Returns
     /// true once the app is back and may have missed a resize.
     pub fn serve(&mut self) -> Result<bool, String> {
+        self.rejoin();
         let is_done = match &self.state {
             State::Working(_, thread) if !thread.is_finished() => return Ok(false),
             State::Working(..) => true,
@@ -409,6 +508,9 @@ impl Games {
         }
         self.has_ended = false;
         info(&format!("Joining place {}", next.place_id));
+        if let Some(rejoins) = &mut self.rejoins {
+            rejoins.joined(&next, Instant::now());
+        }
         self.active = next.canonical_json.clone();
         self.place = next.place_id;
         discord::set(discord::Status::Joining);
@@ -438,6 +540,44 @@ impl Games {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_broken_connection_rejoins() {
+        let received = |reason| format!("[FLog::Network] Disconnect reason received: {reason}");
+        assert!(is_disconnect(&received(277)));
+        assert!(!is_disconnect(&received(267)));
+        assert!(!is_disconnect("[FLog::Network] Joining"));
+        assert!(is_disconnect("Lost connection to x: ID_CONNECTION_LOST"));
+    }
+
+    #[test]
+    fn rejoining_stops_after_three_quick_failures() {
+        let start = Instant::now();
+        let mut now = start;
+        let mut rejoins = Rejoins::default();
+        let mut request = RobloxExperienceLaunchRequest {
+            place_id: 7,
+            game_instance_id: "gone".to_string(),
+            ..Default::default()
+        };
+        rejoins.joined(&request, now);
+        for _ in 0..MAXIMUM_REJOINS {
+            rejoins.disconnected(now);
+            assert!(rejoins.take(now).is_none());
+            now += REJOIN_DELAY;
+            request = rejoins.take(now).unwrap();
+            assert_eq!(
+                (request.place_id, request.game_instance_id.as_str()),
+                (7, "")
+            );
+            rejoins.joined(&request, now);
+        }
+        rejoins.disconnected(now);
+        assert!(rejoins.take(now + REJOIN_DELAY).is_none());
+        now += STABLE;
+        rejoins.disconnected(now);
+        assert!(rejoins.take(now + REJOIN_DELAY).is_some());
+    }
 
     #[test]
     fn the_join_type_follows_the_most_specific_field() {
