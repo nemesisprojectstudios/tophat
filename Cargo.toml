@@ -46,6 +46,12 @@ mimalloc = "0.1"
 libmimalloc-sys = { version = "0.1", features = ["extended"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Copy and paste in Roblox's text boxes. A desktop without the data-control
+# protocol falls back to XWayland.
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# Characters and words as users see them, for cursor movement. Already in the
+# lock tree through egui.
+unicode-segmentation = "1"
 # The game window. winit is already in the lock tree through eframe.
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
 # Vulkan types only (src/runtime/vulkan.rs). The host loader is opened at run

@@ -10,6 +10,7 @@ use crate::logger::{info, warn};
 
 use super::display_size::{self, DisplaySize};
 use super::guest::{GuestLibrary, MainThread, NativeCalls};
+use super::input::{GuestInput, Input};
 use super::vulkan;
 use super::window::GameWindow;
 
@@ -94,6 +95,7 @@ pub fn run(
     ));
     let calls = guest.native_calls(session.elf)?;
     let env = calls.attach()?;
+    let roblox_input = GuestInput::new(guest, session.elf, env)?;
     let main_thread = MainThread::new(window.refresh_rate());
     let started_size = display_size::window_size();
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS) };
@@ -135,7 +137,16 @@ pub fn run(
     info("Roblox startup finished; close the window to quit");
 
     let mut resizes = SettledSize::new(started_size);
+    // Clicks made while Roblox was starting were not meant for it.
+    window.take_events();
+    let mut input = Input::new(roblox_input, window.has_focus());
     while turn(window)? {
+        for event in window.take_events() {
+            input.handle(event);
+        }
+        input.apply_text_commands();
+        window.set_mouse_locked(input.update_lock(Instant::now()), input.position());
+        window.set_text_area(input.text_area());
         if resizes.changed(display_size::window_size(), Instant::now()) {
             calls.update_surface(session.asset_path)?;
         }

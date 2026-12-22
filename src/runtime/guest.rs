@@ -524,14 +524,7 @@ impl GuestLibrary {
 
     /// Entry points the main thread calls while another thread owns the guest.
     pub fn native_calls(&self, elf: &ElfFile) -> Result<NativeCalls, String> {
-        let find = |name: &str| -> Result<Option<u64>, String> {
-            let symbol = format!("{NATIVE_GL_PREFIX}{name}");
-            let address = self.resolve_symbol(elf, &symbol)?;
-            if let Some(address) = address {
-                self.ensure_callable(address)?;
-            }
-            Ok(address)
-        };
+        let find = |name: &str| self.entry_point(elf, &format!("{NATIVE_GL_PREFIX}{name}"));
         Ok(NativeCalls {
             jni: self.jni.clone(),
             class: self.class(NATIVE_GL_CLASS)?,
@@ -542,6 +535,15 @@ impl GuestLibrary {
             destroy: find("nativeAppBridgeV2DestroyApp")?,
             update_surface: find("nativeAppBridgeV2UpdateSurfaceAppWithPlatformParams")?,
         })
+    }
+
+    /// The checked address of an exported function, or none if Roblox lacks it.
+    pub fn entry_point(&self, elf: &ElfFile, symbol: &str) -> Result<Option<u64>, String> {
+        let address = self.resolve_symbol(elf, symbol)?;
+        if let Some(address) = address {
+            self.ensure_callable(address)?;
+        }
+        Ok(address)
     }
 
     pub fn class(&self, name: &str) -> Result<*mut c_void, String> {

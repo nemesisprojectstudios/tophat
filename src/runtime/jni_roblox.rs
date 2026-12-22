@@ -21,7 +21,7 @@ fn result_type(signature: &str) -> Option<&str> {
     Some(&signature[end + 1..])
 }
 
-fn string_argument(vm: &Vm, args: *const JValue) -> Option<String> {
+pub(super) fn string_argument(vm: &Vm, args: *const JValue) -> Option<String> {
     if args.is_null() {
         return None;
     }
@@ -39,7 +39,7 @@ fn object_argument(args: *const JValue) -> Option<u64> {
     Some(unsafe { (*args).l as u64 })
 }
 
-fn receiver_class(vm: &Vm, receiver: u64) -> Option<String> {
+pub(super) fn receiver_class(vm: &Vm, receiver: u64) -> Option<String> {
     let class = vm.object_class(receiver)?;
     Some(vm.class_name(class)?.to_string())
 }

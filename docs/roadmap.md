@@ -214,6 +214,10 @@ Ruststrap wherever possible.
   policy and resizes. ETC2/EAC textures are decoded by a compute shader
   (`src/runtime/vulkan_etc2.rs`). Works with a stand-in library on a software
   driver. The real login screen renders on an Intel GPU; NVIDIA is pending.
+- [ ] Input (`src/runtime/input.rs`, `src/runtime/text_editor.rs`,
+  `src/runtime/jni_text_box.rs`): mouse, keyboard, mouse lock, text boxes and
+  the clipboard. Works with a stand-in library on X11; the real payload, the
+  on-screen text, touch and gamepads are pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without

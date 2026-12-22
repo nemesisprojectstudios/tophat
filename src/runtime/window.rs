@@ -11,20 +11,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{
+    DeviceEvent, DeviceId, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key as WinitKey, ModifiersState};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+use winit::platform::scancode::PhysicalKeyExtScancode;
 use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesExtWayland};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 use super::display_size::{self, DisplaySize};
+use super::input::{InputEvent, Key};
 use super::vulkan::{self, Pacing};
 use crate::logger::{info, warn};
 
 // Compositors can report tiny sizes while minimizing, and Roblox derives
 // zero-sized textures from them. Nightcap keeps the last usable size too.
 const MINIMUM: (u32, u32) = (160, 120);
+// Wayland compositors count ten units of touchpad scrolling as one wheel notch.
+const TOUCHPAD_PIXELS_PER_NOTCH: f64 = 10.0;
 
 pub struct Options {
     pub width: u32,
@@ -45,6 +52,10 @@ struct App {
     surface: Option<Surface>,
     error: Option<String>,
     close_requested: bool,
+    events: Vec<InputEvent>,
+    modifiers: ModifiersState,
+    mouse_locked: bool,
+    text_area: Option<[f32; 4]>,
 }
 
 /// Pixels Roblox renders. Without high DPI, Wayland scales the window's logical
@@ -128,6 +139,79 @@ impl App {
     }
 }
 
+/// Roblox's number for a mouse button.
+fn button_number(button: MouseButton) -> Option<i32> {
+    Some(match button {
+        MouseButton::Left => 0,
+        MouseButton::Right => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Back => 7,
+        MouseButton::Forward => 15,
+        MouseButton::Other(_) => return None,
+    })
+}
+
+impl App {
+    /// Roblox's pixels per window pixel.
+    fn render_scale(&self) -> f32 {
+        let width = self
+            .surface
+            .as_ref()
+            .map_or(0, |surface| surface.window.inner_size().width);
+        display_size::window_size().width as f32 / width.max(1) as f32
+    }
+
+    fn key(&self, event: &KeyEvent) -> Option<InputEvent> {
+        Some(InputEvent::Key(Key {
+            scan_code: event.physical_key.to_scancode()?,
+            pressed: event.state.is_pressed(),
+            repeat: event.repeat,
+            control: self.modifiers.control_key(),
+            shift: self.modifiers.shift_key(),
+            alt: self.modifiers.alt_key(),
+            letter: match &event.logical_key {
+                WinitKey::Character(text) => text.chars().next().map(|c| c.to_ascii_lowercase()),
+                _ => None,
+            },
+            text: event.text.as_ref().map(ToString::to_string),
+        }))
+    }
+
+    fn input_event(&self, event: &WindowEvent) -> Option<InputEvent> {
+        Some(match event {
+            WindowEvent::Focused(focused) => InputEvent::Focus(*focused),
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = self.render_scale();
+                let size = display_size::window_size();
+                InputEvent::Pointer(
+                    (position.x as f32 * scale).clamp(0.0, (size.width - 1) as f32),
+                    (position.y as f32 * scale).clamp(0.0, (size.height - 1) as f32),
+                )
+            }
+            WindowEvent::MouseInput { state, button, .. } => InputEvent::Button {
+                button: button_number(*button)?,
+                pressed: state.is_pressed(),
+            },
+            WindowEvent::MouseWheel { delta, .. } => InputEvent::Wheel(match delta {
+                MouseScrollDelta::LineDelta(_, lines) => *lines,
+                MouseScrollDelta::PixelDelta(position) => {
+                    let scale = self.surface.as_ref()?.window.scale_factor();
+                    (position.y / scale / TOUCHPAD_PIXELS_PER_NOTCH) as f32
+                }
+            }),
+            // Keys that were already down when the window gained focus.
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: true,
+                ..
+            } if event.state.is_pressed() => return None,
+            WindowEvent::KeyboardInput { event, .. } => self.key(event)?,
+            WindowEvent::Ime(Ime::Commit(text)) => InputEvent::Text(text.clone()),
+            _ => return None,
+        })
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.surface.is_some() {
@@ -142,8 +226,22 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let (true, DeviceEvent::MouseMotion { delta }) = (self.mouse_locked, event) {
+            let scale = self.surface.as_ref().map_or(1.0, |surface| {
+                self.render_scale() * surface.window.scale_factor() as f32
+            });
+            self.events.push(InputEvent::Motion(
+                delta.0 as f32 * scale,
+                delta.1 as f32 * scale,
+            ));
+        }
+    }
+
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.events.extend(self.input_event(&event));
         match event {
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::CloseRequested | WindowEvent::Destroyed => self.close_requested = true,
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.update_size(),
             WindowEvent::RedrawRequested => {
@@ -174,6 +272,10 @@ impl GameWindow {
                 surface: None,
                 error: None,
                 close_requested: false,
+                events: Vec::new(),
+                modifiers: ModifiersState::empty(),
+                mouse_locked: false,
+                text_area: None,
             },
         };
         window.pump();
@@ -227,6 +329,67 @@ impl GameWindow {
             tv_nsec: timeout.subsec_nanos() as libc::c_long,
         };
         unsafe { libc::ppoll(&mut descriptor, 1, &timeout, std::ptr::null()) > 0 }
+    }
+
+    /// Input since the last call.
+    pub fn take_events(&mut self) -> Vec<InputEvent> {
+        std::mem::take(&mut self.app.events)
+    }
+
+    pub fn has_focus(&self) -> bool {
+        self.app
+            .surface
+            .as_ref()
+            .is_some_and(|surface| surface.window.has_focus())
+    }
+
+    /// Locks the mouse for camera control. Once unlocked, the pointer returns
+    /// to `position`, where Roblox still believes it is.
+    pub fn set_mouse_locked(&mut self, locked: bool, position: Option<(f32, f32)>) {
+        if locked == self.app.mouse_locked {
+            return;
+        }
+        let scale = self.app.render_scale();
+        let Some(surface) = &self.app.surface else {
+            return;
+        };
+        let window = &surface.window;
+        if locked {
+            // X11 cannot hold the pointer still, only keep it inside.
+            let grabbed = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+            if let Err(error) = grabbed {
+                warn(&format!("Cannot lock the mouse: {error}"));
+            }
+        } else {
+            if let Some((x, y)) = position {
+                let _ = window.set_cursor_position(PhysicalPosition::new(x / scale, y / scale));
+            }
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+        }
+        window.set_cursor_visible(!locked);
+        self.app.mouse_locked = locked;
+    }
+
+    /// Turns the input method on while a text box has focus.
+    pub fn set_text_area(&mut self, area: Option<[f32; 4]>) {
+        if area == self.app.text_area {
+            return;
+        }
+        self.app.text_area = area;
+        let scale = self.app.render_scale();
+        let Some(surface) = &self.app.surface else {
+            return;
+        };
+        surface.window.set_ime_allowed(area.is_some());
+        if let Some(area) = area {
+            let [x, y, width, height] = area.map(|value| value / scale);
+            surface.window.set_ime_cursor_area(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(width, height),
+            );
+        }
     }
 
     pub fn refresh_rate(&self) -> Option<f32> {
