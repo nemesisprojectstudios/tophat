@@ -31,6 +31,14 @@ pub fn installed_version() -> Option<String> {
     Some(current.ok()??.version_name)
 }
 
+/// Roblox's own code, of the active version.
+pub fn library() -> Option<std::path::PathBuf> {
+    let root = payload::default_root();
+    let current = payload::PayloadStore::new(root.clone()).current().ok()??;
+    let folder = root.join("payloads").join(current.payload_id);
+    Some(folder.join("libroblox.so"))
+}
+
 /// The version `install` gets.
 pub fn supported_version() -> Option<String> {
     let document: serde_json::Value = serde_json::from_str(SUPPORTED).ok()?;

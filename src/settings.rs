@@ -695,9 +695,94 @@ pub struct Files {
     edits: BTreeMap<&'static str, String>,
     /// No value removes the flag.
     flag_edits: BTreeMap<String, Option<String>>,
+    /// Changes whenever the flags may have.
+    flag_revision: u64,
 }
 
+impl Setting {
+    /// Its name in a profile. Flags have their own part there.
+    fn id(&self) -> Option<String> {
+        match self.place {
+            Place::Tophat(path) => Some(path.to_string()),
+            Place::Roblox(properties) => {
+                let first = properties.first()?;
+                let axis = first.axis.map_or(String::new(), |axis| format!(".{axis}"));
+                Some(format!("roblox.{}{axis}", first.name))
+            }
+            Place::FlagsOff(_) => None,
+        }
+    }
+
+    fn accepts(&self, value: &str) -> bool {
+        let in_range = |maximum: f64| {
+            let number = value.replace(',', ".").parse::<f64>();
+            number.is_ok_and(|number| (0.0..=maximum).contains(&number))
+        };
+        match self.kind {
+            _ if value == self.default => true,
+            Kind::Switch(on, off) => value == on || value == off,
+            Kind::Choice(options) => options.iter().any(|(_, option)| *option == value),
+            Kind::Slider { maximum, .. } => in_range(maximum),
+            Kind::Number { maximum, zero, .. } => {
+                zero.is_some_and(|(stored, _)| stored == value) || in_range(maximum)
+            }
+        }
+    }
+}
+
+/// Edits of flags, to go back to.
+#[derive(Clone, Default)]
+pub struct FlagEdits(BTreeMap<String, Option<String>>);
+
 impl Files {
+    /// Every setting but the flags, by the names profiles use.
+    pub fn values(&self) -> BTreeMap<String, String> {
+        all()
+            .filter_map(|setting| Some((setting.id()?, self.get(setting))))
+            .collect()
+    }
+
+    /// Takes over what `values` returned once. Returns how many it could not.
+    pub fn set_values(&mut self, values: &BTreeMap<String, String>) -> usize {
+        let mut used = 0;
+        for setting in all() {
+            let value = setting.id().and_then(|id| values.get(&id));
+            if let Some(value) = value.filter(|value| setting.accepts(value)) {
+                self.set(setting, value.clone());
+                used += 1;
+            }
+        }
+        values.len() - used
+    }
+
+    pub fn add_flags(&mut self, flags: &BTreeMap<String, String>, replaces: bool) {
+        if replaces {
+            for name in self
+                .flags()
+                .keys()
+                .filter(|name| !flags.contains_key(*name))
+            {
+                self.set_flag(name, None);
+            }
+        }
+        for (name, value) in flags {
+            self.set_flag(name, Some(value.clone()));
+        }
+    }
+
+    pub fn flag_edits(&self) -> FlagEdits {
+        FlagEdits(self.flag_edits.clone())
+    }
+
+    pub fn flag_revision(&self) -> u64 {
+        self.flag_revision
+    }
+
+    pub fn restore_flags(&mut self, edits: FlagEdits) {
+        self.flag_revision += 1;
+        self.flag_edits = edits.0;
+    }
+
     pub fn roblox_file() -> PathBuf {
         let environment = &crate::runtime::ProcessEnvironment;
         let paths = crate::runtime::paths::RuntimePaths::from_environment(environment, None);
@@ -709,6 +794,7 @@ impl Files {
         self.config = config::load_text();
         self.roblox = roblox_settings::load(&Files::roblox_file())?;
         self.flags = load_flags()?;
+        self.flag_revision += 1;
         Ok(())
     }
 
@@ -771,6 +857,7 @@ impl Files {
     }
 
     pub fn set_flag(&mut self, name: &str, value: Option<String>) {
+        self.flag_revision += 1;
         if value == self.flags.get(name).map(flag_text) {
             self.flag_edits.remove(name);
         } else {
@@ -785,6 +872,7 @@ impl Files {
     pub fn discard(&mut self) {
         self.edits.clear();
         self.flag_edits.clear();
+        self.flag_revision += 1;
     }
 
     /// The three files' new contents.
@@ -897,6 +985,46 @@ mod tests {
         assert_eq!(flags["DFFlagVideoCaptureServiceEnabled"], "False");
         assert_eq!(flags["FFlagMine"], "5");
         assert_eq!(flags.len(), 3);
+    }
+
+    #[test]
+    fn a_profile_brings_every_setting_back() {
+        let mut files = files();
+        let ids: Vec<_> = all().filter_map(Setting::id).collect();
+        let values = files.values();
+        assert_eq!(values.len(), ids.len());
+        assert_eq!(files.set_values(&values), 0);
+        assert_eq!(files.edit_count(), 0);
+
+        let setting = all()
+            .find(|one| matches!((one.kind, one.place), (Kind::Switch(..), Place::Tophat(_))))
+            .unwrap();
+        let Kind::Switch(on, off) = setting.kind else {
+            unreachable!()
+        };
+        let other = if files.get(setting) == on { off } else { on };
+        let mut changed = values.clone();
+        changed.insert(setting.id().unwrap(), other.to_string());
+        changed.insert("not.a.setting".to_string(), "1".to_string());
+        assert_eq!(files.set_values(&changed), 1);
+        assert_eq!(files.get(setting), other);
+        changed.insert(setting.id().unwrap(), "nonsense".to_string());
+        assert_eq!(files.set_values(&changed), 2);
+        assert_eq!(files.get(setting), other);
+    }
+
+    #[test]
+    fn imported_flags_join_or_replace_the_others() {
+        let one = |name: &str| BTreeMap::from([(name.to_string(), "True".to_string())]);
+        let mut files = Files::default();
+        files.add_flags(&one("FFlagA"), false);
+        files.add_flags(&one("FFlagB"), false);
+        assert_eq!(files.flags().len(), 2);
+        let before = files.flag_edits();
+        files.add_flags(&one("FFlagC"), true);
+        assert_eq!(files.flags(), one("FFlagC"));
+        files.restore_flags(before);
+        assert_eq!(files.flags().len(), 2);
     }
 
     #[test]

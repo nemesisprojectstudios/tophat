@@ -33,6 +33,8 @@ src/
   ui.rs        the window: install, play and edit settings
   settings.rs  table of all settings and the files they live in
   roblox_settings.rs  editor for Roblox's own settings file (from Ruststrap)
+  flags.rs            fast flag import, checks and other launchers' files
+  profiles.rs         saved sets of fast flags and settings
   install.rs   downloads, checks and activates Roblox for the window
   main.rs      CLI for payload, inspection and runtime commands
   elfid.rs     pure-Rust ELF identity and dynamic-table inspection

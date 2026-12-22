@@ -38,6 +38,8 @@ mod config;
 mod deployment;
 
 mod elfid;
+
+mod flags;
 #[allow(dead_code)]
 mod gamejoin;
 #[allow(dead_code)]
@@ -56,6 +58,7 @@ mod paths;
 #[allow(dead_code)]
 mod payload;
 
+mod profiles;
 #[allow(dead_code)]
 mod progress;
 mod provider;

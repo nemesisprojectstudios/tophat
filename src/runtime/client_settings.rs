@@ -94,6 +94,14 @@ fn resolve(download: Result<String, String>, cache: &Path) -> String {
     FALLBACK.to_string()
 }
 
+/// Where the last settings are kept.
+pub fn cache_file() -> PathBuf {
+    let paths = RuntimePaths::from_environment(&ProcessEnvironment, None);
+    paths
+        .cache_root
+        .join("clientsettings/GoogleAndroidApp.json")
+}
+
 /// Roblox's settings, downloaded once per launch.
 pub fn current() -> &'static str {
     static CURRENT: OnceLock<String> = OnceLock::new();
@@ -101,11 +109,10 @@ pub fn current() -> &'static str {
         if let Ok(json) = std::env::var("MOCKTAIL_CLIENT_SETTINGS_JSON") {
             return json;
         }
-        let paths = RuntimePaths::from_environment(&ProcessEnvironment, None);
-        let cache = paths
-            .cache_root
-            .join("clientsettings/GoogleAndroidApp.json");
-        resolve(Http::shared().get_string_within(URL, TIMEOUT), &cache)
+        resolve(
+            Http::shared().get_string_within(URL, TIMEOUT),
+            &cache_file(),
+        )
     })
 }
 
