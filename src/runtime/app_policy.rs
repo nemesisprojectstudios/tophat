@@ -44,6 +44,8 @@ fn make_desktop(policy: &mut Map<String, Value>, theme: &str) {
         ("AccountSwitcherEnabled", json!(true)),
         ("ExcludeAccountSwitcher", json!(false)),
         ("ForceTheme", json!(theme)),
+        // Draws the menus at a few frames per second while nobody moves.
+        ("ThrottleFramerate", json!(false)),
     ] {
         policy.insert(name.to_string(), value);
     }

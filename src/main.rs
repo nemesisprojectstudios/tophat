@@ -326,6 +326,7 @@ fn game_settings() -> runtime::windowed::Settings {
     runtime::windowed::Settings {
         close_on_leave: enabled("window.close_on_leave"),
         shows_frame_rate: enabled("overlay.fps"),
+        system_cursor: enabled("input.system_cursor"),
         stick_deadzone: deadzone.map_or(runtime::gamepads::DEFAULT_STICK_DEADZONE, |percent| {
             f32::from(percent) / 100.0
         }),

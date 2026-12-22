@@ -16,11 +16,11 @@ use winit::event::{
     DeviceEvent, DeviceId, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{Key as WinitKey, ModifiersState};
+use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::platform::scancode::PhysicalKeyExtScancode;
 use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesExtWayland};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use super::display_size::{self, DisplaySize};
 use super::input::{InputEvent, Key};
@@ -54,6 +54,7 @@ struct App {
     close_requested: bool,
     events: Vec<InputEvent>,
     modifiers: ModifiersState,
+    cursor_visible: bool,
     mouse_locked: bool,
     text_area: Option<[f32; 4]>,
 }
@@ -177,6 +178,18 @@ impl App {
         }))
     }
 
+    /// Toggles it without a wanted state.
+    fn set_fullscreen(&self, wanted: Option<bool>) {
+        if let Some(surface) = &self.surface {
+            let window = &surface.window;
+            let current = window.fullscreen().is_some();
+            let wanted = wanted.unwrap_or(!current);
+            if wanted != current {
+                window.set_fullscreen(wanted.then_some(Fullscreen::Borderless(None)));
+            }
+        }
+    }
+
     fn input_event(&self, event: &WindowEvent) -> Option<InputEvent> {
         Some(match event {
             WindowEvent::Focused(focused) => InputEvent::Focus(*focused),
@@ -239,6 +252,14 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event {
+            if key.physical_key == PhysicalKey::Code(KeyCode::F11) {
+                if key.state.is_pressed() && !key.repeat {
+                    self.set_fullscreen(None);
+                }
+                return;
+            }
+        }
         self.events.extend(self.input_event(&event));
         match event {
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
@@ -275,6 +296,7 @@ impl GameWindow {
                 events: Vec::new(),
                 modifiers: ModifiersState::empty(),
                 mouse_locked: false,
+                cursor_visible: true,
                 text_area: None,
             },
         };
@@ -368,8 +390,20 @@ impl GameWindow {
             }
             let _ = window.set_cursor_grab(CursorGrabMode::None);
         }
-        window.set_cursor_visible(!locked);
         self.app.mouse_locked = locked;
+    }
+
+    pub fn set_fullscreen(&self, wanted: Option<bool>) {
+        self.app.set_fullscreen(wanted);
+    }
+
+    /// Hides the desktop's cursor, once Roblox draws its own.
+    pub fn set_cursor_visible(&mut self, visible: bool) {
+        if visible != std::mem::replace(&mut self.app.cursor_visible, visible) {
+            if let Some(surface) = &self.app.surface {
+                surface.window.set_cursor_visible(visible);
+            }
+        }
     }
 
     /// Turns the input method on while a text box has focus.

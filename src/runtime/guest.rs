@@ -378,16 +378,14 @@ impl GuestLibrary {
         &self.executable
     }
 
-    /// The library's memory without its code: address, size and whether it is
-    /// writable.
+    /// The library's memory: address, size and whether it is writable.
     pub fn data_segments(&self, elf: &ElfFile) -> Vec<(usize, usize, bool)> {
-        const EXECUTABLE: u32 = 1;
         const WRITABLE: u32 = 2;
         let bias = self.executable.load_bias();
         elf.program_headers()
             .unwrap_or_default()
             .into_iter()
-            .filter(|header| header.segment_type == PT_LOAD && header.flags & EXECUTABLE == 0)
+            .filter(|header| header.segment_type == PT_LOAD && header.memory_size > 0)
             .map(|header| {
                 let start = (bias + header.virtual_address) as usize;
                 let is_writable = header.flags & WRITABLE != 0;
@@ -477,20 +475,30 @@ impl GuestLibrary {
             std::path::Path::new(asset_path),
             std::env::var_os("TOPHAT_ASSET_OVERLAY_DIR").map(Into::into),
         );
+        let mut steps = StepTimer::new();
         self.call_set_asset_path(elf, asset_path)?;
         #[cfg(target_os = "linux")]
         super::startup_bridges::before_global_init(self, elf)?;
+        steps.done("asset path");
         self.call_game_global_init(elf)?;
+        steps.done("global init");
         self.call_update_adapter_init(elf)?;
+        steps.done("adapter init");
         let client_settings_result = self.call_init_client_settings(elf)?;
+        steps.done("client settings");
         #[cfg(target_os = "linux")]
         super::startup_bridges::apply_native_settings(self, elf)?;
+        steps.done("native settings");
         self.call_post_client_settings(elf)?;
+        steps.done("after client settings");
         #[cfg(target_os = "linux")]
         super::startup_bridges::before_app_start(self, elf)?;
+        steps.done("bridges");
         self.call_app_bridge_app_start(elf)?;
+        steps.done("app bridge start");
         let headless = main_thread.is_none();
         self.call_app_bridge_init(elf, asset_path, app_params, headless)?;
+        steps.done("app bridge init");
         #[cfg(target_os = "linux")]
         if let Some(main_thread) = main_thread {
             super::startup_bridges::enter_window(self, elf, main_thread.refresh_rate)?;
@@ -504,8 +512,10 @@ impl GuestLibrary {
                 .set_background(false, "ASMA.start")?;
         }
         self.call_start_app(elf, asset_path, app_params, headless)?;
+        steps.done("app start");
         self.call_start_lua_app(elf)?;
         self.call_send_app_ready(elf)?;
+        steps.done("app ready");
         Ok(client_settings_result)
     }
 
@@ -992,6 +1002,22 @@ impl GuestLibrary {
 impl Drop for GuestLibrary {
     fn drop(&mut self) {
         let _ = self.finalize();
+    }
+}
+
+/// Logs which startup steps are slow.
+struct StepTimer(std::time::Instant);
+
+impl StepTimer {
+    fn new() -> StepTimer {
+        StepTimer(std::time::Instant::now())
+    }
+
+    fn done(&mut self, step: &str) {
+        let took = std::mem::replace(&mut self.0, std::time::Instant::now()).elapsed();
+        if took.as_millis() >= 100 {
+            crate::logger::info(&format!("Startup: {step} took {} ms", took.as_millis()));
+        }
     }
 }
 

@@ -324,7 +324,8 @@ impl<R: Roblox> Input<R> {
             self.dragging = None;
         }
         let drags = self.dragging.is_some() && self.playing && self.editor.is_none();
-        self.locked = self.focused && (self.wants_lock || drags);
+        // The menus never need it, and a lock left from a game would stop them.
+        self.locked = self.focused && self.playing && (self.wants_lock || drags);
         self.locked
     }
 
@@ -337,6 +338,10 @@ impl<R: Roblox> Input<R> {
     }
 
     pub fn set_playing(&mut self, playing: bool) {
+        if self.playing && !playing {
+            self.dragging = None;
+            self.editor_changed |= self.editor.take().is_some();
+        }
         self.playing = playing;
     }
 
@@ -878,6 +883,8 @@ mod tests {
         input.handle(InputEvent::Motion(1.0, 1.0));
         assert_eq!(take(&mut input), ["move (5.0, 6.0) (0.0, 0.0)"]);
         input.roblox.locked = true;
+        assert!(!input.update_lock(Instant::now() + LOCK_INTERVAL));
+        input.set_playing(true);
         assert!(input.update_lock(Instant::now() + LOCK_INTERVAL));
         input.handle(InputEvent::Pointer(50.0, 60.0));
         input.handle(InputEvent::Motion(-3.0, 2.0));

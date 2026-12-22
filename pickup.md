@@ -54,10 +54,11 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 39. `src/runtime/app_policy.rs` gives Roblox's app the desktop policy instead of the phone's and compiles all scripts in the menus, not in games.
 40. `src/runtime/vulkan_keep.rs` keeps the instance, device, surface and swapchain when Roblox destroys them between its app and games, and destroys replaced ones in the background. Textures no longer wait for the BC compressor to compile.
 41. The frame rate limit follows the display (up to 240) unless `graphics.frame_rate_limit` says otherwise; higher limits and `unlimited` go into Roblox's own settings file. The log tells menus and games apart, with the slowest hundredth of frames, and warns if no picture is drawn for 5 seconds.
+42. F11 and Roblox's own requests (`src/runtime/fullscreen.rs`) switch to fullscreen. The desktop's cursor is hidden once Roblox draws, unless `input.system_cursor` is on. The mouse is only locked in games. Menus are not throttled while idle. Slow startup steps are logged, and `TOPHAT_ROBLOX_LOG=1` prints Roblox's own log to the terminal.
 
 ## Validation of this change
 
-- 322 unit tests pass, including race tests that hung on the previous code.
+- 323 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -101,6 +102,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - Java objects and strings are never freed, except the text box descriptions Tophat asks for itself. Measure the growth in a long session.
 - Web pages: buying Robux and a proxy are not handled. The page after a failed load is WebKit's own.
 - First run on an RTX 2060 (Hyprland, 240 Hz, commit `56cce50`): sign-in, saved session, joining a game, sound and leaving worked. Menus loaded slowly, typed text did not reach text boxes, and the menus froze after a game. Items 39 to 41 are meant for the slow menus and the freeze, which was not reproduced here. The cause of the text box problem is not known; the log now says `Roblox answered to the text box` if Roblox takes part.
+- Second run there (`4d0083b`): 235 frames per second in a game. Menus drew 27 per second before the game and 12 after it, when they did not react any more. Item 42 is meant for that, but the cause is not confirmed. Startup took 9 seconds until the first frame. An unreadable overlay at the top left is unexplained.
 - `overlay.ping` and `overlay.location` do nothing yet. Haptics exist only for VR in Nightcap.
 - Text drawing has no fallback fonts beyond Roblox's own, its emoji and egui's, so some scripts show boxes.
 - Input still missing: touch, input-method preview text and `input.raw_mouse`.
