@@ -135,6 +135,8 @@ const HEADSET_NOTE: &str = if cfg!(windows) {
 };
 
 /// On Windows, Roblox's own app draws. Every flag here is on its allowlist.
+const SLOW_CARDS: &str = "For slow graphics cards";
+
 const WINDOWS: &[Section] = &[
     Section {
         title: "Graphics",
@@ -152,7 +154,18 @@ const WINDOWS: &[Section] = &[
         )],
     },
     Section {
-        title: "For slow graphics cards",
+        title: "Performance",
+        groups: &[],
+        settings: &[setting(
+            "Roblox goes first",
+            "Windows gives Roblox the processor before other programs. Helps when others are busy.",
+            Place::Tophat("windows.high_priority"),
+            ON_OFF,
+            "false",
+        )],
+    },
+    Section {
+        title: SLOW_CARDS,
         groups: &[],
         settings: &[
             setting(
@@ -953,6 +966,19 @@ impl Files {
             self.edits.remove(setting.label);
         } else {
             self.edits.insert(setting.label, value);
+        }
+    }
+
+    /// Everything that makes Roblox's own app on Windows draw faster.
+    pub fn set_fastest(&mut self) {
+        let slow_cards = WINDOWS.iter().filter(|section| section.title == SLOW_CARDS);
+        for setting in slow_cards.flat_map(|section| section.settings) {
+            self.set(setting, "true".to_string());
+        }
+        let limit = all().find(|setting| setting.label == "Frame-rate limit");
+        if let Some(limit) = limit {
+            // The most Roblox's own menu offers. It starts at 60.
+            self.set(limit, "240".to_string());
         }
     }
 

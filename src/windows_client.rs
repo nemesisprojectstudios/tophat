@@ -378,9 +378,15 @@ pub fn launch(link: &str) -> Result<(), String> {
     #[cfg(windows)]
     install_web_view(&folder);
     let started = std::time::Instant::now();
-    let status = std::process::Command::new(folder.join(PROGRAM))
-        .arg(argument)
-        .current_dir(&folder)
+    let mut roblox = std::process::Command::new(folder.join(PROGRAM));
+    roblox.arg(argument).current_dir(&folder);
+    #[cfg(windows)]
+    if yamlcfg::get(&config::load_text(), "windows.high_priority").as_deref() == Some("true") {
+        use std::os::windows::process::CommandExt;
+        const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x8000;
+        roblox.creation_flags(ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+    let status = roblox
         .status()
         .map_err(|error| format!("cannot start Roblox: {error}"))?;
     info(&format!(

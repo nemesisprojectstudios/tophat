@@ -1,21 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Finds out what slow frames were spent on: how long Roblox was inside each
-//! kind of Vulkan call that can hold up a frame.
+//! kind of Vulkan call that can hold up a frame, and what its drawing thread
+//! waited for.
 
+use std::collections::BTreeMap;
 use std::ffi::CStr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use ash::vk;
 
+use super::bionic_pthread::current_tid as thread_id;
 use super::vulkan::{cached_host_call, host_function, instance, INSTANCE};
 
 const FLOOR_MICROS: u64 = 4_000;
-const KINDS: usize = 8;
+const LONG_WAIT_NANOS: u64 = 1_000_000;
+const KINDS: usize = 11;
 
 #[derive(Clone, Copy)]
-pub(super) enum Work {
+pub enum Work {
     Shaders,
     Memory,
     Waiting,
@@ -28,6 +35,12 @@ pub(super) enum Work {
     MainGap,
     /// How long the thread that shows pictures was running at all.
     Drawing,
+    /// The drawing thread wanted a lock that another thread held.
+    Locks,
+    /// The drawing thread waited for another thread to finish or give it work.
+    Others,
+    /// The drawing thread could run, but no processor was free for it.
+    Queued,
 }
 
 const NAMES: [&str; KINDS] = [
@@ -39,6 +52,9 @@ const NAMES: [&str; KINDS] = [
     "in the main thread's work",
     "longest wait for the main thread",
     "of processor time on the drawing thread",
+    "of it waiting for locks",
+    "of it waiting for other threads",
+    "of it waiting for a free processor",
 ];
 
 pub(super) struct SlowFrames {
@@ -54,6 +70,66 @@ pub(super) struct SlowFrames {
     usual_micros: AtomicU64,
     /// The drawing thread's processor time at its last frame.
     drawing: AtomicU64,
+    /// The same for its time in the scheduler's queue.
+    queued: AtomicU64,
+    /// The longest wait since the last frame, and the thread that ended it.
+    longest: AtomicU64,
+    longest_waker: AtomicI32,
+    /// How many slow frames each thread's wake-up ended the longest wait of.
+    wakers: Mutex<BTreeMap<String, u32>>,
+}
+
+static DRAWER: AtomicI32 = AtomicI32::new(0);
+/// What the drawing thread waits on right now, and who woke it.
+static AWAITED: AtomicUsize = AtomicUsize::new(0);
+static WAKER: AtomicI32 = AtomicI32::new(0);
+
+/// Runs a wait on `object`, and times it on the drawing thread. Keeps `errno`.
+pub fn wait<T>(object: usize, work: Work, run: impl FnOnce() -> T) -> T {
+    if DRAWER.load(Ordering::Relaxed) != thread_id() {
+        return run();
+    }
+    WAKER.store(0, Ordering::Relaxed);
+    AWAITED.store(object, Ordering::Relaxed);
+    let start = Instant::now();
+    let result = run();
+    let nanos = start.elapsed().as_nanos() as u64;
+    AWAITED.store(0, Ordering::Relaxed);
+    SLOW_FRAMES.current[work as usize].fetch_add(nanos, Ordering::Relaxed);
+    if nanos > SLOW_FRAMES.longest.load(Ordering::Relaxed) {
+        let waker = WAKER.load(Ordering::Relaxed);
+        SLOW_FRAMES.longest.store(nanos, Ordering::Relaxed);
+        SLOW_FRAMES.longest_waker.store(waker, Ordering::Relaxed);
+    }
+    result
+}
+
+/// Call before waking the threads that wait on `object`.
+pub fn wakes(object: usize) {
+    if AWAITED.load(Ordering::Relaxed) == object {
+        WAKER.store(thread_id(), Ordering::Relaxed);
+    }
+}
+
+/// Nanoseconds this thread could have run but did not.
+fn queued_nanos() -> u64 {
+    thread_local!(static STATISTICS: Option<File> = File::open("/proc/thread-self/schedstat").ok());
+    let mut text = [0_u8; 96];
+    let read = STATISTICS.with(|file| file.as_ref()?.read_at(&mut text, 0).ok());
+    std::str::from_utf8(&text[..read.unwrap_or(0)])
+        .ok()
+        .and_then(|text| text.split_whitespace().nth(1)?.parse().ok())
+        .unwrap_or(0)
+}
+
+fn thread_name(thread: i32) -> String {
+    if thread == 0 {
+        return "a timer".to_string();
+    }
+    std::fs::read_to_string(format!("/proc/self/task/{thread}/comm")).map_or_else(
+        |_| "a closed thread".to_string(),
+        |name| name.trim().to_string(),
+    )
 }
 
 pub(super) static SLOW_FRAMES: SlowFrames = SlowFrames::new();
@@ -98,6 +174,10 @@ impl SlowFrames {
             other_count: AtomicU64::new(0),
             usual_micros: AtomicU64::new(0),
             drawing: AtomicU64::new(0),
+            queued: AtomicU64::new(0),
+            longest: AtomicU64::new(0),
+            longest_waker: AtomicI32::new(0),
+            wakers: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -111,15 +191,27 @@ impl SlowFrames {
 
     /// Only the thread that presents calls this.
     pub(super) fn frame(&self, micros: u64) {
-        let now = thread_nanos();
-        let drawn = now.saturating_sub(self.drawing.swap(now, Ordering::Relaxed));
-        // Another thread's clock says nothing about this one.
-        let drawn = if drawn > micros * 1_100 { 0 } else { drawn };
-        self.current[Work::Drawing as usize].store(drawn, Ordering::Relaxed);
-        self.count(micros);
+        DRAWER.store(thread_id(), Ordering::Relaxed);
+        let clocks = [
+            (Work::Drawing, thread_nanos(), &self.drawing),
+            (Work::Queued, queued_nanos(), &self.queued),
+        ];
+        for (work, now, last) in clocks {
+            let nanos = now.saturating_sub(last.swap(now, Ordering::Relaxed));
+            // Another thread's clock says nothing about this one.
+            let nanos = if nanos > micros * 1_100 { 0 } else { nanos };
+            self.current[work as usize].store(nanos, Ordering::Relaxed);
+        }
+        let longest = self.longest.swap(0, Ordering::Relaxed);
+        if self.count(micros) && longest > LONG_WAIT_NANOS {
+            let waker = thread_name(self.longest_waker.load(Ordering::Relaxed));
+            let mut wakers = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+            *wakers.entry(waker).or_default() += 1;
+        }
     }
 
-    fn count(&self, micros: u64) {
+    /// Whether the frame was slow.
+    fn count(&self, micros: u64) -> bool {
         let usual = self.usual_micros.load(Ordering::Relaxed);
         let is_slow = usual != 0 && micros > FLOOR_MICROS.max(usual * 2);
         let totals = if is_slow { &self.slow } else { &self.others };
@@ -138,6 +230,7 @@ impl SlowFrames {
             (usual * 31 + micros) / 32
         };
         self.usual_micros.store(usual, Ordering::Relaxed);
+        is_slow
     }
 
     /// Describes the slow frames since the last call, next to the others.
@@ -150,9 +243,17 @@ impl SlowFrames {
             self.slow.each_ref().map(take),
             self.others.each_ref().map(take),
         );
+        let mut wakers = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut wakers: Vec<_> = std::mem::take(&mut *wakers).into_iter().collect();
         if count == 0 {
             return None;
         }
+        wakers.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let wakers: Vec<String> = wakers
+            .iter()
+            .take(5)
+            .map(|(name, count)| format!("{name} {count}"))
+            .collect();
         let each = |nanos: u64, count: u64| nanos as f64 / 1e6 / count.max(1) as f64;
         let parts: Vec<String> = NAMES
             .iter()
@@ -163,9 +264,14 @@ impl SlowFrames {
             })
             .collect();
         Some(format!(
-            "{count} slow frame(s) took {:.2} ms on average: {}",
+            "{count} slow frame(s) took {:.2} ms on average: {}. Long waits were ended by: {}",
             each(micros * 1000, count),
-            parts.join(", ")
+            parts.join(", "),
+            if wakers.is_empty() {
+                "nothing".to_string()
+            } else {
+                wakers.join(", ")
+            }
         ))
     }
 }
@@ -269,5 +375,23 @@ mod tests {
         let text = frames.take().unwrap();
         assert!(text.starts_with("1 slow frame(s) took 30.00 ms on average: 20.00 ms building"));
         assert!(text.contains("0.00 ms waiting for the graphics card (usually 0.00)"));
+    }
+
+    #[test]
+    fn the_thread_that_ends_a_wait_is_known() {
+        DRAWER.store(thread_id(), Ordering::Relaxed);
+        let object = 0x1000;
+        let waker = wait(object, Work::Locks, || {
+            let other = std::thread::spawn(move || {
+                wakes(object + 8);
+                wakes(object);
+                thread_id()
+            });
+            other.join().unwrap()
+        });
+        assert_eq!(WAKER.load(Ordering::Relaxed), waker);
+        assert_eq!(AWAITED.load(Ordering::Relaxed), 0);
+        assert_eq!(thread_name(0), "a timer");
+        DRAWER.store(0, Ordering::Relaxed);
     }
 }

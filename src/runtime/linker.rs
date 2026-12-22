@@ -651,6 +651,8 @@ impl LinkerRegistry {
         register_pthread!("sem_init", bionic_pthread_primitives::bionic_sem_init_ffi);
         register_pthread!("sem_post", bionic_pthread_primitives::bionic_sem_post_ffi);
         register_pthread!("sem_wait", bionic_pthread_primitives::bionic_sem_wait_ffi);
+        register_pthread!("syscall", bionic_pthread_primitives::bionic_syscall_ffi);
+        register_pthread!("nanosleep", bionic_pthread_primitives::bionic_nanosleep_ffi);
     }
 
     #[cfg(target_os = "linux")]

@@ -557,6 +557,9 @@ impl TophatApp {
             Ok(game) => {
                 self.game = Some(game);
                 self.notice = None;
+                // Roblox can use the room while it is in front.
+                #[cfg(windows)]
+                memory::release_unused_memory();
             }
             Err(error) => self.report(Err(format!("Cannot start Roblox: {error}"))),
         }
@@ -1199,6 +1202,16 @@ impl TophatApp {
                 muted(ui, "How Tophat runs Roblox. Saved in config.yaml.");
                 if alone(ui, |ui| button(ui, "Open folder")).clicked() {
                     open(&paths::get().config_root);
+                }
+                if cfg!(windows) {
+                    ui.add_space(8.0);
+                    muted(
+                        ui,
+                        "Plainest look and up to 240 fps. Press Save and Launch to use it.",
+                    );
+                    if alone(ui, |ui| primary_button(ui, "Set to fastest")).clicked() {
+                        self.files.set_fastest();
+                    }
                 }
                 sections(ui, &mut self.files, settings::TOPHAT, "");
             }
