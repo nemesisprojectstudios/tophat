@@ -276,7 +276,7 @@ scope.
 - [x] Fast flags editor and profiles (`src/ui/flags.rs`, `src/ui/profiles.rs`).
 - [x] Roblox settings editor (`src/roblox_settings.rs`).
 - [x] App menu entry that opens Roblox links on Linux (`src/desktop.rs`).
-- [ ] The same on Windows.
+- [x] The same on Windows, for Roblox's own app (`src/windows_client.rs`).
 
 ## Explicitly out of scope
 

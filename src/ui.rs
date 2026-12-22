@@ -145,7 +145,8 @@ fn style(context: &egui::Context) {
     });
 }
 
-pub fn run() {
+/// Opens the window, and a link in Roblox once that is up to date.
+pub fn run(link: Option<String>) {
     // the graphics driver's set-up peak is handed back while the first
     // frame is still being drawn; see memory.rs
     memory::trim_after_graphics_setup();
@@ -162,7 +163,11 @@ pub fn run() {
         options,
         Box::new(|creation| {
             style(&creation.egui_ctx);
-            Ok(Box::new(TophatApp::new()))
+            let mut app = TophatApp::new();
+            if let Some(link) = link {
+                app.play(&creation.egui_ctx, link);
+            }
+            Ok(Box::new(app))
         }),
     );
     if let Err(e) = result {
@@ -442,6 +447,8 @@ struct TophatApp {
     notice: Option<Notice>,
     installed: Option<String>,
     is_installing: bool,
+    /// A link to open once the installation is done; empty opens the home page.
+    queued: Option<String>,
     game: Option<Child>,
     link: String,
     log: String,
@@ -470,6 +477,7 @@ impl TophatApp {
             notice: None,
             installed: install::installed_version(),
             is_installing: false,
+            queued: None,
             game: None,
             link: String::new(),
             log: String::new(),
@@ -507,13 +515,26 @@ impl TophatApp {
         self.finish_rename();
         let result = self.files.save();
         let is_saved = result.is_ok();
-        let done = if self.game.is_some() {
+        let done = if self.game.is_some() && cfg!(windows) {
+            "Saved. Changes apply when Roblox starts again."
+        } else if self.game.is_some() {
             "Saved. The overlay changes now, the rest when Roblox starts again."
         } else {
             "Saved."
         };
         self.report(result.map(|()| Some(done)));
         is_saved
+    }
+
+    /// Starts Roblox. On Windows it updates first, as Roblox's servers only
+    /// accept the newest version.
+    fn play(&mut self, context: &egui::Context, link: String) {
+        if cfg!(windows) {
+            self.queued = Some(link);
+            self.install(context);
+        } else {
+            self.launch(&link);
+        }
     }
 
     fn launch(&mut self, link: &str) {
@@ -625,9 +646,11 @@ impl TophatApp {
                     self.is_installing = false;
                     self.installed = install::installed_version();
                     let done = result.map(|version| format!("Installed Roblox {version}."));
-                    match done {
-                        Ok(done) => self.report(Ok(Some(&done))),
-                        Err(error) => {
+                    let queued = self.queued.take();
+                    match (done, queued) {
+                        (Ok(_), Some(link)) => self.launch(&link),
+                        (Ok(done), None) => self.report(Ok(Some(&done))),
+                        (Err(error), _) => {
                             self.report(Err(format!("Cannot install Roblox: {error}")));
                         }
                     }
@@ -738,6 +761,28 @@ impl TophatApp {
 
     fn menu_entry(&mut self, ui: &mut Ui) {
         ui.add_space(24.0);
+        if cfg!(windows) {
+            ui.label(RichText::new("Roblox links").size(18.0));
+            let (text, name) = if self.is_in_menu {
+                ("Roblox links open with Tophat.", "Undo")
+            } else {
+                (
+                    "Starts Tophat when you press Play on Roblox's website.",
+                    "Open links with Tophat",
+                )
+            };
+            ui.label(text);
+            if alone(ui, |ui| button(ui, name)).clicked() {
+                let result = if self.is_in_menu {
+                    desktop::remove()
+                } else {
+                    desktop::add().map(|_| ())
+                };
+                self.report(result.map(|()| Some("Done.")));
+                self.is_in_menu = desktop::is_added();
+            }
+            return;
+        }
         ui.label(RichText::new("App menu and links").size(18.0));
         if self.is_in_menu {
             ui.label("Tophat is in your app menu and opens Roblox links.");
@@ -762,19 +807,30 @@ impl TophatApp {
     fn play_page(&mut self, ui: &mut Ui) {
         ui.heading("Play Roblox");
         ui.add_space(8.0);
-        let supported = install::supported_version().unwrap_or_default();
         let installed = self.installed.clone();
+        // Windows updates by itself when Roblox starts.
+        let supported = if cfg!(windows) {
+            installed.clone()
+        } else {
+            install::supported_version()
+        };
+        let supported = supported.unwrap_or_default();
         if self.is_installing {
             self.install_progress(ui);
         } else if let Some(version) = &installed {
             if self.game.is_some() {
                 ui.label("Roblox is running.");
-                muted(ui, "The overlay follows your changes at once. Other settings apply the next time it starts.");
+                let text = if cfg!(windows) {
+                    "Changed settings apply the next time it starts."
+                } else {
+                    "The overlay follows your changes at once. Other settings apply the next time it starts."
+                };
+                muted(ui, text);
             } else {
                 ui.label(format!("Version {version} is installed."));
                 ui.add_space(8.0);
                 if alone(ui, |ui| primary_button(ui, "Play")).clicked() {
-                    self.launch("");
+                    self.play(ui.ctx(), String::new());
                 }
                 ui.add_space(24.0);
                 let label = ui.label("Open a game link");
@@ -790,7 +846,7 @@ impl TophatApp {
                         .clicked()
                     {
                         let link = self.link.trim().to_string();
-                        self.launch(&link);
+                        self.play(ui.ctx(), link);
                     }
                 });
                 muted(
@@ -807,12 +863,14 @@ impl TophatApp {
             }
         } else {
             ui.label("Roblox is not installed yet.");
-            muted(
-                ui,
+            let text = if cfg!(windows) {
+                "Downloads Roblox's own app, about 250 MB, and keeps it up to date.".to_string()
+            } else {
                 format!(
                     "Downloads version {supported}, about 240 MB, and checks Roblox's signature."
-                ),
-            );
+                )
+            };
+            muted(ui, text);
             ui.add_space(8.0);
             if alone(ui, |ui| primary_button(ui, "Install Roblox")).clicked() {
                 self.install(ui.ctx());
@@ -826,13 +884,17 @@ impl TophatApp {
         if !self.servers.is_empty() && self.game.is_none() && installed.is_some() {
             self.recent_servers(ui);
         }
-        if cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", windows)) {
             self.menu_entry(ui);
         }
         ui.add_space(24.0);
         ui.label(RichText::new("Good to know").size(18.0));
         ui.label("F11 switches fullscreen while playing.");
-        ui.label("Unofficial clients carry some ban risk.");
+        ui.label(if cfg!(windows) {
+            "Roblox's own app only accepts the fast flags on its allowlist."
+        } else {
+            "Unofficial clients carry some ban risk."
+        });
     }
 
     fn install_progress(&self, ui: &mut Ui) {
@@ -940,7 +1002,11 @@ impl TophatApp {
     fn about_page(&self, ui: &mut Ui) {
         ui.heading("About");
         ui.label(format!("Tophat {}", env!("CARGO_PKG_VERSION")));
-        ui.label("Runs Roblox's Android app on Linux. A Rust port of Nightcap, which builds on Mocktail.");
+        ui.label(if cfg!(windows) {
+            "Installs, sets up and starts Roblox's own Windows app."
+        } else {
+            "Runs Roblox's Android app on Linux. A Rust port of Nightcap, which builds on Mocktail."
+        });
         ui.add_space(8.0);
         ui.hyperlink_to(
             "Tophat on GitHub",

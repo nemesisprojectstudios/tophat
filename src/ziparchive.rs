@@ -291,6 +291,7 @@ fn write_entry(
     index: usize,
     destination: &Path,
     maximum: u64,
+    is_synced: bool,
 ) -> Result<(), String> {
     let (crc, expected) = {
         let entry = &archive.entries[index];
@@ -332,7 +333,7 @@ fn write_entry(
         if hasher.finalize() != crc {
             return Err("ZIP entry failed its CRC check".to_string());
         }
-        if !file.sync_all().is_ok() || written != expected {
+        if (is_synced && file.sync_all().is_err()) || written != expected {
             return Err("extracted ZIP entry is truncated".to_string());
         }
         Ok(())
@@ -365,7 +366,7 @@ pub fn extract_zip_entry(
         std::fs::create_dir_all(parent)
             .map_err(|_| "cannot create ZIP extraction directory".to_string())?;
     }
-    write_entry(&mut archive, index, destination, maximum_bytes as u64)
+    write_entry(&mut archive, index, destination, maximum_bytes as u64, true)
 }
 
 /// Extracts every entry under `prefix`, returning the number of files
@@ -423,12 +424,45 @@ pub fn extract_zip_prefix(
                 std::fs::create_dir_all(parent)
                     .map_err(|_| "cannot create extracted ZIP directory".to_string())?;
             }
-            write_entry(&mut archive, index, &output, size)?;
+            write_entry(&mut archive, index, &output, size, true)?;
             total += size;
             files += 1;
         }
     }
     Ok(files)
+}
+
+/// Extracts one of Roblox's Windows packages, whose paths have backslashes.
+/// The files are not flushed to the disk one by one, because there are
+/// thousands.
+pub fn extract_windows_zip(
+    archive_path: &Path,
+    destination: &Path,
+    maximum_total_bytes: u64,
+) -> Result<(), String> {
+    let mut archive = Archive::open(archive_path)?;
+    let mut total = 0u64;
+    for index in 0..archive.entries.len() {
+        let entry = &archive.entries[index];
+        let name = entry.name.replace('\\', "/");
+        let name = name.trim_start_matches('/');
+        if name.is_empty() || name.ends_with('/') {
+            continue;
+        }
+        let size = entry.uncompressed_size;
+        total = total.saturating_add(size);
+        let is_unsafe = !is_safe_archive_path(name) || name.contains(':');
+        if is_unsafe || entry.is_symbolic_link() || total > maximum_total_bytes {
+            return Err(format!("unsafe or oversized file {name}"));
+        }
+        let output = destination.join(name);
+        if let Some(parent) = output.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("{}: {error}", parent.display()))?;
+        }
+        write_entry(&mut archive, index, &output, size, false)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

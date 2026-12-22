@@ -79,7 +79,15 @@ struct Load {
 fn look(status: Status) -> (&'static str, Color32, &'static str) {
     match status {
         Status::Invalid(reason) => ("[ ! ]", ERROR, reason),
-        Status::Unknown => ("[ ? ]", WARNING, "Roblox has no flag with this name"),
+        Status::Unknown => (
+            "[ ? ]",
+            WARNING,
+            if cfg!(windows) {
+                "Roblox does not list this flag"
+            } else {
+                "Roblox has no flag with this name"
+            },
+        ),
         // `paint_mark` draws the check, which not every font has.
         Status::Allowlisted => ("[    ]", ACCENT_TEXT, "On Roblox's allowlist"),
         Status::Plain => ("", TEXT, ""),
@@ -145,7 +153,14 @@ impl TophatApp {
         let (sender, context) = (self.sender.clone(), context.clone());
         std::thread::spawn(move || {
             let published = crate::runtime::client_settings::cache_file();
-            let known = Known::load(&published, crate::install::library().as_deref());
+            // Roblox's Windows program cannot be searched for names.
+            let library = if cfg!(windows) {
+                crate::runtime::client_settings::current();
+                None
+            } else {
+                crate::install::library()
+            };
+            let known = Known::load(&published, library.as_deref());
             let _ = sender.send(Message::Known(known));
             context.request_repaint();
         });
