@@ -8,8 +8,10 @@
 //! All reads are offset-based on the file, so memory use stays flat even for
 //! hundred-MiB shared objects. ELF32/ELF64 and both endiannesses are parsed.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::android_reloc::Relocation;
 
@@ -139,6 +141,14 @@ pub struct ElfFile {
     section_count: usize,
     section_names_index: usize,
     display: String,
+    symbols: OnceLock<Option<SymbolTable>>,
+}
+
+/// All dynamic symbols, read at once. Walking the file for each name took
+/// seconds of every launch.
+struct SymbolTable {
+    symbols: Vec<DynamicSymbol>,
+    by_name: HashMap<String, usize>,
 }
 
 fn dynamic_value(entries: &[DynamicEntry], tag: u64) -> Option<u64> {
@@ -263,6 +273,7 @@ impl ElfFile {
             section_count,
             section_names_index,
             display: display.clone(),
+            symbols: OnceLock::new(),
         };
         if section_offset == 0 || section_entry_size == 0 {
             return Ok(elf);
@@ -718,9 +729,76 @@ impl ElfFile {
             .map_err(|_| "dynamic string is not valid UTF-8".to_string())
     }
 
+    /// None if the table is unbounded or damaged; then each symbol is read on
+    /// its own, which reports what is wrong with it.
+    fn symbol_table(&self) -> Option<&SymbolTable> {
+        self.symbols
+            .get_or_init(|| self.read_symbol_table())
+            .as_ref()
+    }
+
+    fn read_symbol_table(&self) -> Option<SymbolTable> {
+        let count = self.dynamic_symbol_count().ok()??;
+        let symbol_size = if self.is_64 { 24 } else { 16 };
+        let entries = self.dynamic_entries().ok()?;
+        let headers = self.program_headers().ok()?;
+        let string_size = dynamic_value(&entries, DT_STRSZ)?;
+        let is_usual = dynamic_value(&entries, DT_SYMENT).unwrap_or(symbol_size) == symbol_size;
+        if !is_usual
+            || count > MAX_DYNAMIC_SYMBOLS as usize
+            || string_size > MAX_DYNAMIC_STRING_BYTES
+        {
+            return None;
+        }
+        let read = |tag: u64, size: u64| {
+            let offset = file_offset_for_address(&headers, dynamic_value(&entries, tag)?)?;
+            let end = self.file.metadata().ok()?.len();
+            if offset.checked_add(size)? > end {
+                return None;
+            }
+            let mut bytes = vec![0; size as usize];
+            self.read_at(offset, &mut bytes).ok()?;
+            Some(bytes)
+        };
+        let raw = read(DT_SYMTAB, count as u64 * symbol_size)?;
+        let strings = read(DT_STRTAB, string_size)?;
+        let mut symbols = Vec::with_capacity(count);
+        let mut by_name = HashMap::with_capacity(count);
+        for (index, raw) in raw.chunks_exact(symbol_size as usize).enumerate() {
+            let (name_offset, mut symbol) = self.parse_symbol(raw);
+            let name = strings.get(name_offset as usize..)?;
+            let name = &name[..name.iter().position(|byte| *byte == 0)?];
+            symbol.name = std::str::from_utf8(name).ok()?.to_string();
+            by_name.entry(symbol.name.clone()).or_insert(index);
+            symbols.push(symbol);
+        }
+        Some(SymbolTable { symbols, by_name })
+    }
+
+    fn parse_symbol(&self, raw: &[u8]) -> (u32, DynamicSymbol) {
+        let (info, other, section_index, value, size) = if self.is_64 {
+            (raw[4], raw[5], &raw[6..8], &raw[8..16], &raw[16..24])
+        } else {
+            (raw[12], raw[13], &raw[14..16], &raw[4..8], &raw[8..12])
+        };
+        let symbol = DynamicSymbol {
+            name: String::new(),
+            value: self.uint(value),
+            size: self.uint(size),
+            info,
+            other,
+            section_index: self.uint(section_index) as u16,
+        };
+        (self.uint(&raw[0..4]) as u32, symbol)
+    }
+
     /// Find a dynamic symbol by name using a bounded symbol-table walk.
     #[cfg(any(unix, test))]
     pub fn dynamic_symbol_named(&self, name: &str) -> Result<Option<DynamicSymbol>, String> {
+        if let Some(table) = self.symbol_table() {
+            let index = table.by_name.get(name);
+            return Ok(index.map(|index| table.symbols[*index].clone()));
+        }
         let Some(count) = self.dynamic_symbol_count()? else {
             return Err(format!(
                 "{} has no bounded dynamic symbol count",
@@ -741,6 +819,10 @@ impl ElfFile {
 
     /// Read one ELF dynamic symbol and resolve its name through DT_STRTAB.
     pub fn dynamic_symbol(&self, index: u32) -> Result<DynamicSymbol, String> {
+        if let Some(table) = self.symbol_table() {
+            let symbol = table.symbols.get(index as usize).cloned();
+            return symbol.ok_or_else(|| "dynamic symbol index is out of bounds".to_string());
+        }
         let expected_size = if self.is_64 { 24 } else { 16 };
         let entries = self.dynamic_entries()?;
         let address = dynamic_value(&entries, DT_SYMTAB)
@@ -769,33 +851,9 @@ impl ElfFile {
             .ok_or_else(|| "dynamic symbol is not file-backed".to_string())?;
         let mut raw = vec![0u8; expected_size as usize];
         self.read_at(file_offset, &mut raw)?;
-        let (name_offset, info, other, section_index, value, size) = if self.is_64 {
-            (
-                self.uint(&raw[0..4]) as u32,
-                raw[4],
-                raw[5],
-                self.uint(&raw[6..8]) as u16,
-                self.uint(&raw[8..16]),
-                self.uint(&raw[16..24]),
-            )
-        } else {
-            (
-                self.uint(&raw[0..4]) as u32,
-                raw[12],
-                raw[13],
-                self.uint(&raw[14..16]) as u16,
-                self.uint(&raw[4..8]),
-                self.uint(&raw[8..12]),
-            )
-        };
-        Ok(DynamicSymbol {
-            name: self.dynamic_string(name_offset as u64)?,
-            value,
-            size,
-            info,
-            other,
-            section_index,
-        })
+        let (name_offset, mut symbol) = self.parse_symbol(&raw);
+        symbol.name = self.dynamic_string(name_offset as u64)?;
+        Ok(symbol)
     }
 
     fn section_header(&self, index: usize) -> Option<SectionHeader> {

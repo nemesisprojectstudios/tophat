@@ -301,22 +301,23 @@ fn group_row(ui: &mut Ui, files: &mut Files, group: &'static Group) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.set_min_height(34.0);
-        let label = ui.add_sized([104.0, 34.0], |ui: &mut Ui| {
+        let cell = |ui: &mut Ui, width: f32, add: &mut dyn FnMut(&mut Ui) -> egui::Response| {
             let layout = Layout::left_to_right(Align::Center);
-            ui.with_layout(layout, |ui| ui.label(group.label)).inner
-        });
+            let response = ui.allocate_ui_with_layout(egui::vec2(width, 34.0), layout, |ui| {
+                ui.set_min_width(width);
+                add(ui)
+            });
+            response.inner
+        };
+        let label = cell(ui, 96.0, &mut |ui| ui.label(group.label));
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
             for (name, setting) in group.switches {
                 let mut is_on = files.get(setting) == "true";
-                let color = if files.is_edited(setting) {
-                    ACCENT_TEXT
-                } else {
-                    TEXT
-                };
+                let is_edited = files.is_edited(setting);
+                let color = if is_edited { ACCENT_TEXT } else { TEXT };
                 let name = RichText::new(*name).color(color);
-                let switch = ui.checkbox(&mut is_on, name).labelled_by(label.id);
-                if switch.changed() {
+                let switch = cell(ui, 124.0, &mut |ui| ui.checkbox(&mut is_on, name.clone()));
+                if switch.labelled_by(label.id).changed() {
                     files.set(setting, is_on.to_string());
                 }
             }
