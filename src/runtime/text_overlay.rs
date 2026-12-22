@@ -142,45 +142,52 @@ impl TextOverlay {
         (Fonts::new(TextOptions::default(), definitions), scale)
     }
 
-    /// A line on a dark panel, in the window's lower left corner.
-    pub fn draw_counter(&mut self, text: String, window: DisplaySize) -> Vec<Rectangle> {
-        self.draw_label(text, [20.0, window.height as f32 - 42.0, 400.0, 28.0], 0)
+    /// How wide a line of `draw_line` gets.
+    pub fn width(&mut self, text: &str, size: f32) -> f32 {
+        let drawn = self.draw_line(text, [0.0, 0.0, 4096.0, size * 2.0], size, -1, 0);
+        let right = drawn
+            .iter()
+            .map(|part| part.position[0] + part.size[0] as i16)
+            .max();
+        // The space around the letters is part of the layout but not drawn.
+        right.map_or(0.0, |right| (f32::from(right) + size * 0.25).ceil())
     }
 
-    /// A line on a dark panel at the top, below Roblox's own buttons.
-    pub fn draw_notice(&mut self, text: String, window: DisplaySize) -> Vec<Rectangle> {
-        self.draw_label(text, [20.0, 72.0, window.width as f32 - 40.0, 28.0], 2)
-    }
-
-    fn draw_label(&mut self, text: String, area: [f32; 4], alignment: i32) -> Vec<Rectangle> {
+    /// Bold text without a box, at the left (0), right (1) or center (2).
+    pub fn draw_line(
+        &mut self,
+        text: &str,
+        area: [f32; 4],
+        size: f32,
+        color: i32,
+        alignment: i32,
+    ) -> Vec<Rectangle> {
         let text_box = TextBox {
-            text,
+            text: text.to_string(),
             area,
             style: TextStyle {
-                font_size: 24.0,
+                font_size: size,
                 font: 4,
-                color: -1,
+                color,
                 x_alignment: alignment,
                 y_alignment: 1,
                 ..Default::default()
             },
             ..Default::default()
         };
-        let drawn = self.draw_text(&TextEditor::new(text_box), false);
-        let left = drawn.iter().map(|part| part.position[0]).min();
-        let right = drawn
-            .iter()
-            .map(|part| part.position[0] + part.size[0] as i16)
-            .max();
-        let (Some(left), Some(right)) = (left, right) else {
-            return drawn;
-        };
+        self.draw_text(&TextEditor::new(text_box), false)
+    }
+
+    /// A line on a dark panel at the top, below Roblox's own buttons.
+    pub fn draw_notice(&mut self, text: String, window: DisplaySize) -> Vec<Rectangle> {
+        let area = [20.0, 72.0, window.width as f32 - 40.0, 28.0];
+        let width = self.width(&text, 24.0) as i16;
         let panel = Rectangle {
-            position: [left - 10, area[1] as i16 - 4],
-            size: [(right - left + 20) as u16, area[3] as u16 + 8],
+            position: [(window.width as i16 - width) / 2 - 12, area[1] as i16 - 4],
+            size: [width as u16 + 24, area[3] as u16 + 8],
             color: PANEL_COLOR,
         };
-        [&[panel][..], &drawn].concat()
+        [&[panel][..], &self.draw_line(&text, area, 24.0, -1, 2)].concat()
     }
 
     /// The text, selection and cursor of a focused box, in window pixels.

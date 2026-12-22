@@ -17,7 +17,7 @@ use eframe::egui::{
     TextStyle, Ui,
 };
 
-use crate::settings::{self, Files, Kind, Section, Setting};
+use crate::settings::{self, Files, Group, Kind, Section, Setting};
 use crate::{config, install, logger, memory, paths, progress, roblox_settings};
 
 const BACKGROUND: Color32 = Color32::from_rgb(0x19, 0x1a, 0x1b);
@@ -297,6 +297,34 @@ fn setting_row(ui: &mut Ui, files: &mut Files, setting: &'static Setting) {
     }
 }
 
+fn group_row(ui: &mut Ui, files: &mut Files, group: &'static Group) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.set_min_height(34.0);
+        let label = ui.add_sized([104.0, 34.0], |ui: &mut Ui| {
+            let layout = Layout::left_to_right(Align::Center);
+            ui.with_layout(layout, |ui| ui.label(group.label)).inner
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            for (name, setting) in group.switches {
+                let mut is_on = files.get(setting) == "true";
+                let color = if files.is_edited(setting) {
+                    ACCENT_TEXT
+                } else {
+                    TEXT
+                };
+                let name = RichText::new(*name).color(color);
+                let switch = ui.checkbox(&mut is_on, name).labelled_by(label.id);
+                if switch.changed() {
+                    files.set(setting, is_on.to_string());
+                }
+            }
+        });
+    });
+    ui.add_space(8.0);
+}
+
 /// Rows whose name or explanation contains `search`. Returns whether any did.
 fn sections(ui: &mut Ui, files: &mut Files, sections: &'static [Section], search: &str) -> bool {
     let mut has_any = false;
@@ -307,7 +335,12 @@ fn sections(ui: &mut Ui, files: &mut Files, sections: &'static [Section], search
                 .any(|text| text.to_lowercase().contains(search))
         };
         let shown: Vec<_> = section.settings.iter().filter(matches).collect();
-        if shown.is_empty() {
+        let groups = section.groups.iter().filter(|group| {
+            let switches = group.switches.iter().map(|(_, setting)| setting);
+            group.label.to_lowercase().contains(search) || { switches }.any(|one| matches(&one))
+        });
+        let groups: Vec<_> = groups.collect();
+        if shown.is_empty() && groups.is_empty() {
             continue;
         }
         ui.add_space(if has_any { 20.0 } else { 8.0 });
@@ -316,6 +349,12 @@ fn sections(ui: &mut Ui, files: &mut Files, sections: &'static [Section], search
         ui.add_space(2.0);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            for group in groups {
+                let line = Stroke::new(1.0, LINE);
+                let top = ui.cursor().top();
+                ui.painter().hline(ui.max_rect().x_range(), top, line);
+                group_row(ui, files, group);
+            }
             for setting in shown {
                 let line = Stroke::new(1.0, LINE);
                 let top = ui.cursor().top();
@@ -413,7 +452,7 @@ impl TophatApp {
         let result = self.files.save();
         let is_saved = result.is_ok();
         let done = if self.game.is_some() {
-            "Saved. Applies when Roblox starts again."
+            "Saved. The overlay changes now, the rest when Roblox starts again."
         } else {
             "Saved."
         };
@@ -564,7 +603,7 @@ impl TophatApp {
         } else if let Some(version) = &installed {
             if self.game.is_some() {
                 ui.label("Roblox is running.");
-                muted(ui, "Settings you change now apply the next time it starts.");
+                muted(ui, "The overlay follows your changes at once. Other settings apply the next time it starts.");
             } else {
                 ui.label(format!("Version {version} is installed."));
                 ui.add_space(8.0);

@@ -62,9 +62,23 @@ audio:
   input_device: default
 
 overlay:
+  # each number has its own switch, and changes apply while Roblox runs
   fps: false
+  fps_average: false
+  fps_low_1: false
+  fps_low_01: false
+  frame_time: false
+  frame_time_average: false
+  frame_time_low_1: false
+  frame_time_low_01: false
+  graph: false
   ping: false
+  cpu: false
+  ram: false
+  vram: false
   location: false
+  position: bottom-left
+  text_size: 24
 
 assets:
   overlay: true

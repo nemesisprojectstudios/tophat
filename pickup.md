@@ -60,9 +60,11 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 44. `src/runtime/server_info.rs` shows the server's city and ping. Both start from Roblox's `UDMUX Address` log line. The ping goes to STUN servers next to the game server; ipinfo.io is not used on purpose.
 45. `input.raw_mouse`, `performance.multithreaded_rendering`, `performance.memory_limit_mb` and `assets.overlay` work as in Nightcap. `games.auto_rejoin` is from Ruststrap, but does not rejoin after kicks, moderation or idling.
 
+46. `src/runtime/stats_overlay.rs` draws the performance overlay: frame rate and frame time (now, average, 1% low, 0.1% low, each with its own switch), a graph, ping, processor, RAM and video memory. The lows average the slowest hundredth and thousandth of the last 30 seconds. It rereads config.yaml twice a second, so changes apply while Roblox runs.
+
 ## Validation of this change
 
-- 339 unit tests pass, including race tests that hung on the previous code.
+- 340 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -91,7 +93,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - ETC2: 1,200 subresources of random blocks in all ten formats matched Nightcap's CPU decoder exactly (odd sizes, mips, layers, padded rows, secondary and resubmitted command buffers, both copy and submit variants). Vulkan's validation layer reported nothing about the emulation.
 - BC textures: the same 1,200 subresources of random blocks, sampled through the driver, came within 28.9 dB (RGB), 25.2 dB (cutout) and 25.7 dB (RGBA) of Nightcap's CPU decoder, which matches Nightcap's published figures; EAC reached 37.2 dB. The quick encoder loses under 1 dB, and no cutout edge changed. Random noise is the worst case. Speed on real GPUs is unmeasured.
 - Real Roblox 2.749.1427 also runs in the cloud container with Mesa's software driver, if a throwaway build reports it as a discrete GPU; Roblox refuses CPU devices. It got to its first screen, obeyed a `FramerateCap` written by Tophat (20 gave 18.9 frames per second) and left the settings file alone on exit.
-- The window was checked on X11 with screenshots: every page, editing, undo, search, saving, the question when closing, starting Roblox, and a failed download. A whole installation was not, because the container's network needs a proxy. The city and the frame rate were checked with a stand-in library; ping and rejoining only by unit tests.
+- The window was checked on X11 with screenshots: every page, editing, undo, search, saving, the question when closing, starting Roblox, and a failed download. A whole installation was not, because the container's network needs a proxy. The overlay and its live changes were checked on real Roblox in its menus. The city was checked with a stand-in library; ping and rejoining only by unit tests.
 
 ## Remaining increments
 

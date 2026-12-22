@@ -8,7 +8,8 @@ use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -56,6 +57,9 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     ping: None,
 });
 static JOINED: Condvar = Condvar::new();
+static WANTS_PLACE: AtomicBool = AtomicBool::new(false);
+static WANTS_PING: AtomicBool = AtomicBool::new(false);
+static STARTED: Once = Once::new();
 
 fn shared() -> MutexGuard<'static, Shared> {
     SHARED
@@ -306,12 +310,11 @@ fn measure(pinger: &mut Pinger, blocks: &[Ipv4Addr], join: u64) {
     }
 }
 
-fn run(cache: &Path, shows_place: bool, shows_ping: bool) {
+fn run(cache: &Path) {
     let mut lists = Vec::new();
-    let mut pinger = shows_ping.then(|| Pinger::new(STUN_PORT)).and_then(|new| {
-        new.inspect_err(|error| warn(&format!("Cannot measure the ping: {error}")))
-            .ok()
-    });
+    let mut pinger = Pinger::new(STUN_PORT)
+        .inspect_err(|error| warn(&format!("Cannot measure the ping: {error}")))
+        .ok();
     let mut served = 0;
     loop {
         let (server, join) = {
@@ -338,28 +341,33 @@ fn run(cache: &Path, shows_place: bool, shows_ping: bool) {
         if let Some((ranges, own)) = found {
             blocks.extend(stun_block(ranges, own));
             let mut shared = shared();
-            if shows_place && shared.joins == join {
+            if WANTS_PLACE.load(Ordering::Relaxed) && shared.joins == join {
                 shared.place = Some((own.place.clone(), Instant::now()));
             }
         }
-        if let Some(pinger) = &mut pinger {
+        let wants_ping = WANTS_PING.load(Ordering::Relaxed);
+        if let Some(pinger) = pinger.as_mut().filter(|_| wants_ping) {
             measure(pinger, &blocks, join);
         }
     }
 }
 
-/// Watches the servers of all games from now on.
-pub fn start(shows_place: bool, shows_ping: bool) {
-    if !shows_place && !shows_ping {
+/// What to find out about each server that is joined from now on.
+pub fn watch(place: bool, ping: bool) {
+    WANTS_PLACE.store(place, Ordering::Relaxed);
+    WANTS_PING.store(ping, Ordering::Relaxed);
+    if !place && !ping {
         return;
     }
-    let paths = super::paths::RuntimePaths::from_environment(&super::ProcessEnvironment, None);
-    let started = std::thread::Builder::new()
-        .name("server-info".to_string())
-        .spawn(move || run(&paths.cache_root, shows_place, shows_ping));
-    if let Err(error) = started {
-        warn(&format!("Cannot watch the game server: {error}"));
-    }
+    STARTED.call_once(|| {
+        let paths = super::paths::RuntimePaths::from_environment(&super::ProcessEnvironment, None);
+        let started = std::thread::Builder::new()
+            .name("server-info".to_string())
+            .spawn(move || run(&paths.cache_root));
+        if let Err(error) = started {
+            warn(&format!("Cannot watch the game server: {error}"));
+        }
+    });
 }
 
 #[cfg(test)]

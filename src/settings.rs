@@ -53,8 +53,15 @@ pub struct Setting {
     pub default: &'static str,
 }
 
+/// Switches side by side, with the short names they have there.
+pub struct Group {
+    pub label: &'static str,
+    pub switches: &'static [(&'static str, Setting)],
+}
+
 pub struct Section {
     pub title: &'static str,
+    pub groups: &'static [Group],
     pub settings: &'static [Setting],
 }
 
@@ -115,6 +122,7 @@ macro_rules! roblox {
 pub const TOPHAT: &[Section] = &[
     Section {
         title: "Graphics",
+        groups: &[],
         settings: &[
             setting(
                 "Frame-rate cap",
@@ -156,6 +164,7 @@ pub const TOPHAT: &[Section] = &[
     },
     Section {
         title: "Performance",
+        groups: &[],
         settings: &[
             setting(
                 "GameMode",
@@ -186,29 +195,169 @@ pub const TOPHAT: &[Section] = &[
         ],
     },
     Section {
-        title: "On screen",
+        title: "Overlay",
+        groups: &[
+            Group {
+                label: "FPS",
+                switches: &[
+                    (
+                        "Now",
+                        setting("FPS now", "", Place::Tophat("overlay.fps"), ON_OFF, "false"),
+                    ),
+                    (
+                        "Average",
+                        setting(
+                            "FPS average",
+                            "",
+                            Place::Tophat("overlay.fps_average"),
+                            ON_OFF,
+                            "false",
+                        ),
+                    ),
+                    (
+                        "1% low",
+                        setting(
+                            "FPS 1% low",
+                            "",
+                            Place::Tophat("overlay.fps_low_1"),
+                            ON_OFF,
+                            "false",
+                        ),
+                    ),
+                    (
+                        "0.1% low",
+                        setting(
+                            "FPS 0.1% low",
+                            "",
+                            Place::Tophat("overlay.fps_low_01"),
+                            ON_OFF,
+                            "false",
+                        ),
+                    ),
+                ],
+            },
+            Group {
+                label: "Frame time",
+                switches: &[
+                    (
+                        "Now",
+                        setting(
+                            "Frame time now",
+                            "",
+                            Place::Tophat("overlay.frame_time"),
+                            ON_OFF,
+                            "false",
+                        ),
+                    ),
+                    (
+                        "Average",
+                        setting(
+                            "Frame time average",
+                            "",
+                            Place::Tophat("overlay.frame_time_average"),
+                            ON_OFF,
+                            "false",
+                        ),
+                    ),
+                    (
+                        "1% low",
+                        setting(
+                            "Frame time 1% low",
+                            "",
+                            Place::Tophat("overlay.frame_time_low_1"),
+                            ON_OFF,
+                            "false",
+                        ),
+                    ),
+                    (
+                        "0.1% low",
+                        setting(
+                            "Frame time 0.1% low",
+                            "",
+                            Place::Tophat("overlay.frame_time_low_01"),
+                            ON_OFF,
+                            "false",
+                        ),
+                    ),
+                ],
+            },
+            Group {
+                label: "Computer",
+                switches: &[
+                    (
+                        "Processor",
+                        setting(
+                            "Processor use",
+                            "",
+                            Place::Tophat("overlay.cpu"),
+                            ON_OFF,
+                            "false",
+                        ),
+                    ),
+                    (
+                        "RAM",
+                        setting("RAM use", "", Place::Tophat("overlay.ram"), ON_OFF, "false"),
+                    ),
+                    (
+                        "Video memory",
+                        setting(
+                            "Video memory use",
+                            "",
+                            Place::Tophat("overlay.vram"),
+                            ON_OFF,
+                            "false",
+                        ),
+                    ),
+                ],
+            },
+        ],
         settings: &[
             setting(
-                "Show frame rate",
-                "",
-                Place::Tophat("overlay.fps"),
+                "Frame time graph",
+                "One bar per frame. Stutter shows up as yellow bars.",
+                Place::Tophat("overlay.graph"),
                 ON_OFF,
                 "false",
             ),
             setting(
-                "Show ping",
+                "Ping",
                 "Measured to Roblox's servers in the same data center. Some have none.",
                 Place::Tophat("overlay.ping"),
                 ON_OFF,
                 "false",
             ),
             setting(
-                "Show server location",
+                "Server location",
                 "Names the server's city for a few seconds after joining.",
                 Place::Tophat("overlay.location"),
                 ON_OFF,
                 "false",
             ),
+            setting(
+                "Position",
+                "",
+                Place::Tophat("overlay.position"),
+                Kind::Choice(&[
+                    ("Bottom left", "bottom-left"),
+                    ("Bottom right", "bottom-right"),
+                    ("Top left", "top-left"),
+                    ("Top right", "top-right"),
+                ]),
+                "bottom-left",
+            ),
+            setting(
+                "Overlay text size",
+                "",
+                Place::Tophat("overlay.text_size"),
+                Kind::Choice(&[("Small", "18"), ("Medium", "24"), ("Large", "32")]),
+                "24",
+            ),
+        ],
+    },
+    Section {
+        title: "Look",
+        groups: &[],
+        settings: &[
             setting(
                 "Use custom assets",
                 "Uses your own cursors, fonts and sounds from Tophat's asset_overlay folder.",
@@ -232,6 +381,7 @@ pub const TOPHAT: &[Section] = &[
     },
     Section {
         title: "Mouse",
+        groups: &[],
         settings: &[
             setting(
                 "System cursor",
@@ -251,6 +401,7 @@ pub const TOPHAT: &[Section] = &[
     },
     Section {
         title: "Games",
+        groups: &[],
         settings: &[
             setting(
                 "Close on leave",
@@ -290,6 +441,7 @@ pub const TOPHAT: &[Section] = &[
 pub const ROBLOX: &[Section] = &[
     Section {
         title: "Graphics",
+        groups: &[],
         settings: &[
             setting(
                 "Frame-rate limit",
@@ -342,6 +494,7 @@ pub const ROBLOX: &[Section] = &[
     },
     Section {
         title: "Sound",
+        groups: &[],
         settings: &[
             setting(
                 "Master volume",
@@ -375,6 +528,7 @@ pub const ROBLOX: &[Section] = &[
     },
     Section {
         title: "Mouse and camera",
+        groups: &[],
         settings: &[
             setting(
                 "Mouse sensitivity",
@@ -429,6 +583,7 @@ pub const ROBLOX: &[Section] = &[
     },
     Section {
         title: "Accessibility",
+        groups: &[],
         settings: &[
             setting(
                 "Interface transparency",
@@ -474,6 +629,7 @@ pub const ROBLOX: &[Section] = &[
     },
     Section {
         title: "Other",
+        groups: &[],
         settings: &[
             setting(
                 "Chat translation",
@@ -501,10 +657,10 @@ pub const ROBLOX: &[Section] = &[
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Setting> {
-    TOPHAT
-        .iter()
-        .chain(ROBLOX)
-        .flat_map(|section| section.settings)
+    TOPHAT.iter().chain(ROBLOX).flat_map(|section| {
+        let switches = section.groups.iter().flat_map(|group| group.switches);
+        switches.map(|(_, setting)| setting).chain(section.settings)
+    })
 }
 
 pub fn flags_file() -> PathBuf {
