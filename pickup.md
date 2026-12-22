@@ -129,7 +129,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 1. Read the `slow frame(s)` line of a game on the RTX 2060 and fix the largest part.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
 3. Measure how long the texture encoder takes on the RTX 2060, and adjust `BLOCKS_PER_SECOND` in `vulkan_etc2.rs`.
-4. Continue with the remaining Nightcap features.
+4. Continue with the remaining Nightcap features, except VR: the project decided on 2026-12-22 to skip it. Texture replacement waits until the slow frames are fixed, because it has to check textures as they load.
 
 ## Testing with real Roblox without an account
 
