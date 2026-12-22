@@ -224,20 +224,37 @@ pub extern "C" fn __android_log_print(
     0
 }
 
-pub extern "C" fn __android_log_write(
+/// Roblox's log can name accounts and servers, so it is only shown on request,
+/// and never saved.
+unsafe fn observe_log(text: *const c_char) {
+    static SHOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if text.is_null() {
+        return;
+    }
+    let text = std::ffi::CStr::from_ptr(text).to_string_lossy();
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    super::fullscreen::observe_log(&text);
+    if *SHOWN.get_or_init(|| std::env::var_os("TOPHAT_ROBLOX_LOG").is_some()) {
+        eprintln!("[roblox] {text}");
+    }
+}
+
+pub unsafe extern "C" fn __android_log_write(
     _priority: i32,
     _tag: *const c_char,
-    _text: *const c_char,
+    text: *const c_char,
 ) -> i32 {
+    observe_log(text);
     0
 }
 
-pub extern "C" fn __android_log_buf_write(
+pub unsafe extern "C" fn __android_log_buf_write(
     _buffer: i32,
     _priority: i32,
     _tag: *const c_char,
-    _format: *const c_char,
+    text: *const c_char,
 ) -> i32 {
+    observe_log(text);
     0
 }
 
@@ -318,11 +335,11 @@ mod tests {
             0
         );
         assert_eq!(
-            __android_log_write(0, c"tag".as_ptr(), c"message".as_ptr()),
+            unsafe { __android_log_write(0, c"tag".as_ptr(), c"message".as_ptr()) },
             0
         );
         assert_eq!(
-            __android_log_buf_write(0, 0, c"tag".as_ptr(), c"message".as_ptr()),
+            unsafe { __android_log_buf_write(0, 0, c"tag".as_ptr(), c"message".as_ptr()) },
             0
         );
     }

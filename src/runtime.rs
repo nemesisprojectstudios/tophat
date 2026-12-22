@@ -89,6 +89,8 @@ pub mod elf_mapper;
 #[allow(dead_code)]
 pub mod errno;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod fullscreen;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod game_mode;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod gamepads;

@@ -15,7 +15,7 @@ use super::guest::{GuestLibrary, MainThread};
 use super::input::{GuestInput, Input};
 use super::text_overlay::TextOverlay;
 use super::window::GameWindow;
-use super::{app_policy, performance, vulkan, vulkan_etc2, vulkan_text, web_pages};
+use super::{app_policy, fullscreen, performance, vulkan, vulkan_etc2, vulkan_text, web_pages};
 
 // Roblox posts main-thread work without any signal to wait for, so it has to be
 // polled. The default 50 us timer slack would stretch every rest by half.
@@ -144,6 +144,8 @@ impl Phase {
 pub struct Settings {
     pub close_on_leave: bool,
     pub shows_frame_rate: bool,
+    /// Keeps the desktop's cursor over Roblox's own.
+    pub system_cursor: bool,
     /// How far a controller's stick moves before it counts, from 0 to 1.
     pub stick_deadzone: f32,
 }
@@ -192,7 +194,7 @@ pub fn run(
     if let Some(rate) = window.refresh_rate() {
         performance::set_display_rate(rate);
     }
-    app_policy::find_menu_code(guest.data_segments(session.elf));
+    let segments = guest.data_segments(session.elf);
     let started_size = display_size::window_size();
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS) };
 
@@ -230,6 +232,7 @@ pub fn run(
             .map_err(|_| "Roblox's startup thread panicked".to_string())?
     })?;
     info("Roblox startup finished; close the window to quit");
+    app_policy::find_menu_code(segments);
 
     let mut resizes = SettledSize::new(started_size);
     // Clicks made while Roblox was starting were not meant for it.
@@ -260,6 +263,13 @@ pub fn run(
         }
         window.set_mouse_locked(input.update_lock(Instant::now()), input.position());
         window.set_text_area(input.text_area());
+        match fullscreen::take(Instant::now()) {
+            Some(fullscreen::Request::Set(wanted)) => window.set_fullscreen(Some(wanted)),
+            Some(fullscreen::Request::Toggle) => window.set_fullscreen(None),
+            None => {}
+        }
+        let roblox_draws = vulkan::frame_count() > 0;
+        window.set_cursor_visible(session.settings.system_cursor || !roblox_draws);
         let mut picture_changed = false;
         if let Some(editor) = input.changed_editor(Instant::now()) {
             text = editor.map_or_else(Vec::new, |editor| overlay.draw(editor));
