@@ -647,7 +647,7 @@ pub const ROBLOX: &[Section] = &[
             ),
             setting(
                 "VR",
-                "Tophat does not support headsets yet.",
+                "Tophat does not support headsets.",
                 roblox!("bool", "VREnabled"),
                 ON_OFF,
                 "false",
