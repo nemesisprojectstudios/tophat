@@ -10,7 +10,7 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -213,19 +213,46 @@ pub fn draw_placeholder(draw: impl FnOnce()) -> bool {
 struct FrameTimes {
     last: Mutex<Option<Instant>>,
     counts: [AtomicU32; 400],
+    /// The latest ones in microseconds, written at `timed` modulo its length.
+    recent: [AtomicU32; 8192],
+    timed: AtomicU64,
 }
 
-static FRAME_TIMES: FrameTimes = FrameTimes {
-    last: Mutex::new(None),
-    counts: [const { AtomicU32::new(0) }; 400],
-};
+static FRAME_TIMES: FrameTimes = FrameTimes::new();
 
 impl FrameTimes {
+    const fn new() -> FrameTimes {
+        FrameTimes {
+            last: Mutex::new(None),
+            counts: [const { AtomicU32::new(0) }; 400],
+            recent: [const { AtomicU32::new(0) }; 8192],
+            timed: AtomicU64::new(0),
+        }
+    }
+
     fn note(&self, now: Instant) {
         if let Some(last) = lock(&self.last).replace(now) {
-            let step = now.duration_since(last).as_micros() as usize / 250;
+            let micros = now.duration_since(last).as_micros() as u32;
+            let step = micros as usize / 250;
             self.counts[step.min(self.counts.len() - 1)].fetch_add(1, Ordering::Relaxed);
+            let timed = self.timed.load(Ordering::Relaxed);
+            self.recent[timed as usize % self.recent.len()].store(micros, Ordering::Relaxed);
+            self.timed.store(timed + 1, Ordering::Release);
         }
+    }
+
+    fn latest(&self, first: u64, history: Duration) -> Vec<u32> {
+        let timed = self.timed.load(Ordering::Acquire);
+        let first = first.max(timed.saturating_sub(self.recent.len() as u64));
+        let mut spent = Duration::ZERO;
+        (first..timed)
+            .rev()
+            .map(|at| self.recent[at as usize % self.recent.len()].load(Ordering::Relaxed))
+            .take_while(|micros| {
+                spent += Duration::from_micros(u64::from(*micros));
+                spent <= history
+            })
+            .collect()
     }
 
     /// The milliseconds that one in a hundred frames exceeded, since the last
@@ -248,6 +275,17 @@ impl FrameTimes {
 
 pub fn take_slowest_frame() -> Option<f64> {
     FRAME_TIMES.take_slowest()
+}
+
+/// How many frame times were taken so far.
+pub fn frames_timed() -> u64 {
+    FRAME_TIMES.timed.load(Ordering::Acquire)
+}
+
+/// Frame times in microseconds, newest first: those after the `first` one that
+/// were taken during the last `history`.
+pub fn recent_frames(first: u64, history: Duration) -> Vec<u32> {
+    FRAME_TIMES.latest(first, history)
 }
 
 /// Frames presented so far.
@@ -858,10 +896,7 @@ mod tests {
 
     #[test]
     fn the_slowest_hundredth_is_reported_once() {
-        let times = FrameTimes {
-            last: Mutex::new(None),
-            counts: [const { AtomicU32::new(0) }; 400],
-        };
+        let times = FrameTimes::new();
         assert_eq!(times.take_slowest(), None);
         let mut now = Instant::now();
         times.note(now);
@@ -869,6 +904,9 @@ mod tests {
             now += std::time::Duration::from_millis(if frame % 50 == 0 { 30 } else { 4 });
             times.note(now);
         }
+        assert_eq!(times.latest(0, Duration::from_millis(10)), [4_000, 4_000]);
+        assert_eq!(times.latest(199, Duration::from_secs(1)), [4_000]);
+        assert_eq!(times.latest(0, Duration::from_secs(9)).len(), 200);
         assert_eq!(times.take_slowest(), Some(30.0));
         assert_eq!(times.take_slowest(), None);
     }

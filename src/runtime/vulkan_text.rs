@@ -34,6 +34,29 @@ pub fn show(picture: Option<Vec<Rectangle>>) {
     ACTIVE.store(active, Ordering::Release);
 }
 
+/// The video memory this process uses, if the driver tells.
+pub fn video_memory() -> Option<u64> {
+    let physical_device = lock(&CHAIN).as_ref()?.physical_device;
+    type Query = vk::PFN_vkGetPhysicalDeviceMemoryProperties2;
+    let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+    let mut memory = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+    unsafe {
+        let query = cached_host_call!(c"vkGetPhysicalDeviceMemoryProperties2", Query)
+            .or_else(|| cached_host_call!(c"vkGetPhysicalDeviceMemoryProperties2KHR", Query))?;
+        query(physical_device, &mut memory);
+    }
+    let properties = memory.memory_properties;
+    let heaps = &properties.memory_heaps[..properties.memory_heap_count as usize];
+    let used: u64 = heaps
+        .iter()
+        .zip(budget.heap_usage)
+        .filter(|(heap, _)| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        .map(|(_, used)| used)
+        .sum();
+    // Drivers without the extension leave the numbers alone.
+    (used > 0).then_some(used)
+}
+
 #[derive(Clone, Copy)]
 struct Chain {
     physical_device: vk::PhysicalDevice,

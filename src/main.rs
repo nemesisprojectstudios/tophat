@@ -329,9 +329,6 @@ fn game_settings() -> runtime::windowed::Settings {
     let enabled = |path: &str| yamlcfg::get(&text, path).as_deref() == Some("true");
     runtime::windowed::Settings {
         close_on_leave: enabled("window.close_on_leave"),
-        shows_frame_rate: enabled("overlay.fps"),
-        shows_ping: enabled("overlay.ping"),
-        shows_place: enabled("overlay.location"),
         rejoins: enabled("games.auto_rejoin"),
         system_cursor: enabled("input.system_cursor"),
         stick_deadzone: deadzone.map_or(runtime::gamepads::DEFAULT_STICK_DEADZONE, |percent| {

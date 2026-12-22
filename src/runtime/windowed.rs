@@ -13,6 +13,7 @@ use super::gamepads::Gamepads;
 use super::games::Games;
 use super::guest::{GuestLibrary, MainThread};
 use super::input::{GuestInput, Input};
+use super::stats_overlay::StatsOverlay;
 use super::text_overlay::TextOverlay;
 use super::window::GameWindow;
 use super::{
@@ -27,8 +28,6 @@ const TIMER_SLACK_NANOS: libc::c_ulong = 10_000;
 // had already read, which do not wake it.
 const EVENT_INTERVAL: Duration = Duration::from_millis(4);
 const STUCK: Duration = Duration::from_secs(5);
-/// How long the server's place is shown after joining.
-const PLACE_NOTICE: Duration = Duration::from_secs(8);
 const STARTUP_STACK: usize = 64 * 1024 * 1024;
 // Leaving a game waits for its server.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -67,29 +66,6 @@ impl SettledSize {
     }
 }
 
-/// Counts frames over half a second.
-struct FrameCounter {
-    frames: u64,
-    since: Instant,
-}
-
-impl FrameCounter {
-    fn new(frames: u64, now: Instant) -> Self {
-        FrameCounter { frames, since: now }
-    }
-
-    /// The new rate, if it is time for one.
-    fn update(&mut self, frames: u64, now: Instant) -> Option<u32> {
-        let elapsed = now.duration_since(self.since);
-        if elapsed < Duration::from_millis(500) {
-            return None;
-        }
-        let shown = frames - std::mem::replace(&mut self.frames, frames);
-        self.since = now;
-        Some((shown as f64 / elapsed.as_secs_f64()).round() as u32)
-    }
-}
-
 /// Watches the frames of Roblox's menus or of one game.
 struct Phase {
     is_game: bool,
@@ -113,7 +89,9 @@ impl Phase {
         }
     }
 
-    fn update(&mut self, is_game: bool, frames: u64, now: Instant) {
+    /// Returns true when a game was joined or left.
+    fn update(&mut self, is_game: bool, frames: u64, now: Instant) -> bool {
+        let has_changed = is_game != self.is_game;
         if is_game != self.is_game {
             self.report(frames, now);
             app_policy::set_in_game(is_game);
@@ -131,6 +109,7 @@ impl Phase {
             self.is_stuck = true;
             warn("Roblox has not drawn a picture for 5 seconds");
         }
+        has_changed
     }
 
     fn report(&self, frames: u64, now: Instant) {
@@ -150,9 +129,6 @@ impl Phase {
 #[derive(Clone, Copy)]
 pub struct Settings {
     pub close_on_leave: bool,
-    pub shows_frame_rate: bool,
-    pub shows_ping: bool,
-    pub shows_place: bool,
     /// Joins again after the connection to a game was lost.
     pub rejoins: bool,
     /// Keeps the desktop's cursor over Roblox's own.
@@ -206,7 +182,6 @@ pub fn run(
         session.asset_path,
         session.settings.rejoins,
     )?;
-    server_info::start(session.settings.shows_place, session.settings.shows_ping);
     let main_thread = MainThread::new(window.refresh_rate());
     if let Some(rate) = window.refresh_rate() {
         performance::set_display_rate(rate);
@@ -258,14 +233,7 @@ pub fn run(
     let mut gamepads = Gamepads::new(session.settings.stick_deadzone);
     let mut overlay = TextOverlay::new(std::path::Path::new(session.asset_path));
     let (mut text, mut counted) = (Vec::new(), Vec::new());
-    let Settings {
-        shows_frame_rate,
-        shows_ping,
-        shows_place,
-        ..
-    } = session.settings;
-    let mut counter = (shows_frame_rate || shows_ping || shows_place)
-        .then(|| FrameCounter::new(vulkan::frame_count(), Instant::now()));
+    let mut stats = StatsOverlay::new();
     let mut phase = Phase::new(false);
     while turn(window)? {
         for event in window.take_events() {
@@ -277,7 +245,9 @@ pub fn run(
         web_pages::serve(Instant::now());
         let app_missed_resize = games.serve()?;
         input.set_playing(games.is_playing());
-        phase.update(games.is_playing(), vulkan::frame_count(), Instant::now());
+        if phase.update(games.is_playing(), vulkan::frame_count(), Instant::now()) {
+            stats.restart();
+        }
         if session.settings.close_on_leave && games.has_ended() {
             info("Left the game; closing (window.close_on_leave)");
             break;
@@ -296,21 +266,8 @@ pub fn run(
             text = editor.map_or_else(Vec::new, |editor| overlay.draw(editor));
             picture_changed = true;
         }
-        if let Some(rate) = counter
-            .as_mut()
-            .and_then(|counter| counter.update(vulkan::frame_count(), Instant::now()))
-        {
-            let size = display_size::window_size();
-            let frames = shows_frame_rate.then(|| format!("{rate} FPS"));
-            let ping = server_info::ping()
-                .filter(|_| shows_ping)
-                .map(|ping| format!("{ping} ms"));
-            let line = frames.into_iter().chain(ping).collect::<Vec<_>>();
-            counted = overlay.draw_counter(line.join("   "), size);
-            let place = server_info::new_place(PLACE_NOTICE).filter(|_| shows_place);
-            if let Some(place) = place {
-                counted.extend(overlay.draw_notice(format!("Server: {place}"), size));
-            }
+        if let Some(picture) = stats.update(Instant::now(), &mut overlay) {
+            counted = picture;
             picture_changed = true;
         }
         if picture_changed {
@@ -370,21 +327,6 @@ fn limit_stop(exit: fn(Result<(), String>) -> !) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_frame_rate_is_counted_twice_a_second() {
-        let start = Instant::now();
-        let mut counter = FrameCounter::new(10, start);
-        assert_eq!(counter.update(20, start + Duration::from_millis(100)), None);
-        assert_eq!(
-            counter.update(82, start + Duration::from_millis(500)),
-            Some(144)
-        );
-        assert_eq!(
-            counter.update(82, start + Duration::from_millis(1000)),
-            Some(0)
-        );
-    }
 
     #[test]
     fn a_resize_is_reported_once_after_it_settles() {
