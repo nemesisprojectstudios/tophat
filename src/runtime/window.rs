@@ -222,6 +222,9 @@ impl App {
             } if event.state.is_pressed() => return None,
             WindowEvent::KeyboardInput { event, .. } => self.key(event)?,
             WindowEvent::Ime(Ime::Commit(text)) => InputEvent::Text(text.clone()),
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                InputEvent::Preview(text.clone(), cursor.map(|(start, _)| start))
+            }
             _ => return None,
         })
     }

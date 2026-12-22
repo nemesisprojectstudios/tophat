@@ -109,6 +109,8 @@ pub mod guest_images;
 pub mod guest_lifecycle;
 #[cfg(target_os = "linux")]
 pub mod input;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod instance;
 #[allow(dead_code)]
 pub mod jni_ffi;
 #[allow(dead_code)]

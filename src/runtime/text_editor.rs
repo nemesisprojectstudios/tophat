@@ -83,12 +83,22 @@ pub trait Clipboard {
     fn write(&mut self, text: &str);
 }
 
+/// Text an input method still changes, and what it stands in for.
+struct Composition {
+    begin: usize,
+    end: usize,
+    replaced: String,
+    cursor: usize,
+    anchor: usize,
+}
+
 pub struct TextEditor {
     text_box: TextBox,
     cursor: usize,
     anchor: usize,
     // Texts sent to Roblox that it has not repeated back yet.
     echoes: VecDeque<String>,
+    composition: Option<Composition>,
 }
 
 impl TextEditor {
@@ -99,6 +109,7 @@ impl TextEditor {
             cursor,
             anchor: cursor,
             echoes: VecDeque::new(),
+            composition: None,
         }
     }
 
@@ -132,6 +143,48 @@ impl TextEditor {
         self.replace(begin, end, text)
     }
 
+    /// Shows an input method's preview at the cursor, which is at `cursor`
+    /// inside it. An empty one brings back what was there.
+    pub fn compose(&mut self, text: &str, cursor: Option<usize>) -> Change {
+        let composition = match self.composition.take() {
+            Some(composition) => composition,
+            None if text.is_empty() => return Change::None,
+            None => {
+                let (begin, end) = self.selection();
+                Composition {
+                    begin,
+                    end,
+                    replaced: self.text_box.text[begin..end].to_string(),
+                    cursor: self.cursor,
+                    anchor: self.anchor,
+                }
+            }
+        };
+        let (begin, end) = (composition.begin, composition.end);
+        if text.is_empty() {
+            let change = self.replace(begin, end, &composition.replaced);
+            (self.cursor, self.anchor) = (composition.cursor, composition.anchor);
+            return change;
+        }
+        let change = self.replace(begin, end, text);
+        if change == Change::Text {
+            let cursor = cursor.filter(|cursor| text.is_char_boundary(*cursor));
+            self.cursor = begin + cursor.unwrap_or(text.len());
+            self.anchor = self.cursor;
+            self.composition = Some(Composition {
+                end: begin + text.len(),
+                ..composition
+            });
+        }
+        change
+    }
+
+    /// Where the preview is.
+    pub fn composed(&self) -> Option<(usize, usize)> {
+        let composition = self.composition.as_ref()?;
+        Some((composition.begin, composition.end))
+    }
+
     fn replace(&mut self, begin: usize, end: usize, text: &str) -> Change {
         let kept = self.text_box.text.len() - (end - begin);
         if (begin == end && text.is_empty()) || text.len() > MAXIMUM_BYTES - kept {
@@ -158,6 +211,7 @@ impl TextEditor {
             return;
         }
         if text != self.text_box.text {
+            self.composition = None;
             self.cursor = text.len();
             self.anchor = self.cursor;
             self.text_box.text = text;
@@ -299,6 +353,36 @@ mod tests {
         press(&mut editor, EditKey::Backspace);
         assert_eq!(press(&mut editor, EditKey::Backspace), Change::None);
         assert_eq!(editor.text_box().text, "");
+    }
+
+    #[test]
+    fn a_preview_gives_way_to_the_final_text() {
+        let mut editor = editor("abc");
+        editor.key(EditKey::SelectAll, false, false, &mut Memory::default());
+        assert_eq!(editor.compose("", None), Change::None);
+        assert_eq!(editor.compose("に", None), Change::Text);
+        assert_eq!(editor.compose("にほ", Some(3)), Change::Text);
+        assert_eq!(editor.text_box().text, "にほ");
+        assert_eq!(
+            (editor.composed(), editor.cursor_utf16()),
+            (Some((0, 6)), 1)
+        );
+        // Cancelled: the selected text is back.
+        assert_eq!(editor.compose("", None), Change::Text);
+        assert_eq!(
+            (editor.text_box().text.as_str(), editor.selection()),
+            ("abc", (0, 3))
+        );
+        editor.compose("にほん", None);
+        editor.compose("", None);
+        assert_eq!(editor.insert("日本"), Change::Text);
+        assert_eq!(
+            (editor.text_box().text.as_str(), editor.composed()),
+            ("日本", None)
+        );
+        // Not a boundary, so the cursor goes to the end.
+        editor.compose("é", Some(1));
+        assert_eq!(editor.cursor_utf16(), 3);
     }
 
     #[test]

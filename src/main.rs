@@ -39,12 +39,15 @@ mod deployment;
 
 mod elfid;
 
+mod desktop;
 mod flags;
 #[allow(dead_code)]
 mod gamejoin;
 #[allow(dead_code)]
 mod http;
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod history;
 mod install;
 mod integrity;
 #[allow(dead_code)]
@@ -216,7 +219,20 @@ fn is_headless(config: &str) -> bool {
 }
 
 fn cmd_launch(args: &[String]) -> Result<(), String> {
-    let uri = args.first().map(String::as_str).unwrap_or("");
+    let mut uri = args.first().cloned().unwrap_or_default();
+    if uri.starts_with("recent:") {
+        let server = history::find(&history::file(), &uri);
+        uri = server.ok_or("That server is no longer in the list")?.link();
+    }
+    let uri = uri.as_str();
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    if !is_headless(&config::load_text()) {
+        if runtime::instance::hand_over(uri) {
+            info("Roblox is running already; it opens the link, if there is one");
+            return Ok(());
+        }
+        runtime::instance::listen(runtime::instance::open);
+    }
     if uri.is_empty() {
         info("Launch requested: home screen (no URI)");
         return launch_active_payload(home_app_params());
@@ -330,6 +346,10 @@ fn game_settings() -> runtime::windowed::Settings {
         .and_then(|percent| percent.parse::<u8>().ok())
         .filter(|percent| *percent <= 50);
     let enabled = |path: &str| yamlcfg::get(&text, path).as_deref() == Some("true");
+    #[cfg(target_pointer_width = "64")]
+    runtime::games::remember_servers(
+        yamlcfg::get(&text, "games.history").as_deref() != Some("false"),
+    );
     runtime::windowed::Settings {
         close_on_leave: enabled("window.close_on_leave"),
         rejoins: enabled("games.auto_rejoin"),
@@ -1227,6 +1247,8 @@ fn real_main() -> Result<(), String> {
         Some("init") => cmd_init(),
         Some("config") => cmd_config(&args[1..]),
         Some("launch") => cmd_launch(&args[1..]),
+        // What the app menu runs, with a link or without.
+        Some("open") if args.len() > 1 => cmd_launch(&args[1..]),
         Some("payload") => cmd_payload(&args[1..]),
         Some("provider") => cmd_provider(&args[1..]),
         Some("approval") => cmd_approval(&args[1..]),
@@ -1236,12 +1258,12 @@ fn real_main() -> Result<(), String> {
         Some("catalog") => cmd_catalog(&args[1..]),
         Some("runtime") => cmd_runtime(&args[1..]),
         Some("version") => cmd_version(&args[1..]),
-        Some(other) => Err(format!("Unrecognized argument: {other}")),
-        None => {
+        Some("open") | None => {
             memory::start_idle_releaser();
             ui::run();
             Ok(())
         }
+        Some(other) => Err(format!("Unrecognized argument: {other}")),
     }
 }
 
@@ -1256,11 +1278,12 @@ fn main() {
     }
 
     // allocator settings must land before anything allocates much
-    memory::tune_allocator(
-        std::env::args()
-            .nth(1)
-            .is_some_and(|command| command == "launch"),
-    );
+    let mut arguments = std::env::args().skip(1);
+    memory::tune_allocator(match arguments.next().as_deref() {
+        Some("launch") => true,
+        Some("open") => arguments.next().is_some(),
+        _ => false,
+    });
 
     let paths = paths::init();
     logger::init(paths.logs.clone());

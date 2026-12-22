@@ -21,6 +21,7 @@ use super::jni_runtime::JniRuntime;
 use super::jnivm::FieldValue;
 use super::launch::{parse_roblox_experience_launch_json, RobloxExperienceLaunchRequest};
 use crate::elfid::ElfFile;
+use crate::history::{self, PastServer};
 use crate::logger::{info, warn};
 
 // Roblox's own threads need this much for their thread-local data alone.
@@ -119,7 +120,65 @@ fn is_disconnect(message: &str) -> bool {
     matches!(reason, Some(259..=262 | 274 | 277 | 279))
 }
 
+/// What was asked for, until Roblox says which server it got.
+static ASKED: Mutex<Option<PastServer>> = Mutex::new(None);
+static REMEMBERS: AtomicBool = AtomicBool::new(false);
+
+pub fn remember_servers(remembers: bool) {
+    REMEMBERS.store(remembers, Ordering::Release);
+}
+
+fn asked_server(request: &RobloxExperienceLaunchRequest) -> PastServer {
+    let mut server = PastServer {
+        place_id: request.place_id,
+        link_code: request.link_code.clone(),
+        reserved_code: request.reserved_server_access_code.clone(),
+        access_code: request.access_code.clone(),
+        ..Default::default()
+    };
+    server.is_public = !server.is_private();
+    server
+}
+
+/// Without a request for this game, another game sent the player there.
+fn joined_server(asked: Option<PastServer>, job_id: String, place_id: i64) -> PastServer {
+    let asked = asked.filter(|asked| asked.place_id == place_id);
+    PastServer {
+        place_id,
+        job_id,
+        ..asked.unwrap_or_default()
+    }
+}
+
+fn remember(mut server: PastServer) {
+    server.last_played = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+    // Neither the disk nor the network may hold up Roblox's thread.
+    std::thread::spawn(move || {
+        let file = history::file();
+        let place_id = server.place_id;
+        let result = history::add(&file, server).and_then(|()| {
+            let is_named =
+                |known: &PastServer| known.place_id == place_id && !known.name.is_empty();
+            if history::load(&file).iter().any(is_named) {
+                return Ok(());
+            }
+            let name = discord::place_name(place_id);
+            name.map_or(Ok(()), |name| history::set_name(&file, place_id, &name))
+        });
+        if let Err(error) = result {
+            warn(&format!("Cannot remember this server: {error}"));
+        }
+    });
+}
+
 pub fn observe_log(message: &str) {
+    if REMEMBERS.load(Ordering::Acquire) {
+        if let Some((job_id, place_id)) = history::joined_in_log(message) {
+            remember(joined_server(lock(&ASKED).take(), job_id, place_id));
+        }
+    }
     if is_disconnect(message) {
         DISCONNECTED.store(true, Ordering::Release);
     }
@@ -511,6 +570,7 @@ impl Games {
         }
         self.active = next.canonical_json.clone();
         self.place = next.place_id;
+        *lock(&ASKED) = Some(asked_server(&next));
         discord::set(discord::Status::Joining);
         self.start(Task::Join, move |calls| calls.join(&next));
         Ok(false)
@@ -557,6 +617,22 @@ mod tests {
         let reason = c"Disconnect reason received".as_ptr();
         unsafe { print(4, tag, format, reason, 277i32) };
         assert!(DISCONNECTED.swap(false, Ordering::AcqRel));
+    }
+
+    #[test]
+    fn a_remembered_server_keeps_the_way_into_it() {
+        let request = |link_code: &str| RobloxExperienceLaunchRequest {
+            place_id: 5,
+            link_code: link_code.to_string(),
+            ..Default::default()
+        };
+        let join = |asked, place| joined_server(asked, "job".to_string(), place);
+        let public = join(Some(asked_server(&request(""))), 5);
+        assert!(public.is_public && public.link().ends_with("gameInstanceId=job"));
+        let private = join(Some(asked_server(&request("code"))), 5);
+        assert!(!private.is_public && private.link().ends_with("linkCode=code"));
+        assert!(!join(Some(asked_server(&request("code"))), 6).can_rejoin());
+        assert!(!join(None, 5).can_rejoin());
     }
 
     #[test]

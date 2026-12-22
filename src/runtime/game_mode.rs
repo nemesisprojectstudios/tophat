@@ -47,6 +47,16 @@ pub fn start(policy: Option<&str>) -> Option<GameMode> {
     }
     let library = unsafe { libc::dlopen(c"libgamemode.so.0".as_ptr(), libc::RTLD_NOW) };
     if library.is_null() {
+        let governor =
+            std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+                .unwrap_or_default();
+        let governor = governor.trim();
+        if !matches!(governor, "" | "performance") {
+            info(&format!(
+                "GameMode is not installed and the processor saves power ({governor}); \
+                 the gamemode package can make frames steadier"
+            ));
+        }
         return None;
     }
     let find = |name: &CStr| {

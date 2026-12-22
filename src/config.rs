@@ -85,6 +85,7 @@ assets:
 
 games:
   auto_rejoin: false
+  history: true
 ";
 
 pub fn config_file() -> PathBuf {
