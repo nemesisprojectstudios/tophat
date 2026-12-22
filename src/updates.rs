@@ -87,9 +87,6 @@ fn roblox() -> String {
         (Some(installed), Ok(newest)) if installed == newest => {
             format!("Roblox {installed} is up to date.")
         }
-        (Some(_), Ok(newest)) if cfg!(windows) => {
-            format!("Roblox {newest} is available. It installs when you press Play.")
-        }
         (_, Ok(newest)) => format!("Roblox {newest} is available."),
     }
 }

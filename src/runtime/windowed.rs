@@ -196,7 +196,9 @@ pub fn run(
     let segments = guest.data_segments(session.elf);
     let started_size = display_size::window_size();
     #[cfg(unix)]
-    unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS) };
+    unsafe {
+        libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS)
+    };
 
     let mut pumped = Instant::now();
     let mut turns = MainTurns::new();

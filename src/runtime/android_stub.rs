@@ -8,9 +8,9 @@
 
 #![allow(non_snake_case)]
 
+use super::guest_abi::VaList;
 #[cfg(windows)]
 use super::winlibc as libc;
-use super::guest_abi::VaList;
 use crate::guest_variadic;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
@@ -229,10 +229,10 @@ unsafe extern "sysv64" fn log_vprint(
         return 0;
     }
     let mut line = [0 as c_char; 2048];
-    #[cfg(windows)]
-    use super::winlibc::vsnprintf;
     #[cfg(unix)]
     use super::bionic_locale::bionic_vsnprintf_ffi as vsnprintf;
+    #[cfg(windows)]
+    use super::winlibc::vsnprintf;
     vsnprintf(line.as_mut_ptr(), line.len(), format, arguments);
     observe_log(line.as_ptr());
     0

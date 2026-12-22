@@ -7,9 +7,9 @@
 
 #[cfg(unix)]
 use super::errno;
+use super::guest_lifecycle::{self, GuestOwner};
 #[cfg(windows)]
 use super::winlibc as libc;
-use super::guest_lifecycle::{self, GuestOwner};
 use std::cell::Cell;
 use std::ffi::{c_int, c_void};
 use std::ptr;

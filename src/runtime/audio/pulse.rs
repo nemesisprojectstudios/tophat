@@ -86,20 +86,15 @@ impl Pulse {
                 new: std::mem::transmute::<*mut c_void, New>(find(c"pa_simple_new")?),
                 write: std::mem::transmute::<
                     *mut c_void,
-                    unsafe extern "C" fn(
-                        *mut c_void,
-                        *const c_void,
-                        usize,
-                        *mut c_int,
-                    ) -> c_int,
+                    unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int,
                 >(find(c"pa_simple_write")?),
                 read: std::mem::transmute::<
                     *mut c_void,
                     unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_int) -> c_int,
                 >(find(c"pa_simple_read")?),
-                free: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(
-                    find(c"pa_simple_free")?,
-                ),
+                free: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(find(
+                    c"pa_simple_free",
+                )?),
                 map: std::mem::transmute::<
                     *mut c_void,
                     unsafe extern "C" fn(*mut ChannelMap, u32, c_int) -> *mut ChannelMap,
@@ -161,7 +156,9 @@ impl Stream {
                 std::ptr::null(),
                 c"Tophat".as_ptr(),
                 direction as c_int,
-                device.as_ref().map_or(std::ptr::null(), |device| device.as_ptr()),
+                device
+                    .as_ref()
+                    .map_or(std::ptr::null(), |device| device.as_ptr()),
                 c"Roblox".as_ptr(),
                 &spec,
                 map,
@@ -176,7 +173,9 @@ impl Stream {
     }
 
     pub fn write(&mut self, bytes: &[i8]) -> Result<(), String> {
-        let Some(pulse) = Pulse::get() else { return Ok(()) };
+        let Some(pulse) = Pulse::get() else {
+            return Ok(());
+        };
         let mut error = 0;
         let result =
             unsafe { (pulse.write)(self.0, bytes.as_ptr().cast(), bytes.len(), &mut error) };
@@ -187,7 +186,9 @@ impl Stream {
     }
 
     pub fn read(&mut self, bytes: &mut [i8]) -> Result<(), String> {
-        let Some(pulse) = Pulse::get() else { return Ok(()) };
+        let Some(pulse) = Pulse::get() else {
+            return Ok(());
+        };
         let mut error = 0;
         let result =
             unsafe { (pulse.read)(self.0, bytes.as_mut_ptr().cast(), bytes.len(), &mut error) };

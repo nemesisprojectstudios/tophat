@@ -58,7 +58,11 @@ impl Spec {
     fn exponential(value: f64, precision: usize, keeps_point: bool) -> String {
         let text = format!("{value:.precision$e}");
         let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-        let point = if keeps_point && precision == 0 { "." } else { "" };
+        let point = if keeps_point && precision == 0 {
+            "."
+        } else {
+            ""
+        };
         let (sign, exponent) = match exponent.strip_prefix('-') {
             Some(exponent) => ('-', exponent),
             None => ('+', exponent),
@@ -69,7 +73,10 @@ impl Spec {
     fn general(&self, value: f64) -> String {
         let precision = self.precision.unwrap_or(6).max(1);
         let text = format!("{value:.*e}", precision - 1);
-        let exponent: i32 = text.split_once('e').and_then(|(_, e)| e.parse().ok()).unwrap_or(0);
+        let exponent: i32 = text
+            .split_once('e')
+            .and_then(|(_, e)| e.parse().ok())
+            .unwrap_or(0);
         let short = exponent < -4 || exponent >= precision as i32;
         let mut text = if short {
             Self::exponential(value, precision - 1, self.alternate)
@@ -107,12 +114,20 @@ impl Spec {
         }
         let whole = mantissa >> (4 * digits);
         let fraction = mantissa & ((1_u64 << (4 * digits)) - 1);
-        let mut fraction = if digits == 0 { String::new() } else { format!("{fraction:0digits$x}") };
+        let mut fraction = if digits == 0 {
+            String::new()
+        } else {
+            format!("{fraction:0digits$x}")
+        };
         match self.precision {
             None => fraction.truncate(fraction.trim_end_matches('0').len()),
             Some(precision) => fraction.push_str(&"0".repeat(precision.saturating_sub(13))),
         }
-        let point = if fraction.is_empty() && !self.alternate { "" } else { "." };
+        let point = if fraction.is_empty() && !self.alternate {
+            ""
+        } else {
+            "."
+        };
         format!("0x{whole}{point}{fraction}p{exponent:+}")
     }
 
@@ -189,7 +204,9 @@ pub(super) unsafe fn print(format: &[u8], arguments: VaList) -> Vec<u8> {
             }
             let mut value = 0_i32;
             while let Some(digit) = format.get(*at).filter(|byte| byte.is_ascii_digit()) {
-                value = value.saturating_mul(10).saturating_add(i32::from(digit - b'0'));
+                value = value
+                    .saturating_mul(10)
+                    .saturating_add(i32::from(digit - b'0'));
                 *at += 1;
             }
             value
@@ -212,7 +229,9 @@ pub(super) unsafe fn print(format: &[u8], arguments: VaList) -> Vec<u8> {
             };
             at += 1;
         }
-        let Some(kind) = format.get(at).copied() else { break };
+        let Some(kind) = format.get(at).copied() else {
+            break;
+        };
         at += 1;
         match kind {
             b'd' | b'i' => {
@@ -241,7 +260,11 @@ pub(super) unsafe fn print(format: &[u8], arguments: VaList) -> Vec<u8> {
                     b'o' => ("", format!("{value:o}")),
                     _ => ("", value.to_string()),
                 };
-                let prefix = if spec.alternate && value != 0 { prefix } else { "" };
+                let prefix = if spec.alternate && value != 0 {
+                    prefix
+                } else {
+                    ""
+                };
                 spec.integer(&mut output, prefix, digits);
             }
             b'p' => {
@@ -356,16 +379,68 @@ mod tests {
 
     #[test]
     fn printf_matches_c() {
-        check!("[   42|42   |00042|+42]", c"[%5d|%-5d|%05d|%+d]", 42, 42, 42, 42);
-        check!("ff FF 0xff 0377 -1 255", c"%x %X %#x %#o %hhd %hhu", 255, 255, 255, 255, 255, 255);
+        check!(
+            "[   42|42   |00042|+42]",
+            c"[%5d|%-5d|%05d|%+d]",
+            42,
+            42,
+            42,
+            42
+        );
+        check!(
+            "ff FF 0xff 0377 -1 255",
+            c"%x %X %#x %#o %hhd %hhu",
+            255,
+            255,
+            255,
+            255,
+            255,
+            255
+        );
         check!("-9223372036854775808", c"%lld", i64::MIN);
         check!("18446744073709551615 7", c"%zu %.0d%d", u64::MAX, 0, 7);
-        check!("1.500000 2 1.50e+00 1e-05", c"%f %.0f %.2e %g", 1.5, 2.5, 1.5, 0.00001);
-        check!("100000 1e+06 0.0001 1.5", c"%g %g %g %g", 1e5, 1e6, 1e-4, 1.5);
-        check!("  -1.5|-01.5|inf|-nan", c"%6.1f|%05.1f|%f|%f", -1.5, -1.5, f64::INFINITY, -f64::NAN);
+        check!(
+            "1.500000 2 1.50e+00 1e-05",
+            c"%f %.0f %.2e %g",
+            1.5,
+            2.5,
+            1.5,
+            0.00001
+        );
+        check!(
+            "100000 1e+06 0.0001 1.5",
+            c"%g %g %g %g",
+            1e5,
+            1e6,
+            1e-4,
+            1.5
+        );
+        check!(
+            "  -1.5|-01.5|inf|-nan",
+            c"%6.1f|%05.1f|%f|%f",
+            -1.5,
+            -1.5,
+            f64::INFINITY,
+            -f64::NAN
+        );
         check!("0x1.8p+1 0x1p+0 0x1.00p+0", c"%a %a %.2a", 3.0, 1.0, 1.0);
-        check!("abc|  ab|(null)|x%", c"%s|%4.2s|%s|%c%%", c"abc".as_ptr(), c"abc".as_ptr(), std::ptr::null::<c_char>(), 120);
-        check!("0x10 a b c d", c"%p %c %c %c %c", 16_usize as *const u8, 97, 98, 99, 100);
+        check!(
+            "abc|  ab|(null)|x%",
+            c"%s|%4.2s|%s|%c%%",
+            c"abc".as_ptr(),
+            c"abc".as_ptr(),
+            std::ptr::null::<c_char>(),
+            120
+        );
+        check!(
+            "0x10 a b c d",
+            c"%p %c %c %c %c",
+            16_usize as *const u8,
+            97,
+            98,
+            99,
+            100
+        );
         check!("   7 007", c"%*d %.*d", 4, 7, 3, 7);
     }
 
@@ -374,7 +449,10 @@ mod tests {
         let mut buffer = [1 as c_char; 4];
         type Print = unsafe extern "sysv64" fn(*mut c_char, usize, *const c_char, ...) -> c_int;
         let print: Print = unsafe { std::mem::transmute(snprintf as *const ()) };
-        assert_eq!(unsafe { print(buffer.as_mut_ptr(), 4, c"%d".as_ptr(), 123_456) }, 6);
+        assert_eq!(
+            unsafe { print(buffer.as_mut_ptr(), 4, c"%d".as_ptr(), 123_456) },
+            6
+        );
         assert_eq!(buffer, [49, 50, 51, 0]);
     }
 }

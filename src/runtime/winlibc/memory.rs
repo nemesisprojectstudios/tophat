@@ -69,12 +69,23 @@ fn failed(error: i32) -> *mut c_void {
 }
 
 fn add_region(base: *mut c_void, size: usize, is_view: bool) -> *mut c_void {
-    regions().insert(base as usize, Region { size, unmapped: 0, is_view });
+    regions().insert(
+        base as usize,
+        Region {
+            size,
+            unmapped: 0,
+            is_view,
+        },
+    );
     base
 }
 
 unsafe fn map_anonymous(size: usize, guest: c_int) -> *mut c_void {
-    let kind = if guest & 7 == 0 { MEM_RESERVE } else { MEM_RESERVE | MEM_COMMIT };
+    let kind = if guest & 7 == 0 {
+        MEM_RESERVE
+    } else {
+        MEM_RESERVE | MEM_COMMIT
+    };
     let base = VirtualAlloc(null(), size, kind, protection(guest));
     if base.is_null() {
         return failed(ENOMEM);
@@ -83,7 +94,13 @@ unsafe fn map_anonymous(size: usize, guest: c_int) -> *mut c_void {
 }
 
 /// Maps the file itself; `None` where Windows cannot.
-unsafe fn map_view(file: &std::fs::File, size: usize, guest: c_int, is_shared: bool, offset: u64) -> Option<*mut c_void> {
+unsafe fn map_view(
+    file: &std::fs::File,
+    size: usize,
+    guest: c_int,
+    is_shared: bool,
+    offset: u64,
+) -> Option<*mut c_void> {
     if !offset.is_multiple_of(GRANULARITY) || guest & PROT_EXEC != 0 {
         return None;
     }
@@ -94,23 +111,44 @@ unsafe fn map_view(file: &std::fs::File, size: usize, guest: c_int, is_shared: b
         (false, _) => (PAGE_READONLY, FILE_MAP_READ),
     };
     let left = file.metadata().ok()?.len().saturating_sub(offset);
-    if (left as usize) < size && !(writes && is_shared) && round_up(left as usize) < round_up(size) {
+    if (left as usize) < size && !(writes && is_shared) && round_up(left as usize) < round_up(size)
+    {
         return None;
     }
-    let view_size = if (left as usize) < size && !(writes && is_shared) { left as usize } else { size };
+    let view_size = if (left as usize) < size && !(writes && is_shared) {
+        left as usize
+    } else {
+        size
+    };
     let end = offset + view_size as u64;
     let mapping = CreateFileMappingW(
-        file.as_raw_handle(), null(), page, (end >> 32) as u32, end as u32, null(),
+        file.as_raw_handle(),
+        null(),
+        page,
+        (end >> 32) as u32,
+        end as u32,
+        null(),
     );
     if mapping.is_null() {
         return None;
     }
-    let view = MapViewOfFile(mapping, access, (offset >> 32) as u32, offset as u32, view_size);
+    let view = MapViewOfFile(
+        mapping,
+        access,
+        (offset >> 32) as u32,
+        offset as u32,
+        view_size,
+    );
     CloseHandle(mapping);
     (!view.Value.is_null()).then(|| add_region(view.Value, round_up(size), true))
 }
 
-unsafe fn fill(target: *mut c_void, file: &std::fs::File, size: usize, mut offset: u64) -> std::io::Result<()> {
+unsafe fn fill(
+    target: *mut c_void,
+    file: &std::fs::File,
+    size: usize,
+    mut offset: u64,
+) -> std::io::Result<()> {
     let mut rest = std::slice::from_raw_parts_mut(target.cast::<u8>(), size);
     while !rest.is_empty() {
         let read = file.seek_read(rest, offset);
@@ -157,7 +195,12 @@ unsafe fn map_fixed(address: *mut c_void, size: usize, guest: c_int) -> bool {
 /// # Safety
 /// As in C, for this and the functions below.
 pub unsafe extern "sysv64" fn mmap(
-    address: *mut c_void, size: usize, guest: c_int, flags: c_int, fd: c_int, offset: off_t,
+    address: *mut c_void,
+    size: usize,
+    guest: c_int,
+    flags: c_int,
+    fd: c_int,
+    offset: off_t,
 ) -> *mut c_void {
     let is_shared = flags & 3 == MAP_SHARED;
     if size == 0 || !(offset as usize).is_multiple_of(PAGE) {
@@ -165,7 +208,9 @@ pub unsafe extern "sysv64" fn mmap(
     }
     let length = round_up(size);
     let entry = if flags & MAP_ANONYMOUS == 0 {
-        let Some(entry) = find(fd) else { return failed(EBADF) };
+        let Some(entry) = find(fd) else {
+            return failed(EBADF);
+        };
         Some(entry)
     } else {
         None
@@ -185,7 +230,11 @@ pub unsafe extern "sysv64" fn mmap(
             return failed(ENODEV);
         }
     }
-    let first = if file.is_some() { PROT_READ | PROT_WRITE } else { guest };
+    let first = if file.is_some() {
+        PROT_READ | PROT_WRITE
+    } else {
+        guest
+    };
     let base = if is_fixed {
         if !(address as usize).is_multiple_of(PAGE) || !map_fixed(address, length, first) {
             return failed(ENOMEM);
@@ -206,7 +255,10 @@ pub unsafe extern "sysv64" fn mmap(
 const ENODEV: i32 = 19;
 
 pub unsafe extern "sysv64" fn munmap(address: *mut c_void, size: usize) -> c_int {
-    let (start, end) = (address as usize, (address as usize).saturating_add(round_up(size)));
+    let (start, end) = (
+        address as usize,
+        (address as usize).saturating_add(round_up(size)),
+    );
     if size == 0 || !start.is_multiple_of(PAGE) {
         return fail(EINVAL);
     }
@@ -259,7 +311,10 @@ pub unsafe extern "sysv64" fn mprotect(address: *mut c_void, size: usize, guest:
             MEM_RESERVE => !VirtualAlloc(at as _, part, MEM_COMMIT, protection(guest)).is_null(),
             _ => {
                 let mut wanted = protection(guest);
-                if info.Type == MEM_MAPPED && info.AllocationProtect == PAGE_WRITECOPY && wanted == PAGE_READWRITE {
+                if info.Type == MEM_MAPPED
+                    && info.AllocationProtect == PAGE_WRITECOPY
+                    && wanted == PAGE_READWRITE
+                {
                     wanted = PAGE_WRITECOPY;
                 }
                 VirtualProtect(at as _, part, wanted, &mut old) != 0
@@ -273,7 +328,11 @@ pub unsafe extern "sysv64" fn mprotect(address: *mut c_void, size: usize, guest:
     0
 }
 
-pub(super) unsafe extern "sysv64" fn madvise(address: *mut c_void, size: usize, advice: c_int) -> c_int {
+pub(super) unsafe extern "sysv64" fn madvise(
+    address: *mut c_void,
+    size: usize,
+    advice: c_int,
+) -> c_int {
     // Everything but this is only a hint. This promises zeros afterwards.
     if advice != MADV_DONTNEED {
         return 0;
@@ -285,7 +344,9 @@ pub(super) unsafe extern "sysv64" fn madvise(address: *mut c_void, size: usize, 
     }
     while at < end {
         let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
-        if VirtualQuery(at as _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) == 0 || info.State == MEM_FREE {
+        if VirtualQuery(at as _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) == 0
+            || info.State == MEM_FREE
+        {
             return fail(ENOMEM);
         }
         let part = (info.BaseAddress as usize + info.RegionSize).min(end) - at;
@@ -301,7 +362,10 @@ pub(super) unsafe extern "sysv64" fn madvise(address: *mut c_void, size: usize, 
 }
 
 pub(super) unsafe extern "sysv64" fn mremap(
-    address: *mut c_void, old: usize, new: usize, flags: c_int,
+    address: *mut c_void,
+    old: usize,
+    new: usize,
+    flags: c_int,
 ) -> *mut c_void {
     let (old, new) = (round_up(old), round_up(new));
     if new <= old {
@@ -321,8 +385,15 @@ pub(super) unsafe extern "sysv64" fn mremap(
     moved
 }
 
-pub(super) unsafe extern "sysv64" fn msync(address: *mut c_void, size: usize, _flags: c_int) -> c_int {
-    let is_view = regions().range(..=address as usize).next_back().is_some_and(|(_, region)| region.is_view);
+pub(super) unsafe extern "sysv64" fn msync(
+    address: *mut c_void,
+    size: usize,
+    _flags: c_int,
+) -> c_int {
+    let is_view = regions()
+        .range(..=address as usize)
+        .next_back()
+        .is_some_and(|(_, region)| region.is_view);
     if is_view && FlushViewOfFile(address, size) == 0 {
         return fail(last_error());
     }
@@ -350,7 +421,13 @@ pub unsafe fn write_code(address: usize, code: &[u8]) {
     use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let process = GetCurrentProcess();
-    WriteProcessMemory(process, address as _, code.as_ptr().cast(), code.len(), null_mut());
+    WriteProcessMemory(
+        process,
+        address as _,
+        code.as_ptr().cast(),
+        code.len(),
+        null_mut(),
+    );
 }
 
 #[cfg(test)]
@@ -374,7 +451,10 @@ mod tests {
             assert_eq!(*byte(3), 7);
             assert_eq!(madvise(byte(3).cast(), PAGE, MADV_DONTNEED), 0);
             assert_eq!((*byte(3), *byte(4)), (0, 7));
-            assert_eq!(mmap(byte(4).cast(), PAGE, rw, private | MAP_FIXED, -1, 0), byte(4).cast());
+            assert_eq!(
+                mmap(byte(4).cast(), PAGE, rw, private | MAP_FIXED, -1, 0),
+                byte(4).cast()
+            );
             assert_eq!(*byte(4), 0);
             *byte(1) = 9;
             let moved = mremap(byte(1).cast(), 6 * PAGE, 12 * PAGE, MREMAP_MAYMOVE);
@@ -393,13 +473,18 @@ mod tests {
     fn files_map_shared_and_private() {
         let path = std::env::temp_dir().join(format!("tophat-map-{}", std::process::id()));
         std::fs::write(&path, vec![5_u8; 3 * PAGE + 10]).unwrap();
-        let file = std::fs::File::options().read(true).write(true).open(&path).unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
         unsafe {
             let fd = files::adopt(file);
             let rw = PROT_READ | PROT_WRITE;
             let shared = mmap(null_mut(), 3 * PAGE + 10, rw, MAP_SHARED, fd, 0).cast::<u8>();
             let private = mmap(null_mut(), 3 * PAGE + 10, rw, MAP_PRIVATE, fd, 0).cast::<u8>();
-            let tail = mmap(null_mut(), 10, PROT_READ, MAP_PRIVATE, fd, 3 * PAGE as i64).cast::<u8>();
+            let tail =
+                mmap(null_mut(), 10, PROT_READ, MAP_PRIVATE, fd, 3 * PAGE as i64).cast::<u8>();
             assert_eq!((*tail, *tail.add(9), *tail.add(10)), (5, 5, 0));
             *private = 1;
             assert_eq!(*shared, 5);

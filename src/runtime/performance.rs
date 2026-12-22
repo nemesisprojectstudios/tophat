@@ -6,6 +6,7 @@
 
 #[cfg(windows)]
 use super::winlibc as libc;
+#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;

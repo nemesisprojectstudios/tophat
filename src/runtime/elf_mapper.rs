@@ -8,11 +8,11 @@
 //! zeroes BSS and partial pages, and applies final permissions. No ELF entry
 //! point is called.
 
-#[cfg(windows)]
-use super::winlibc as libc;
 use super::elf_loader::LoadedElf;
 use super::elf_loader::LoggedWrite;
 use super::guest_images::Registration;
+#[cfg(windows)]
+use super::winlibc as libc;
 use crate::elfid::{DynamicArray, DynamicSymbol, ElfFile};
 use crate::elfid::{ProgramHeader, PT_LOAD};
 
@@ -288,7 +288,10 @@ impl Reservation {
             let pointer = unsafe { self.base.as_ptr().add(self.checked_range(address, size)?) };
             Ok::<_, String>((pointer, size as usize))
         };
-        let unwind = match headers.iter().find(|header| header.segment_type == PT_GNU_EH_FRAME) {
+        let unwind = match headers
+            .iter()
+            .find(|header| header.segment_type == PT_GNU_EH_FRAME)
+        {
             Some(header) => {
                 let (pointer, size) = place(header, header.memory_size)?;
                 // A copy, as it lies in the segment that is about to change.

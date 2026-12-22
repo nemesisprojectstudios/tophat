@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Networking::WinSock as ws;
 use windows_sys::Win32::System::Threading::{
-    CloseThreadpoolTimer, CreateThreadpoolTimer, SetThreadpoolTimer, WaitForThreadpoolTimerCallbacks,
-    PTP_CALLBACK_INSTANCE, PTP_TIMER,
+    CloseThreadpoolTimer, CreateThreadpoolTimer, SetThreadpoolTimer,
+    WaitForThreadpoolTimerCallbacks, PTP_CALLBACK_INSTANCE, PTP_TIMER,
 };
 use windows_sys::Win32::System::IO::CancelIoEx;
 
@@ -47,8 +47,6 @@ const MSG_TRUNC: c_int = 0x20;
 const MSG_DONTWAIT: c_int = 0x40;
 const MSG_WAITALL: c_int = 0x100;
 const MSG_WAITFORONE: c_int = 0x1_0000;
-pub const EFD_NONBLOCK: c_int = O_NONBLOCK;
-pub const EFD_CLOEXEC: c_int = 0x8_0000;
 const EFD_SEMAPHORE: c_int = 1;
 
 pub const AI_PASSIVE: c_int = 1;
@@ -135,7 +133,9 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The error of the last socket call, for Linux.
 fn socket_error() -> i32 {
-    error_number(&std::io::Error::from_raw_os_error(unsafe { ws::WSAGetLastError() }))
+    error_number(&std::io::Error::from_raw_os_error(unsafe {
+        ws::WSAGetLastError()
+    }))
 }
 
 pub(super) struct Socket {
@@ -152,11 +152,22 @@ impl Socket {
         let (off, mut returned) = (0_u32, 0);
         unsafe {
             ws::WSAIoctl(
-                handle, ws::SIO_UDP_CONNRESET, (&raw const off).cast(), 4, null_mut(), 0,
-                &mut returned, null_mut(), None,
+                handle,
+                ws::SIO_UDP_CONNRESET,
+                (&raw const off).cast(),
+                4,
+                null_mut(),
+                0,
+                &mut returned,
+                null_mut(),
+                None,
             )
         };
-        Socket { handle, watchers: Mutex::default(), is_watched: AtomicBool::new(false) }
+        Socket {
+            handle,
+            watchers: Mutex::default(),
+            is_watched: AtomicBool::new(false),
+        }
     }
 
     pub fn set_nonblocking(&self, enabled: bool) {
@@ -173,13 +184,20 @@ impl Socket {
     fn rearm(&self, events: i16) {
         if self.is_watched.load(Ordering::Relaxed) {
             lock(&self.watchers).retain(|watcher| {
-                watcher.upgrade().map(|epoll| epoll.rearm(self.handle, events)).is_some()
+                watcher
+                    .upgrade()
+                    .map(|epoll| epoll.rearm(self.handle, events))
+                    .is_some()
             });
         }
     }
 
     fn is_ready(&self, events: i16) -> bool {
-        let mut entry = ws::WSAPOLLFD { fd: self.handle, events, revents: 0 };
+        let mut entry = ws::WSAPOLLFD {
+            fd: self.handle,
+            events,
+            revents: 0,
+        };
         unsafe { ws::WSAPoll(&mut entry, 1, 0) > 0 }
     }
 }
@@ -214,7 +232,11 @@ impl Signal {
     }
 
     fn wait(&self) {
-        let mut entry = ws::WSAPOLLFD { fd: self.handle(), events: ws::POLLRDNORM, revents: 0 };
+        let mut entry = ws::WSAPOLLFD {
+            fd: self.handle(),
+            events: ws::POLLRDNORM,
+            revents: 0,
+        };
         unsafe { ws::WSAPoll(&mut entry, 1, -1) };
     }
 }
@@ -254,7 +276,10 @@ impl Event {
     }
 
     pub fn write(&self, buffer: &[u8]) -> isize {
-        let Some(added) = buffer.first_chunk::<8>().map(|bytes| u64::from_ne_bytes(*bytes)) else {
+        let Some(added) = buffer
+            .first_chunk::<8>()
+            .map(|bytes| u64::from_ne_bytes(*bytes))
+        else {
             return fail(EINVAL);
         };
         let mut count = lock(&self.count);
@@ -271,7 +296,9 @@ impl Event {
 
 pub(super) unsafe extern "sysv64" fn guest_eventfd(count: u32, flags: c_int) -> c_int {
     start();
-    let Ok(signal) = Signal::new() else { return fail(EMFILE) };
+    let Ok(signal) = Signal::new() else {
+        return fail(EMFILE);
+    };
     if count > 0 {
         signal.raise();
     }
@@ -281,9 +308,6 @@ pub(super) unsafe extern "sysv64" fn guest_eventfd(count: u32, flags: c_int) -> 
         signal,
     };
     add(Kind::Event(event), flags & O_NONBLOCK)
-}
-pub unsafe fn eventfd(count: u32, flags: c_int) -> c_int {
-    guest_eventfd(count, flags)
 }
 
 struct Ticks {
@@ -342,13 +366,23 @@ impl Drop for Timer {
 
 pub(super) unsafe extern "sysv64" fn timerfd_create(clock: clockid_t, flags: c_int) -> c_int {
     start();
-    let Ok(signal) = Signal::new() else { return fail(EMFILE) };
-    let ticks = Box::new(Ticks { count: AtomicU32::new(0), signal });
+    let Ok(signal) = Signal::new() else {
+        return fail(EMFILE);
+    };
+    let ticks = Box::new(Ticks {
+        count: AtomicU32::new(0),
+        signal,
+    });
     let timer = CreateThreadpoolTimer(Some(tick), (&raw const *ticks).cast_mut().cast(), null());
     if timer == 0 as PTP_TIMER {
         return fail(ENOMEM);
     }
-    let timer = Timer { ticks, timer, clock, interval: Mutex::new((0, None, 0)) };
+    let timer = Timer {
+        ticks,
+        timer,
+        clock,
+        interval: Mutex::new((0, None, 0)),
+    };
     add(Kind::Timer(timer), flags & O_NONBLOCK)
 }
 
@@ -362,12 +396,19 @@ pub(super) unsafe extern "sysv64" fn timerfd_settime(
     old: *mut Schedule,
 ) -> c_int {
     let Some(entry) = find(fd) else { return -1 };
-    let Kind::Timer(timer) = &entry.kind else { return fail(EINVAL) };
+    let Kind::Timer(timer) = &entry.kind else {
+        return fail(EINVAL);
+    };
     let nanos = |time: timespec| time.tv_sec * 1_000_000_000 + time.tv_nsec;
-    let time = |nanos: i64| timespec { tv_sec: nanos / 1_000_000_000, tv_nsec: nanos % 1_000_000_000 };
+    let time = |nanos: i64| timespec {
+        tv_sec: nanos / 1_000_000_000,
+        tv_nsec: nanos % 1_000_000_000,
+    };
     let mut current = lock(&timer.interval);
     if let Some(old) = old.as_mut() {
-        let passed = current.1.map_or(0, |since| since.elapsed().as_nanos() as i64);
+        let passed = current
+            .1
+            .map_or(0, |since| since.elapsed().as_nanos() as i64);
         let left = (current.2 - passed).max(0);
         *old = [time(current.0), time(left)];
     }
@@ -380,11 +421,23 @@ pub(super) unsafe extern "sysv64" fn timerfd_settime(
         return 0;
     }
     let is_absolute = flags & 1 != 0;
-    let delay = if is_absolute { first - now_nanos(timer.clock) } else { first }.max(0);
+    let delay = if is_absolute {
+        first - now_nanos(timer.clock)
+    } else {
+        first
+    }
+    .max(0);
     // Negative means "from now", in units of 100 nanoseconds.
     let due = -((delay + 99) / 100).max(1);
-    let due = FILETIME { dwLowDateTime: due as u32, dwHighDateTime: (due >> 32) as u32 };
-    let period = if interval > 0 { (interval / 1_000_000).max(1) as u32 } else { 0 };
+    let due = FILETIME {
+        dwLowDateTime: due as u32,
+        dwHighDateTime: (due >> 32) as u32,
+    };
+    let period = if interval > 0 {
+        (interval / 1_000_000).max(1) as u32
+    } else {
+        0
+    };
     SetThreadpoolTimer(timer.timer, &due, period, 0);
     *current = (interval, Some(Instant::now()), delay);
     0
@@ -403,7 +456,11 @@ fn waitable(entry: &Entry) -> Option<ws::SOCKET> {
 fn host_events(events: i16) -> i16 {
     let reads = events & (POLLIN | POLLRDNORM | POLLRDHUP) != 0;
     let writes = events & (POLLOUT | POLLWRNORM) != 0;
-    (if reads { ws::POLLRDNORM | ws::POLLRDBAND } else { 0 }) | (if writes { ws::POLLWRNORM } else { 0 })
+    (if reads {
+        ws::POLLRDNORM | ws::POLLRDBAND
+    } else {
+        0
+    }) | (if writes { ws::POLLWRNORM } else { 0 })
 }
 
 fn guest_events(happened: i16, wanted: i16) -> i16 {
@@ -455,7 +512,11 @@ unsafe fn poll_for(fds: &mut [pollfd], timeout: Option<Duration>) -> c_int {
         let entry = find(fd.fd);
         match entry.as_deref().map(waitable) {
             Some(Some(handle)) => {
-                sockets.push(ws::WSAPOLLFD { fd: handle, events: host_events(fd.events), revents: 0 });
+                sockets.push(ws::WSAPOLLFD {
+                    fd: handle,
+                    events: host_events(fd.events),
+                    revents: 0,
+                });
                 kept.push((at, entry));
             }
             // Files never keep anyone waiting.
@@ -464,7 +525,11 @@ unsafe fn poll_for(fds: &mut [pollfd], timeout: Option<Duration>) -> c_int {
         }
         ready += c_int::from(fd.revents != 0);
     }
-    let timeout = if ready > 0 { Some(Duration::ZERO) } else { timeout };
+    let timeout = if ready > 0 {
+        Some(Duration::ZERO)
+    } else {
+        timeout
+    };
     if poll_sockets(&mut sockets, timeout) < 0 {
         return fail(socket_error());
     }
@@ -483,7 +548,11 @@ fn from_millis(millis: c_int) -> Option<Duration> {
 /// # Safety
 /// As in C, for this and the functions below.
 pub unsafe extern "sysv64" fn poll(fds: *mut pollfd, count: nfds_t, timeout: c_int) -> c_int {
-    let fds = if count == 0 { &mut [] } else { std::slice::from_raw_parts_mut(fds, count as usize) };
+    let fds = if count == 0 {
+        &mut []
+    } else {
+        std::slice::from_raw_parts_mut(fds, count as usize)
+    };
     poll_for(fds, from_millis(timeout))
 }
 
@@ -510,7 +579,11 @@ pub(super) unsafe extern "sysv64" fn select(
         let events = (if contains(reads, fd) { POLLIN } else { 0 })
             | (if contains(writes, fd) { POLLOUT } else { 0 });
         if events != 0 || contains(errors, fd) {
-            fds.push(pollfd { fd: fd as c_int, events, revents: 0 });
+            fds.push(pollfd {
+                fd: fd as c_int,
+                events,
+                revents: 0,
+            });
         }
     }
     let timeout = timeout.as_ref().map(|time| {
@@ -556,7 +629,8 @@ impl Epoll {
     fn rearm(&self, handle: ws::SOCKET, events: i16) {
         let mut changed = false;
         for interest in lock(&self.interests).values_mut() {
-            let is_same = interest.entry.upgrade().and_then(|entry| waitable(&entry)) == Some(handle);
+            let is_same =
+                interest.entry.upgrade().and_then(|entry| waitable(&entry)) == Some(handle);
             if is_same && interest.reported & events != 0 {
                 interest.reported &= !events;
                 changed = true;
@@ -578,7 +652,11 @@ impl Epoll {
                 continue;
             }
             if let Some(handle) = interest.entry.upgrade().and_then(|entry| waitable(&entry)) {
-                sockets.push(ws::WSAPOLLFD { fd: handle, events: host_events(wanted), revents: 0 });
+                sockets.push(ws::WSAPOLLFD {
+                    fd: handle,
+                    events: host_events(wanted),
+                    revents: 0,
+                });
                 fds.push(*fd);
             }
         }
@@ -598,7 +676,10 @@ impl Epoll {
         if interest.events & EPOLLONESHOT != 0 {
             interest.events = 0;
         }
-        Some(EpollEvent { events: u32::from(events as u16), data: interest.data })
+        Some(EpollEvent {
+            events: u32::from(events as u16),
+            data: interest.data,
+        })
     }
 
     fn wait(&self, output: &mut [EpollEvent], timeout: Option<Duration>) -> c_int {
@@ -606,7 +687,11 @@ impl Epoll {
         self.waiting.fetch_add(1, Ordering::SeqCst);
         let mut count = 0;
         loop {
-            let bell = ws::WSAPOLLFD { fd: self.bell.handle(), events: ws::POLLRDNORM, revents: 0 };
+            let bell = ws::WSAPOLLFD {
+                fd: self.bell.handle(),
+                events: ws::POLLRDNORM,
+                revents: 0,
+            };
             let (mut sockets, mut fds) = (vec![bell], vec![-1]);
             self.collect(&mut sockets, &mut fds);
             let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
@@ -636,8 +721,14 @@ impl Epoll {
 
 pub(super) unsafe extern "sysv64" fn epoll_create1(_flags: c_int) -> c_int {
     start();
-    let Ok(bell) = Signal::new() else { return fail(EMFILE) };
-    let epoll = Epoll { interests: Mutex::default(), bell, waiting: AtomicUsize::new(0) };
+    let Ok(bell) = Signal::new() else {
+        return fail(EMFILE);
+    };
+    let epoll = Epoll {
+        interests: Mutex::default(),
+        bell,
+        waiting: AtomicUsize::new(0),
+    };
     add(Kind::Epoll(Arc::new(epoll)), 0)
 }
 pub(super) unsafe extern "sysv64" fn epoll_create(_size: c_int) -> c_int {
@@ -652,10 +743,16 @@ pub(super) unsafe extern "sysv64" fn epoll_ctl(
 ) -> c_int {
     const ADD: c_int = 1;
     const DELETE: c_int = 2;
-    let (Some(epoll), Some(entry)) = (find(epoll), find(fd)) else { return -1 };
-    let Kind::Epoll(epoll) = &epoll.kind else { return fail(EINVAL) };
+    let (Some(epoll), Some(entry)) = (find(epoll), find(fd)) else {
+        return -1;
+    };
+    let Kind::Epoll(epoll) = &epoll.kind else {
+        return fail(EINVAL);
+    };
     let mut interests = lock(&epoll.interests);
-    let current = interests.get(&fd).is_some_and(|interest| interest.entry.strong_count() > 0);
+    let current = interests
+        .get(&fd)
+        .is_some_and(|interest| interest.entry.strong_count() > 0);
     if command == DELETE {
         if interests.remove(&fd).is_none() {
             return fail(ENOENT);
@@ -677,7 +774,10 @@ pub(super) unsafe extern "sysv64" fn epoll_ctl(
         interests.insert(fd, interest);
         if let (Kind::Socket(socket), true) = (&entry.kind, event.events & EPOLLET != 0) {
             let mut watchers = lock(&socket.watchers);
-            if !watchers.iter().any(|watcher| std::ptr::eq(watcher.as_ptr(), Arc::as_ptr(epoll))) {
+            if !watchers
+                .iter()
+                .any(|watcher| std::ptr::eq(watcher.as_ptr(), Arc::as_ptr(epoll)))
+            {
                 watchers.push(Arc::downgrade(epoll));
             }
             socket.is_watched.store(true, Ordering::Relaxed);
@@ -695,10 +795,15 @@ pub(super) unsafe extern "sysv64" fn epoll_wait(
     timeout: c_int,
 ) -> c_int {
     let Some(entry) = find(epoll) else { return -1 };
-    let (Kind::Epoll(epoll), true) = (&entry.kind, count > 0) else { return fail(EINVAL) };
+    let (Kind::Epoll(epoll), true) = (&entry.kind, count > 0) else {
+        return fail(EINVAL);
+    };
     let epoll = epoll.clone();
     drop(entry);
-    epoll.wait(std::slice::from_raw_parts_mut(events, count as usize), from_millis(timeout))
+    epoll.wait(
+        std::slice::from_raw_parts_mut(events, count as usize),
+        from_millis(timeout),
+    )
 }
 
 /// A Windows copy of an address from Roblox.
@@ -709,7 +814,10 @@ pub(super) struct Address {
 
 impl Address {
     fn empty() -> Address {
-        Address { storage: unsafe { zeroed() }, length: size_of::<ws::SOCKADDR_STORAGE>() as i32 }
+        Address {
+            storage: unsafe { zeroed() },
+            length: size_of::<ws::SOCKADDR_STORAGE>() as i32,
+        }
     }
 
     unsafe fn read(address: *const c_void, length: socklen_t) -> Option<Address> {
@@ -717,7 +825,11 @@ impl Address {
         if address.is_null() || !(2..=result.length as u32).contains(&length) {
             return None;
         }
-        std::ptr::copy_nonoverlapping(address.cast::<u8>(), (&raw mut result.storage).cast(), length as usize);
+        std::ptr::copy_nonoverlapping(
+            address.cast::<u8>(),
+            (&raw mut result.storage).cast(),
+            length as usize,
+        );
         if c_int::from(result.storage.ss_family) == AF_INET6 {
             result.storage.ss_family = ws::AF_INET6;
         }
@@ -726,14 +838,20 @@ impl Address {
     }
 
     unsafe fn write(&self, address: *mut c_void, length: *mut socklen_t) {
-        let Some(length) = length.as_mut() else { return };
+        let Some(length) = length.as_mut() else {
+            return;
+        };
         let mut storage = self.storage;
         if storage.ss_family == ws::AF_INET6 {
             storage.ss_family = AF_INET6 as u16;
         }
         if !address.is_null() {
             let copied = (*length).min(self.length as u32) as usize;
-            std::ptr::copy_nonoverlapping((&raw const storage).cast::<u8>(), address.cast(), copied);
+            std::ptr::copy_nonoverlapping(
+                (&raw const storage).cast::<u8>(),
+                address.cast(),
+                copied,
+            );
         }
         *length = self.length as u32;
     }
@@ -744,11 +862,19 @@ impl Address {
 }
 
 fn host_family(family: c_int) -> c_int {
-    if family == AF_INET6 { ws::AF_INET6.into() } else { family }
+    if family == AF_INET6 {
+        ws::AF_INET6.into()
+    } else {
+        family
+    }
 }
 
 fn guest_family(family: c_int) -> c_int {
-    if family == c_int::from(ws::AF_INET6) { AF_INET6 } else { family }
+    if family == c_int::from(ws::AF_INET6) {
+        AF_INET6
+    } else {
+        family
+    }
 }
 
 fn add_socket(handle: ws::SOCKET, flags: c_int) -> c_int {
@@ -766,26 +892,47 @@ pub(super) unsafe extern "sysv64" fn socket(family: c_int, kind: c_int, protocol
         return fail(EAFNOSUPPORT);
     }
     let flags = ws::WSA_FLAG_OVERLAPPED | ws::WSA_FLAG_NO_HANDLE_INHERIT;
-    let handle = ws::WSASocketW(host_family(family), kind & !SOCK_FLAGS, protocol, null(), 0, flags);
+    let handle = ws::WSASocketW(
+        host_family(family),
+        kind & !SOCK_FLAGS,
+        protocol,
+        null(),
+        0,
+        flags,
+    );
     add_socket(handle, kind & SOCK_FLAGS)
 }
 
 /// Runs `$body` with the Windows handle of a socket.
 macro_rules! with_socket {
     ($fd:expr, |$entry:ident, $socket:ident| $body:expr) => {{
-        let Some($entry) = find($fd) else { return fail(EBADF) };
-        let Kind::Socket($socket) = &$entry.kind else { return fail(ENOTSOCK) };
+        let Some($entry) = find($fd) else {
+            return fail(EBADF);
+        };
+        let Kind::Socket($socket) = &$entry.kind else {
+            return fail(ENOTSOCK);
+        };
         $body
     }};
 }
 
 fn check(result: i32) -> c_int {
-    if result == ws::SOCKET_ERROR { fail(socket_error()) } else { 0 }
+    if result == ws::SOCKET_ERROR {
+        fail(socket_error())
+    } else {
+        0
+    }
 }
 
-pub(super) unsafe extern "sysv64" fn connect(fd: c_int, address: *const c_void, length: socklen_t) -> c_int {
+pub(super) unsafe extern "sysv64" fn connect(
+    fd: c_int,
+    address: *const c_void,
+    length: socklen_t,
+) -> c_int {
     with_socket!(fd, |entry, socket| {
-        let Some(address) = Address::read(address, length) else { return fail(EINVAL) };
+        let Some(address) = Address::read(address, length) else {
+            return fail(EINVAL);
+        };
         let result = ws::connect(socket.handle, address.pointer(), address.length);
         if result == ws::SOCKET_ERROR && ws::WSAGetLastError() == ws::WSAEWOULDBLOCK {
             return fail(EINPROGRESS);
@@ -793,19 +940,37 @@ pub(super) unsafe extern "sysv64" fn connect(fd: c_int, address: *const c_void, 
         check(result)
     })
 }
-pub(super) unsafe extern "sysv64" fn bind(fd: c_int, address: *const c_void, length: socklen_t) -> c_int {
+pub(super) unsafe extern "sysv64" fn bind(
+    fd: c_int,
+    address: *const c_void,
+    length: socklen_t,
+) -> c_int {
     with_socket!(fd, |entry, socket| {
-        let Some(address) = Address::read(address, length) else { return fail(EINVAL) };
+        let Some(address) = Address::read(address, length) else {
+            return fail(EINVAL);
+        };
         check(ws::bind(socket.handle, address.pointer(), address.length))
     })
 }
 pub(super) unsafe extern "sysv64" fn listen(fd: c_int, backlog: c_int) -> c_int {
-    with_socket!(fd, |entry, socket| check(ws::listen(socket.handle, backlog)))
+    with_socket!(fd, |entry, socket| check(ws::listen(
+        socket.handle,
+        backlog
+    )))
 }
-pub(super) unsafe extern "sysv64" fn accept4(fd: c_int, address: *mut c_void, length: *mut socklen_t, flags: c_int) -> c_int {
+pub(super) unsafe extern "sysv64" fn accept4(
+    fd: c_int,
+    address: *mut c_void,
+    length: *mut socklen_t,
+    flags: c_int,
+) -> c_int {
     with_socket!(fd, |entry, socket| {
         let mut from = Address::empty();
-        let handle = ws::accept(socket.handle, (&raw mut from.storage).cast(), &mut from.length);
+        let handle = ws::accept(
+            socket.handle,
+            (&raw mut from.storage).cast(),
+            &mut from.length,
+        );
         socket.rearm(POLLIN);
         let result = add_socket(handle, flags);
         if result >= 0 {
@@ -814,16 +979,29 @@ pub(super) unsafe extern "sysv64" fn accept4(fd: c_int, address: *mut c_void, le
         result
     })
 }
-pub(super) unsafe extern "sysv64" fn accept(fd: c_int, address: *mut c_void, length: *mut socklen_t) -> c_int {
+pub(super) unsafe extern "sysv64" fn accept(
+    fd: c_int,
+    address: *mut c_void,
+    length: *mut socklen_t,
+) -> c_int {
     accept4(fd, address, length, 0)
 }
 pub(super) unsafe extern "sysv64" fn shutdown(fd: c_int, how: c_int) -> c_int {
     with_socket!(fd, |entry, socket| check(ws::shutdown(socket.handle, how)))
 }
-pub(super) unsafe extern "sysv64" fn getsockname(fd: c_int, address: *mut c_void, length: *mut socklen_t) -> c_int {
+pub(super) unsafe extern "sysv64" fn getsockname(
+    fd: c_int,
+    address: *mut c_void,
+    length: *mut socklen_t,
+) -> c_int {
     with_socket!(fd, |entry, socket| {
         let mut own = Address::empty();
-        if ws::getsockname(socket.handle, (&raw mut own.storage).cast(), &mut own.length) != 0 {
+        if ws::getsockname(
+            socket.handle,
+            (&raw mut own.storage).cast(),
+            &mut own.length,
+        ) != 0
+        {
             // Linux answers for a socket without an address; Windows does not.
             if ws::WSAGetLastError() != ws::WSAEINVAL {
                 return fail(socket_error());
@@ -835,10 +1013,19 @@ pub(super) unsafe extern "sysv64" fn getsockname(fd: c_int, address: *mut c_void
         0
     })
 }
-pub(super) unsafe extern "sysv64" fn getpeername(fd: c_int, address: *mut c_void, length: *mut socklen_t) -> c_int {
+pub(super) unsafe extern "sysv64" fn getpeername(
+    fd: c_int,
+    address: *mut c_void,
+    length: *mut socklen_t,
+) -> c_int {
     with_socket!(fd, |entry, socket| {
         let mut peer = Address::empty();
-        if ws::getpeername(socket.handle, (&raw mut peer.storage).cast(), &mut peer.length) != 0 {
+        if ws::getpeername(
+            socket.handle,
+            (&raw mut peer.storage).cast(),
+            &mut peer.length,
+        ) != 0
+        {
             return fail(socket_error());
         }
         peer.write(address, length);
@@ -847,17 +1034,31 @@ pub(super) unsafe extern "sysv64" fn getpeername(fd: c_int, address: *mut c_void
 }
 
 fn host_flags(flags: c_int) -> i32 {
-    (if flags & MSG_PEEK != 0 { ws::MSG_PEEK } else { 0 })
-        | (if flags & MSG_WAITALL != 0 { ws::MSG_WAITALL } else { 0 })
-        | (flags & ws::MSG_OOB)
+    (if flags & MSG_PEEK != 0 {
+        ws::MSG_PEEK
+    } else {
+        0
+    }) | (if flags & MSG_WAITALL != 0 {
+        ws::MSG_WAITALL
+    } else {
+        0
+    }) | (flags & ws::MSG_OOB)
 }
 
 fn must_not_wait(entry: &Entry, flags: c_int) -> bool {
     flags & MSG_DONTWAIT != 0 && !entry.is_nonblocking()
 }
 
-pub(super) unsafe fn receive(entry: &Entry, buffer: &mut [u8], flags: c_int, from: Option<&mut Address>) -> isize {
-    let part = iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
+pub(super) unsafe fn receive(
+    entry: &Entry,
+    buffer: &mut [u8],
+    flags: c_int,
+    from: Option<&mut Address>,
+) -> isize {
+    let part = iovec {
+        iov_base: buffer.as_mut_ptr().cast(),
+        iov_len: buffer.len(),
+    };
     receive_parts(entry, &[part], flags, from).0
 }
 
@@ -867,7 +1068,9 @@ unsafe fn receive_parts(
     flags: c_int,
     from: Option<&mut Address>,
 ) -> (isize, c_int) {
-    let Kind::Socket(socket) = &entry.kind else { return (fail(ENOTSOCK), 0) };
+    let Kind::Socket(socket) = &entry.kind else {
+        return (fail(ENOTSOCK), 0);
+    };
     if must_not_wait(entry, flags) && !socket.is_ready(ws::POLLRDNORM) {
         socket.rearm(POLLIN | POLLRDNORM | POLLRDHUP);
         return (fail(EAGAIN), 0);
@@ -878,36 +1081,66 @@ unsafe fn receive_parts(
         ((&raw mut from.storage).cast(), &raw mut from.length)
     });
     let result = ws::WSARecvFrom(
-        socket.handle, buffers.as_ptr(), buffers.len() as u32, &mut received, &mut host_flags,
-        address, length, null_mut(), None,
+        socket.handle,
+        buffers.as_ptr(),
+        buffers.len() as u32,
+        &mut received,
+        &mut host_flags,
+        address,
+        length,
+        null_mut(),
+        None,
     );
-    let error = if result == ws::SOCKET_ERROR { ws::WSAGetLastError() } else { 0 };
+    let error = if result == ws::SOCKET_ERROR {
+        ws::WSAGetLastError()
+    } else {
+        0
+    };
     if flags & MSG_PEEK == 0 {
         socket.rearm(POLLIN | POLLRDNORM | POLLRDHUP);
     }
     match error {
         0 => (received as isize, 0),
         // The rest of a packet that did not fit is gone, as on Linux.
-        ws::WSAEMSGSIZE => (parts.iter().map(|part| part.iov_len as isize).sum(), MSG_TRUNC),
+        ws::WSAEMSGSIZE => (
+            parts.iter().map(|part| part.iov_len as isize).sum(),
+            MSG_TRUNC,
+        ),
         ws::WSAESHUTDOWN | ws::WSA_OPERATION_ABORTED => (0, 0),
-        error => (fail(error_number(&std::io::Error::from_raw_os_error(error))), 0),
+        error => (
+            fail(error_number(&std::io::Error::from_raw_os_error(error))),
+            0,
+        ),
     }
 }
 
 fn host_parts(parts: &[iovec]) -> Vec<ws::WSABUF> {
     parts
         .iter()
-        .map(|part| ws::WSABUF { len: part.iov_len.min(1 << 30) as u32, buf: part.iov_base.cast() })
+        .map(|part| ws::WSABUF {
+            len: part.iov_len.min(1 << 30) as u32,
+            buf: part.iov_base.cast(),
+        })
         .collect()
 }
 
-pub(super) unsafe fn send(entry: &Entry, buffer: &[u8], flags: c_int, to: Option<&Address>) -> isize {
-    let part = iovec { iov_base: buffer.as_ptr().cast_mut().cast(), iov_len: buffer.len() };
+pub(super) unsafe fn send(
+    entry: &Entry,
+    buffer: &[u8],
+    flags: c_int,
+    to: Option<&Address>,
+) -> isize {
+    let part = iovec {
+        iov_base: buffer.as_ptr().cast_mut().cast(),
+        iov_len: buffer.len(),
+    };
     send_parts(entry, &[part], flags, to)
 }
 
 unsafe fn send_parts(entry: &Entry, parts: &[iovec], flags: c_int, to: Option<&Address>) -> isize {
-    let Kind::Socket(socket) = &entry.kind else { return fail(ENOTSOCK) };
+    let Kind::Socket(socket) = &entry.kind else {
+        return fail(ENOTSOCK);
+    };
     if must_not_wait(entry, flags) && !socket.is_ready(ws::POLLWRNORM) {
         socket.rearm(POLLOUT | POLLWRNORM);
         return fail(EAGAIN);
@@ -916,11 +1149,23 @@ unsafe fn send_parts(entry: &Entry, parts: &[iovec], flags: c_int, to: Option<&A
     let mut sent = 0;
     let (address, length) = to.map_or((null(), 0), |to| (to.pointer(), to.length));
     let result = ws::WSASendTo(
-        socket.handle, buffers.as_ptr(), buffers.len() as u32, &mut sent, host_flags(flags) as u32,
-        address, length, null_mut(), None,
+        socket.handle,
+        buffers.as_ptr(),
+        buffers.len() as u32,
+        &mut sent,
+        host_flags(flags) as u32,
+        address,
+        length,
+        null_mut(),
+        None,
     );
-    let error = if result == ws::SOCKET_ERROR { ws::WSAGetLastError() } else { 0 };
-    if error == ws::WSAEWOULDBLOCK || (sent as usize) < parts.iter().map(|part| part.iov_len).sum() {
+    let error = if result == ws::SOCKET_ERROR {
+        ws::WSAGetLastError()
+    } else {
+        0
+    };
+    if error == ws::WSAEWOULDBLOCK || (sent as usize) < parts.iter().map(|part| part.iov_len).sum()
+    {
         socket.rearm(POLLOUT | POLLWRNORM);
     }
     if error != 0 {
@@ -930,11 +1175,19 @@ unsafe fn send_parts(entry: &Entry, parts: &[iovec], flags: c_int, to: Option<&A
 }
 
 pub(super) unsafe extern "sysv64" fn recvfrom(
-    fd: c_int, buffer: *mut c_void, size: usize, flags: c_int, address: *mut c_void, length: *mut socklen_t,
+    fd: c_int,
+    buffer: *mut c_void,
+    size: usize,
+    flags: c_int,
+    address: *mut c_void,
+    length: *mut socklen_t,
 ) -> isize {
     let Some(entry) = find(fd) else { return -1 };
     let mut from = Address::empty();
-    let part = iovec { iov_base: buffer, iov_len: size };
+    let part = iovec {
+        iov_base: buffer,
+        iov_len: size,
+    };
     let wants_address = !address.is_null() && !length.is_null();
     let (received, _) = receive_parts(&entry, &[part], flags, wants_address.then_some(&mut from));
     if received >= 0 && wants_address {
@@ -942,22 +1195,46 @@ pub(super) unsafe extern "sysv64" fn recvfrom(
     }
     received
 }
-pub(super) unsafe extern "sysv64" fn recv(fd: c_int, buffer: *mut c_void, size: usize, flags: c_int) -> isize {
+pub(super) unsafe extern "sysv64" fn recv(
+    fd: c_int,
+    buffer: *mut c_void,
+    size: usize,
+    flags: c_int,
+) -> isize {
     recvfrom(fd, buffer, size, flags, null_mut(), null_mut())
 }
 pub unsafe extern "sysv64" fn sendto(
-    fd: c_int, buffer: *const c_void, size: usize, flags: c_int, address: *const sockaddr, length: socklen_t,
+    fd: c_int,
+    buffer: *const c_void,
+    size: usize,
+    flags: c_int,
+    address: *const sockaddr,
+    length: socklen_t,
 ) -> isize {
     let Some(entry) = find(fd) else { return -1 };
     let to = Address::read(address, length);
-    send(&entry, std::slice::from_raw_parts(buffer.cast(), size), flags, to.as_ref())
+    send(
+        &entry,
+        std::slice::from_raw_parts(buffer.cast(), size),
+        flags,
+        to.as_ref(),
+    )
 }
-pub(super) unsafe extern "sysv64" fn guest_send(fd: c_int, buffer: *const c_void, size: usize, flags: c_int) -> isize {
+pub(super) unsafe extern "sysv64" fn guest_send(
+    fd: c_int,
+    buffer: *const c_void,
+    size: usize,
+    flags: c_int,
+) -> isize {
     sendto(fd, buffer, size, flags, null(), 0)
 }
 
 unsafe fn parts_of<'a>(message: &Message) -> &'a [iovec] {
-    if message.part_count == 0 { &[] } else { std::slice::from_raw_parts(message.parts, message.part_count) }
+    if message.part_count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(message.parts, message.part_count)
+    }
 }
 
 unsafe fn receive_message(entry: &Entry, message: &mut Message, flags: c_int) -> isize {
@@ -974,7 +1251,11 @@ unsafe fn receive_message(entry: &Entry, message: &mut Message, flags: c_int) ->
     }
     received
 }
-pub(super) unsafe extern "sysv64" fn recvmsg(fd: c_int, message: *mut Message, flags: c_int) -> isize {
+pub(super) unsafe extern "sysv64" fn recvmsg(
+    fd: c_int,
+    message: *mut Message,
+    flags: c_int,
+) -> isize {
     let Some(entry) = find(fd) else { return -1 };
     receive_message(&entry, &mut *message, flags)
 }
@@ -983,12 +1264,20 @@ unsafe fn send_message(entry: &Entry, message: &Message, flags: c_int) -> isize 
     let to = Address::read(message.name, message.name_length);
     send_parts(entry, parts_of(message), flags, to.as_ref())
 }
-pub(super) unsafe extern "sysv64" fn sendmsg(fd: c_int, message: *const Message, flags: c_int) -> isize {
+pub(super) unsafe extern "sysv64" fn sendmsg(
+    fd: c_int,
+    message: *const Message,
+    flags: c_int,
+) -> isize {
     let Some(entry) = find(fd) else { return -1 };
     send_message(&entry, &*message, flags)
 }
 
-unsafe fn many(messages: *mut ManyMessage, count: u32, mut run: impl FnMut(&mut Message, bool) -> isize) -> c_int {
+unsafe fn many(
+    messages: *mut ManyMessage,
+    count: u32,
+    mut run: impl FnMut(&mut Message, bool) -> isize,
+) -> c_int {
     let mut done = 0;
     for entry in std::slice::from_raw_parts_mut(messages, count as usize) {
         let result = run(&mut entry.message, done == 0);
@@ -1001,7 +1290,11 @@ unsafe fn many(messages: *mut ManyMessage, count: u32, mut run: impl FnMut(&mut 
     done
 }
 pub(super) unsafe extern "sysv64" fn recvmmsg(
-    fd: c_int, messages: *mut ManyMessage, count: u32, flags: c_int, _timeout: *const timespec,
+    fd: c_int,
+    messages: *mut ManyMessage,
+    count: u32,
+    flags: c_int,
+    _timeout: *const timespec,
 ) -> c_int {
     let Some(entry) = find(fd) else { return -1 };
     many(messages, count, |message, is_first| {
@@ -1010,9 +1303,16 @@ pub(super) unsafe extern "sysv64" fn recvmmsg(
         receive_message(&entry, message, flags)
     })
 }
-pub(super) unsafe extern "sysv64" fn sendmmsg(fd: c_int, messages: *mut ManyMessage, count: u32, flags: c_int) -> c_int {
+pub(super) unsafe extern "sysv64" fn sendmmsg(
+    fd: c_int,
+    messages: *mut ManyMessage,
+    count: u32,
+    flags: c_int,
+) -> c_int {
     let Some(entry) = find(fd) else { return -1 };
-    many(messages, count, |message, _| send_message(&entry, message, flags))
+    many(messages, count, |message, _| {
+        send_message(&entry, message, flags)
+    })
 }
 
 pub const SOL_SOCKET: c_int = 1;
@@ -1068,7 +1368,11 @@ fn host_option(level: c_int, name: c_int) -> Option<(i32, i32)> {
 }
 
 pub(super) unsafe extern "sysv64" fn setsockopt(
-    fd: c_int, level: c_int, name: c_int, value: *const c_void, length: socklen_t,
+    fd: c_int,
+    level: c_int,
+    name: c_int,
+    value: *const c_void,
+    length: socklen_t,
 ) -> c_int {
     with_socket!(fd, |entry, socket| {
         // On Windows this lets another program take the address over. What it
@@ -1083,7 +1387,13 @@ pub(super) unsafe extern "sysv64" fn setsockopt(
             return fail(EFAULT);
         }
         let set = |value: *const u8, length: usize| {
-            check(ws::setsockopt(socket.handle, host_level, host_name, value, length as i32))
+            check(ws::setsockopt(
+                socket.handle,
+                host_level,
+                host_name,
+                value,
+                length as i32,
+            ))
         };
         match (level, name) {
             (SOL_SOCKET, SO_RCVTIMEO | SO_SNDTIMEO) => {
@@ -1094,7 +1404,10 @@ pub(super) unsafe extern "sysv64" fn setsockopt(
             }
             (SOL_SOCKET, SO_LINGER) => {
                 let [enabled, seconds] = value.cast::<[i32; 2]>().read_unaligned();
-                let linger = ws::LINGER { l_onoff: enabled as u16, l_linger: seconds as u16 };
+                let linger = ws::LINGER {
+                    l_onoff: enabled as u16,
+                    l_linger: seconds as u16,
+                };
                 set((&raw const linger).cast(), size_of::<ws::LINGER>())
             }
             // Linux has several ways to look for the path's packet size. The
@@ -1111,7 +1424,11 @@ pub(super) unsafe extern "sysv64" fn setsockopt(
 /// # Safety
 /// As in C.
 pub unsafe extern "sysv64" fn getsockopt(
-    fd: c_int, level: c_int, name: c_int, value: *mut c_void, length: *mut socklen_t,
+    fd: c_int,
+    level: c_int,
+    name: c_int,
+    value: *mut c_void,
+    length: *mut socklen_t,
 ) -> c_int {
     with_socket!(fd, |entry, socket| {
         let Some((host_level, host_name)) = host_option(level, name) else {
@@ -1119,7 +1436,13 @@ pub unsafe extern "sysv64" fn getsockopt(
         };
         let mut buffer = [0_u32; 32];
         let mut size = 128;
-        let result = ws::getsockopt(socket.handle, host_level, host_name, buffer.as_mut_ptr().cast::<u8>(), &mut size);
+        let result = ws::getsockopt(
+            socket.handle,
+            host_level,
+            host_name,
+            buffer.as_mut_ptr().cast::<u8>(),
+            &mut size,
+        );
         if result != 0 {
             return fail(socket_error());
         }
@@ -1138,20 +1461,33 @@ pub unsafe extern "sysv64" fn getsockopt(
             }
             (SOL_SOCKET, SO_RCVTIMEO | SO_SNDTIMEO) => {
                 let millis = i64::from(buffer[0]);
-                let time = timeval { tv_sec: millis / 1000, tv_usec: millis % 1000 * 1000 };
-                answer(std::slice::from_raw_parts((&raw const time).cast(), size_of::<timeval>()));
+                let time = timeval {
+                    tv_sec: millis / 1000,
+                    tv_usec: millis % 1000 * 1000,
+                };
+                answer(std::slice::from_raw_parts(
+                    (&raw const time).cast(),
+                    size_of::<timeval>(),
+                ));
             }
             (SOL_SOCKET, SO_LINGER) => {
                 let both = [buffer[0] & 0xffff, buffer[0] >> 16];
                 answer(std::slice::from_raw_parts(both.as_ptr().cast(), 8));
             }
-            _ => answer(std::slice::from_raw_parts(buffer.as_ptr().cast(), size.max(4) as usize)),
+            _ => answer(std::slice::from_raw_parts(
+                buffer.as_ptr().cast(),
+                size.max(4) as usize,
+            )),
         }
         0
     })
 }
 
-pub(super) unsafe extern "sysv64" fn ioctl(fd: c_int, request: c_ulong, argument: *mut c_int) -> c_int {
+pub(super) unsafe extern "sysv64" fn ioctl(
+    fd: c_int,
+    request: c_ulong,
+    argument: *mut c_int,
+) -> c_int {
     const AVAILABLE: u32 = 0x541b;
     const NONBLOCKING: u32 = 0x5421;
     let Some(entry) = find(fd) else { return -1 };
@@ -1164,7 +1500,11 @@ pub(super) unsafe extern "sysv64" fn ioctl(fd: c_int, request: c_ulong, argument
         }
         (NONBLOCKING, _) => {
             let flags = files::fcntl(fd, 3, 0);
-            let wanted = if *argument != 0 { flags | O_NONBLOCK } else { flags & !O_NONBLOCK };
+            let wanted = if *argument != 0 {
+                flags | O_NONBLOCK
+            } else {
+                flags & !O_NONBLOCK
+            };
             files::fcntl(fd, 4, wanted as usize)
         }
         _ => fail(ENOTTY),
@@ -1186,7 +1526,10 @@ unsafe fn connected_pair() -> std::io::Result<[ws::SOCKET; 2]> {
     };
     first.set_nodelay(true)?;
     second.set_nodelay(true)?;
-    Ok([first.into_raw_socket() as ws::SOCKET, second.into_raw_socket() as ws::SOCKET])
+    Ok([
+        first.into_raw_socket() as ws::SOCKET,
+        second.into_raw_socket() as ws::SOCKET,
+    ])
 }
 
 unsafe fn give_pair(output: *mut [c_int; 2], flags: c_int) -> c_int {
@@ -1200,7 +1543,12 @@ unsafe fn give_pair(output: *mut [c_int; 2], flags: c_int) -> c_int {
     }
 }
 /// Datagram pairs keep no packet borders; Roblox only uses streams.
-pub(super) unsafe extern "sysv64" fn socketpair(family: c_int, kind: c_int, _protocol: c_int, output: *mut [c_int; 2]) -> c_int {
+pub(super) unsafe extern "sysv64" fn socketpair(
+    family: c_int,
+    kind: c_int,
+    _protocol: c_int,
+    output: *mut [c_int; 2],
+) -> c_int {
     if family != AF_UNIX {
         return fail(EOPNOTSUPP);
     }
@@ -1241,13 +1589,20 @@ const LOOKUP_FLAGS: [(c_int, u32); 5] = [
 ];
 
 pub unsafe fn getaddrinfo(
-    node: *const c_char, service: *const c_char, hints: *const addrinfo, result: *mut *mut addrinfo,
+    node: *const c_char,
+    service: *const c_char,
+    hints: *const addrinfo,
+    result: *mut *mut addrinfo,
 ) -> c_int {
     start();
     let mut host_hints: ws::ADDRINFOA = zeroed();
     if let Some(hints) = hints.as_ref() {
         for (flag, host) in LOOKUP_FLAGS {
-            host_hints.ai_flags |= if hints.ai_flags & flag != 0 { host as i32 } else { 0 };
+            host_hints.ai_flags |= if hints.ai_flags & flag != 0 {
+                host as i32
+            } else {
+                0
+            };
         }
         host_hints.ai_family = host_family(hints.ai_family);
         host_hints.ai_socktype = hints.ai_socktype;
@@ -1264,7 +1619,11 @@ pub unsafe fn getaddrinfo(
     while let Some(host) = entry.as_ref() {
         let mut storage = Box::new([0_u64; 16]);
         let length = host.ai_addrlen.min(128);
-        std::ptr::copy_nonoverlapping(host.ai_addr.cast::<u8>(), storage.as_mut_ptr().cast(), length);
+        std::ptr::copy_nonoverlapping(
+            host.ai_addr.cast::<u8>(),
+            storage.as_mut_ptr().cast(),
+            length,
+        );
         *storage.as_mut_ptr().cast::<u16>() = guest_family(host.ai_family) as u16;
         let name = host.ai_canonname;
         let name = if name.is_null() {
@@ -1302,20 +1661,36 @@ pub unsafe fn freeaddrinfo(mut list: *mut addrinfo) {
 }
 
 pub unsafe fn getnameinfo(
-    address: *const sockaddr, length: socklen_t, host: *mut c_char, host_length: socklen_t,
-    service: *mut c_char, service_length: socklen_t, flags: c_int,
+    address: *const sockaddr,
+    length: socklen_t,
+    host: *mut c_char,
+    host_length: socklen_t,
+    service: *mut c_char,
+    service_length: socklen_t,
+    flags: c_int,
 ) -> c_int {
     start();
-    let Some(address) = Address::read(address, length) else { return EAI_FAMILY };
+    let Some(address) = Address::read(address, length) else {
+        return EAI_FAMILY;
+    };
     let mut host_flags = 0;
     for (flag, value) in [
-        (NI_NUMERICHOST, ws::NI_NUMERICHOST), (NI_NUMERICSERV, ws::NI_NUMERICSERV),
-        (NI_NOFQDN, ws::NI_NOFQDN), (NI_NAMEREQD, ws::NI_NAMEREQD), (NI_DGRAM, ws::NI_DGRAM),
+        (NI_NUMERICHOST, ws::NI_NUMERICHOST),
+        (NI_NUMERICSERV, ws::NI_NUMERICSERV),
+        (NI_NOFQDN, ws::NI_NOFQDN),
+        (NI_NAMEREQD, ws::NI_NAMEREQD),
+        (NI_DGRAM, ws::NI_DGRAM),
     ] {
         host_flags |= if flags & flag != 0 { value as i32 } else { 0 };
     }
     lookup_error(ws::getnameinfo(
-        address.pointer(), address.length, host.cast(), host_length, service.cast(), service_length, host_flags,
+        address.pointer(),
+        address.length,
+        host.cast(),
+        host_length,
+        service.cast(),
+        service_length,
+        host_flags,
     ))
 }
 
@@ -1342,12 +1717,22 @@ pub(super) unsafe extern "sysv64" fn gethostbyname(name: *const c_char) -> *cons
     if getaddrinfo(name, null(), &hints, &mut found) != 0 || found.is_null() {
         return null();
     }
-    let address = (*found).ai_addr.byte_add(4).cast::<[u8; 4]>().read_unaligned();
+    let address = (*found)
+        .ai_addr
+        .byte_add(4)
+        .cast::<[u8; 4]>()
+        .read_unaligned();
     freeaddrinfo(found);
     let text = std::ffi::CStr::from_ptr(name.cast()).to_owned();
     let mut entry = Box::new(HostEntry {
-        name: null(), aliases: null(), family: AF_INET, length: 4, addresses: null(),
-        lists: [null(); 3], text, address,
+        name: null(),
+        aliases: null(),
+        family: AF_INET,
+        length: 4,
+        addresses: null(),
+        lists: [null(); 3],
+        text,
+        address,
     });
     entry.name = entry.text.as_ptr().cast();
     entry.lists[1] = entry.address.as_ptr();
@@ -1362,21 +1747,36 @@ pub(super) unsafe extern "sysv64" fn gethostname(buffer: *mut c_char, size: usiz
     start();
     check(ws::gethostname(buffer.cast(), size as i32))
 }
-pub(super) unsafe extern "sysv64" fn inet_pton(family: c_int, text: *const c_char, output: *mut u8) -> c_int {
+pub(super) unsafe extern "sysv64" fn inet_pton(
+    family: c_int,
+    text: *const c_char,
+    output: *mut u8,
+) -> c_int {
     let text = std::str::from_utf8(bytes(text)).unwrap_or("");
     let octets = match family {
-        AF_INET => text.parse::<std::net::Ipv4Addr>().map(|address| address.octets().to_vec()),
-        AF_INET6 => text.parse::<std::net::Ipv6Addr>().map(|address| address.octets().to_vec()),
+        AF_INET => text
+            .parse::<std::net::Ipv4Addr>()
+            .map(|address| address.octets().to_vec()),
+        AF_INET6 => text
+            .parse::<std::net::Ipv6Addr>()
+            .map(|address| address.octets().to_vec()),
         _ => return fail(EAFNOSUPPORT),
     };
     let Ok(octets) = octets else { return 0 };
     std::ptr::copy_nonoverlapping(octets.as_ptr(), output, octets.len());
     1
 }
-pub(super) unsafe extern "sysv64" fn inet_ntop(family: c_int, address: *const u8, output: *mut c_char, size: socklen_t) -> *const c_char {
+pub(super) unsafe extern "sysv64" fn inet_ntop(
+    family: c_int,
+    address: *const u8,
+    output: *mut c_char,
+    size: socklen_t,
+) -> *const c_char {
     let text = match family {
         AF_INET => std::net::Ipv4Addr::from(address.cast::<[u8; 4]>().read_unaligned()).to_string(),
-        AF_INET6 => std::net::Ipv6Addr::from(address.cast::<[u8; 16]>().read_unaligned()).to_string(),
+        AF_INET6 => {
+            std::net::Ipv6Addr::from(address.cast::<[u8; 16]>().read_unaligned()).to_string()
+        }
         _ => {
             let _: i32 = fail(EAFNOSUPPORT);
             return null();
@@ -1392,7 +1792,10 @@ pub(super) unsafe extern "sysv64" fn inet_ntop(family: c_int, address: *const u8
 }
 /// Windows numbers its networks without names that a Linux program knows.
 pub(super) unsafe extern "sysv64" fn if_nametoindex(name: *const c_char) -> u32 {
-    std::str::from_utf8(bytes(name)).ok().and_then(|name| name.strip_prefix("if")?.parse().ok()).unwrap_or(0)
+    std::str::from_utf8(bytes(name))
+        .ok()
+        .and_then(|name| name.strip_prefix("if")?.parse().ok())
+        .unwrap_or(0)
 }
 pub(super) unsafe extern "sysv64" fn if_indextoname(index: u32, name: *mut c_char) -> *mut c_char {
     let text = format!("if{index}\0");
@@ -1408,7 +1811,10 @@ mod tests {
     unsafe fn wait_for(epoll: c_int, timeout: c_int) -> Vec<(u32, u64)> {
         let mut events = [EpollEvent { events: 0, data: 0 }; 4];
         let count = epoll_wait(epoll, events.as_mut_ptr(), 4, timeout);
-        events[..count as usize].iter().map(|event| (event.events, event.data)).collect()
+        events[..count as usize]
+            .iter()
+            .map(|event| (event.events, event.data))
+            .collect()
     }
 
     #[test]
@@ -1416,10 +1822,13 @@ mod tests {
         unsafe {
             let epoll = epoll_create1(0);
             let watch = |fd, events: i16, extra: u32, data| {
-                let event = EpollEvent { events: events as u32 | extra, data };
+                let event = EpollEvent {
+                    events: events as u32 | extra,
+                    data,
+                };
                 assert_eq!(epoll_ctl(epoll, 1, fd, &event), 0);
             };
-            let event = guest_eventfd(0, EFD_NONBLOCK);
+            let event = guest_eventfd(0, O_NONBLOCK);
             watch(event, POLLIN, 0, 7);
             assert!(wait_for(epoll, 0).is_empty());
             let one = 1_u64;
@@ -1434,14 +1843,23 @@ mod tests {
 
             let timer = timerfd_create(CLOCK_MONOTONIC, O_NONBLOCK);
             watch(timer, POLLIN, 0, 8);
-            let soon = timespec { tv_sec: 0, tv_nsec: 5_000_000 };
-            let never = timespec { tv_sec: 0, tv_nsec: 0 };
+            let soon = timespec {
+                tv_sec: 0,
+                tv_nsec: 5_000_000,
+            };
+            let never = timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
             assert_eq!(timerfd_settime(timer, 0, &[never, soon], null_mut()), 0);
             assert_eq!(wait_for(epoll, 2000), [(1, 8)]);
             assert_eq!(read(timer, (&raw mut count).cast(), 8), 8);
 
             let mut pair = [0; 2];
-            assert_eq!(socketpair(AF_UNIX, SOCK_STREAM | O_NONBLOCK, 0, &mut pair), 0);
+            assert_eq!(
+                socketpair(AF_UNIX, SOCK_STREAM | O_NONBLOCK, 0, &mut pair),
+                0
+            );
             watch(pair[0], POLLIN, EPOLLET, 9);
             write(pair[1], b"ab".as_ptr().cast(), 2);
             assert_eq!(wait_for(epoll, 1000), [(1, 9)]);
@@ -1484,16 +1902,37 @@ mod tests {
             let mut length = 28;
             assert_eq!(getsockname(a, address.as_mut_ptr().cast(), &mut length), 0);
             assert_eq!(address[0], family);
-            assert_eq!(sendto(b, b"packet".as_ptr().cast(), 6, 0, address.as_ptr().cast(), 28), 6);
+            assert_eq!(
+                sendto(
+                    b,
+                    b"packet".as_ptr().cast(),
+                    6,
+                    0,
+                    address.as_ptr().cast(),
+                    28
+                ),
+                6
+            );
             let mut buffer = [0_u8; 4];
             let mut from = [0_u8; 28];
-            let mut part = iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: 4 };
+            let mut part = iovec {
+                iov_base: buffer.as_mut_ptr().cast(),
+                iov_len: 4,
+            };
             let mut message = Message {
-                name: from.as_mut_ptr().cast(), name_length: 28, parts: &mut part, part_count: 1,
-                control: null_mut(), control_length: 0, flags: 0,
+                name: from.as_mut_ptr().cast(),
+                name_length: 28,
+                parts: &mut part,
+                part_count: 1,
+                control: null_mut(),
+                control_length: 0,
+                flags: 0,
             };
             assert_eq!(recvmsg(a, &mut message, 0), 4);
-            assert_eq!((message.flags, &from[..2], &from[4..24]), (MSG_TRUNC, &address[..2], &address[4..24]));
+            assert_eq!(
+                (message.flags, &from[..2], &from[4..24]),
+                (MSG_TRUNC, &address[..2], &address[4..24])
+            );
             assert_eq!(recv(a, buffer.as_mut_ptr().cast(), 4, MSG_DONTWAIT), -1);
             assert_eq!(*__errno_location(), EAGAIN);
             close(a);

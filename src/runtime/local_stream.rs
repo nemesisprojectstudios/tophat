@@ -15,8 +15,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PeekNamedPipe, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, PeekNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 
 pub struct LocalStream {
@@ -40,7 +40,8 @@ impl LocalStream {
     pub fn available(&self) -> std::io::Result<usize> {
         let mut count = 0;
         let handle = self.pipe.as_raw_handle();
-        if unsafe { PeekNamedPipe(handle, null_mut(), 0, null_mut(), &mut count, null_mut()) } == 0 {
+        if unsafe { PeekNamedPipe(handle, null_mut(), 0, null_mut(), &mut count, null_mut()) } == 0
+        {
             return Err(std::io::Error::last_os_error());
         }
         Ok(count as usize)
@@ -80,9 +81,16 @@ pub struct LocalListener {
 impl LocalListener {
     /// Fails if another program listens there already.
     pub fn bind(name: &str, timeout: Duration) -> std::io::Result<LocalListener> {
-        let name: Vec<u16> = format!(r"\\.\pipe\{name}").encode_utf16().chain([0]).collect();
+        let name: Vec<u16> = format!(r"\\.\pipe\{name}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
         let next = create(&name, FILE_FLAG_FIRST_PIPE_INSTANCE)?;
-        Ok(LocalListener { name, next, timeout })
+        Ok(LocalListener {
+            name,
+            next,
+            timeout,
+        })
     }
 
     pub fn accept(&mut self) -> std::io::Result<LocalStream> {
@@ -94,7 +102,10 @@ impl LocalListener {
         }
         // The next one exists before this one is served, so nobody finds none.
         let pipe = std::mem::replace(&mut self.next, create(&self.name, 0)?);
-        Ok(LocalStream { pipe: pipe.into(), timeout: self.timeout })
+        Ok(LocalStream {
+            pipe: pipe.into(),
+            timeout: self.timeout,
+        })
     }
 }
 
@@ -104,7 +115,16 @@ fn create(name: &[u16], flags: u32) -> std::io::Result<OwnedHandle> {
     let mode = PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
     let flags = PIPE_ACCESS_DUPLEX | flags;
     let handle = unsafe {
-        CreateNamedPipeW(name.as_ptr(), flags, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, null())
+        CreateNamedPipeW(
+            name.as_ptr(),
+            flags,
+            mode,
+            PIPE_UNLIMITED_INSTANCES,
+            4096,
+            4096,
+            0,
+            null(),
+        )
     };
     if handle == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error());

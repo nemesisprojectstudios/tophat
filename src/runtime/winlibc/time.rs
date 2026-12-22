@@ -50,7 +50,10 @@ fn ticks(time: FILETIME) -> i64 {
 }
 
 fn cpu_nanos(clock: clockid_t) -> i64 {
-    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let mut times = [FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    }; 4];
     let [created, exited, kernel, user] = &mut times;
     unsafe {
         if clock == CLOCK_THREAD_CPUTIME_ID {
@@ -66,7 +69,10 @@ fn cpu_nanos(clock: clockid_t) -> i64 {
 pub fn now_nanos(clock: clockid_t) -> i64 {
     match clock {
         CLOCK_REALTIME | CLOCK_REALTIME_COARSE => {
-            let mut time = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+            let mut time = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
             unsafe { GetSystemTimePreciseAsFileTime(&mut time) };
             (ticks(time) - WINDOWS_EPOCH * 10_000_000) * 100
         }
@@ -134,7 +140,10 @@ pub unsafe extern "sysv64" fn nanosleep(time: *const timespec, remaining: *mut t
     }
     std::thread::sleep(Duration::new(time.tv_sec as u64, time.tv_nsec as u32));
     if let Some(remaining) = remaining.as_mut() {
-        *remaining = timespec { tv_sec: 0, tv_nsec: 0 };
+        *remaining = timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
     }
     0
 }
@@ -227,7 +236,9 @@ fn zone() -> &'static Zone {
             let name = String::from_utf16_lossy(name);
             let name = name.trim_end_matches('\0');
             let short: String = if name.contains(' ') {
-                name.split_whitespace().filter_map(|word| word.chars().next()).collect()
+                name.split_whitespace()
+                    .filter_map(|word| word.chars().next())
+                    .collect()
             } else {
                 name.to_string()
             };
@@ -307,11 +318,28 @@ pub(super) fn zone_variables() -> &'static ZoneVariables {
 
 pub(super) extern "sysv64" fn tzset() {}
 
-const DAYS: [&str; 7] =
-    ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 /// Year and number of the ISO 8601 week.
@@ -322,7 +350,11 @@ fn iso_week(time: &tm) -> (i64, i64) {
     let weeks_in = |year: i64| {
         let first = (days_from_civil(year, 1, 1) + 3).rem_euclid(7);
         let is_leap = days_from_civil(year + 1, 1, 1) - days_from_civil(year, 1, 1) == 366;
-        if first == 3 || (is_leap && first == 2) { 53 } else { 52 }
+        if first == 3 || (is_leap && first == 2) {
+            53
+        } else {
+            52
+        }
     };
     if week < 1 {
         year -= 1;
@@ -338,10 +370,17 @@ unsafe fn describe(format: &[u8], time: &tm) -> Vec<u8> {
     let mut output = Vec::new();
     let mut format = format.iter().copied();
     let name = |names: &[&str], index: c_int| {
-        names.get(index as usize).map_or("?", |name| *name).to_string()
+        names
+            .get(index as usize)
+            .map_or("?", |name| *name)
+            .to_string()
     };
     let year = i64::from(time.tm_year) + 1900;
-    let hour = if time.tm_hour % 12 == 0 { 12 } else { time.tm_hour % 12 };
+    let hour = if time.tm_hour % 12 == 0 {
+        12
+    } else {
+        time.tm_hour % 12
+    };
     while let Some(byte) = format.next() {
         if byte != b'%' {
             output.push(byte);
@@ -363,7 +402,12 @@ unsafe fn describe(format: &[u8], time: &tm) -> Vec<u8> {
             Some(b'C') => format!("{:02}", year / 100),
             Some(b'd') => format!("{:02}", time.tm_mday),
             Some(b'D' | b'x') => {
-                format!("{:02}/{:02}/{:02}", time.tm_mon + 1, time.tm_mday, year % 100)
+                format!(
+                    "{:02}/{:02}/{:02}",
+                    time.tm_mon + 1,
+                    time.tm_mday,
+                    year % 100
+                )
             }
             Some(b'e') => format!("{:2}", time.tm_mday),
             Some(b'F') => format!("{year:04}-{:02}-{:02}", time.tm_mon + 1, time.tm_mday),
@@ -443,7 +487,10 @@ mod tests {
         assert_eq!(text, b"2024-02-29 12:34:56 Thu 060 09 24 %");
         assert_eq!(unix_seconds(&time), 1_709_210_096);
         let before = broken_down(-1);
-        assert_eq!((before.tm_year, before.tm_yday, before.tm_sec), (69, 364, 59));
+        assert_eq!(
+            (before.tm_year, before.tm_yday, before.tm_sec),
+            (69, 364, 59)
+        );
         // 1 January 2021 belongs to the last week of 2020.
         assert_eq!(iso_week(&broken_down(1_609_459_200)), (2020, 53));
         assert_eq!(iso_week(&broken_down(1_735_603_200)), (2025, 1));

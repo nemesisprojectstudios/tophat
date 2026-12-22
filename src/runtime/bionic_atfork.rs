@@ -2,8 +2,6 @@
 
 //! Bionic at-fork registration from Nightcap's bionic_atfork_runtime.cc.
 
-#[cfg(windows)]
-use super::winlibc as libc;
 use std::ffi::c_void;
 
 pub type BionicAtForkCallback = unsafe extern "sysv64" fn();

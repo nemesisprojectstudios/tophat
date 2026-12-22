@@ -147,17 +147,26 @@ fn table() -> &'static RwLock<Table> {
     static TABLE: std::sync::OnceLock<RwLock<Table>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let streams = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
-        RwLock::new(streams.map(|name| {
-            let handle = unsafe { GetStdHandle(name) };
-            let is_open = !handle.is_null() && handle as isize != -1;
-            let file = is_open.then(|| ManuallyDrop::new(unsafe { File::from_raw_handle(handle) }));
-            Some(Arc::new(new_entry(Kind::Stream(file), O_RDWR)))
-        }).into())
+        RwLock::new(
+            streams
+                .map(|name| {
+                    let handle = unsafe { GetStdHandle(name) };
+                    let is_open = !handle.is_null() && handle as isize != -1;
+                    let file = is_open
+                        .then(|| ManuallyDrop::new(unsafe { File::from_raw_handle(handle) }));
+                    Some(Arc::new(new_entry(Kind::Stream(file), O_RDWR)))
+                })
+                .into(),
+        )
     })
 }
 
 fn new_entry(kind: Kind, flags: c_int) -> Entry {
-    Entry { kind, flags: AtomicI32::new(flags), position: Mutex::new(0) }
+    Entry {
+        kind,
+        flags: AtomicI32::new(flags),
+        position: Mutex::new(0),
+    }
 }
 
 fn insert(entry: Arc<Entry>, lowest: usize) -> c_int {
@@ -184,7 +193,9 @@ pub(super) fn add(kind: Kind, flags: c_int) -> c_int {
 
 pub(super) fn find(fd: c_int) -> Option<Arc<Entry>> {
     let table = table().read().unwrap_or_else(PoisonError::into_inner);
-    let entry = usize::try_from(fd).ok().and_then(|fd| table.get(fd)?.clone());
+    let entry = usize::try_from(fd)
+        .ok()
+        .and_then(|fd| table.get(fd)?.clone());
     if entry.is_none() {
         let _: i32 = fail(EBADF);
     }
@@ -222,8 +233,14 @@ pub unsafe extern "sysv64" fn open(path: *const c_char, flags: c_int, _mode: mod
         if writes {
             return fail(EISDIR);
         }
-        let folder = File::options().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path);
-        return folder.map_or_else(|error| io(&error), |folder| add(Kind::Folder(folder), flags));
+        let folder = File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path);
+        return folder.map_or_else(
+            |error| io(&error),
+            |folder| add(Kind::Folder(folder), flags),
+        );
     }
     let mut options = File::options();
     options.read(access != O_WRONLY).write(writes);
@@ -242,7 +259,9 @@ pub unsafe extern "sysv64" fn open(path: *const c_char, flags: c_int, _mode: mod
 pub unsafe extern "sysv64" fn close(fd: c_int) -> c_int {
     let entry = {
         let mut table = table().write().unwrap_or_else(PoisonError::into_inner);
-        usize::try_from(fd).ok().and_then(|fd| table.get_mut(fd)?.take())
+        usize::try_from(fd)
+            .ok()
+            .and_then(|fd| table.get_mut(fd)?.take())
     };
     let Some(entry) = entry else {
         return fail(EBADF);
@@ -259,7 +278,9 @@ pub(super) unsafe extern "sysv64" fn dup(fd: c_int) -> c_int {
 
 pub(super) unsafe extern "sysv64" fn dup2(fd: c_int, wanted: c_int) -> c_int {
     let Some(entry) = find(fd) else { return -1 };
-    let Ok(at) = usize::try_from(wanted) else { return fail(EBADF) };
+    let Ok(at) = usize::try_from(wanted) else {
+        return fail(EBADF);
+    };
     if at >= LIMIT {
         return fail(EBADF);
     }
@@ -299,8 +320,13 @@ fn finish_read(result: std::io::Result<usize>) -> isize {
     match result {
         Ok(size) => size as isize,
         Err(error)
-            if matches!(error.raw_os_error().map(|code| code as u32),
-                Some(ERROR_HANDLE_EOF | ERROR_BROKEN_PIPE)) => 0,
+            if matches!(
+                error.raw_os_error().map(|code| code as u32),
+                Some(ERROR_HANDLE_EOF | ERROR_BROKEN_PIPE)
+            ) =>
+        {
+            0
+        }
         Err(error) => io(&error),
     }
 }
@@ -372,20 +398,39 @@ unsafe fn vectored(parts: *const iovec, count: c_int, run: impl Fn(&iovec) -> is
     total
 }
 
-pub unsafe extern "sysv64" fn pread(fd: c_int, buffer: *mut c_void, size: usize, offset: off_t) -> isize {
+pub unsafe extern "sysv64" fn pread(
+    fd: c_int,
+    buffer: *mut c_void,
+    size: usize,
+    offset: off_t,
+) -> isize {
     let Some(entry) = find(fd) else { return -1 };
-    let Kind::File(file) = &entry.kind else { return fail(ESPIPE) };
-    let Ok(offset) = u64::try_from(offset) else { return fail(EINVAL) };
+    let Kind::File(file) = &entry.kind else {
+        return fail(ESPIPE);
+    };
+    let Ok(offset) = u64::try_from(offset) else {
+        return fail(EINVAL);
+    };
     let buffer = std::slice::from_raw_parts_mut(buffer.cast::<u8>(), size.min(1 << 30));
     finish_read(file.seek_read(buffer, offset))
 }
 
-pub unsafe extern "sysv64" fn pwrite(fd: c_int, buffer: *const c_void, size: usize, offset: off_t) -> isize {
+pub unsafe extern "sysv64" fn pwrite(
+    fd: c_int,
+    buffer: *const c_void,
+    size: usize,
+    offset: off_t,
+) -> isize {
     let Some(entry) = find(fd) else { return -1 };
-    let Kind::File(file) = &entry.kind else { return fail(ESPIPE) };
-    let Ok(offset) = u64::try_from(offset) else { return fail(EINVAL) };
+    let Kind::File(file) = &entry.kind else {
+        return fail(ESPIPE);
+    };
+    let Ok(offset) = u64::try_from(offset) else {
+        return fail(EINVAL);
+    };
     let buffer = std::slice::from_raw_parts(buffer.cast::<u8>(), size.min(1 << 30));
-    file.seek_write(buffer, offset).map_or_else(|error| io(&error), |size| size as isize)
+    file.seek_write(buffer, offset)
+        .map_or_else(|error| io(&error), |size| size as isize)
 }
 
 pub use pread as pread64;
@@ -393,7 +438,9 @@ pub use pwrite as pwrite64;
 
 pub unsafe extern "sysv64" fn lseek(fd: c_int, offset: off_t, whence: c_int) -> off_t {
     let Some(entry) = find(fd) else { return -1 };
-    let Kind::File(file) = &entry.kind else { return fail(ESPIPE) };
+    let Kind::File(file) = &entry.kind else {
+        return fail(ESPIPE);
+    };
     let mut position = lock(&entry.position);
     let base = match whence {
         SEEK_SET => 0,
@@ -404,7 +451,10 @@ pub unsafe extern "sysv64" fn lseek(fd: c_int, offset: off_t, whence: c_int) -> 
         },
         _ => return fail(EINVAL),
     };
-    match base.checked_add(offset).and_then(|target| u64::try_from(target).ok()) {
+    match base
+        .checked_add(offset)
+        .and_then(|target| u64::try_from(target).ok())
+    {
         Some(target) => {
             *position = target;
             target as off_t
@@ -423,13 +473,28 @@ pub(super) unsafe extern "sysv64" fn ftruncate(fd: c_int, size: off_t) -> c_int 
 }
 
 /// Returns the error instead of setting `errno`, as POSIX says.
-pub(super) unsafe extern "sysv64" fn posix_fallocate(fd: c_int, offset: off_t, size: off_t) -> c_int {
+pub(super) unsafe extern "sysv64" fn posix_fallocate(
+    fd: c_int,
+    offset: off_t,
+    size: off_t,
+) -> c_int {
     let Some(entry) = find(fd) else { return EBADF };
-    let Kind::File(file) = &entry.kind else { return ESPIPE };
-    let Some(end) = offset.checked_add(size).and_then(|end| u64::try_from(end).ok()) else {
+    let Kind::File(file) = &entry.kind else {
+        return ESPIPE;
+    };
+    let Some(end) = offset
+        .checked_add(size)
+        .and_then(|end| u64::try_from(end).ok())
+    else {
         return EINVAL;
     };
-    let grow = || if file.metadata()?.len() < end { file.set_len(end) } else { Ok(()) };
+    let grow = || {
+        if file.metadata()?.len() < end {
+            file.set_len(end)
+        } else {
+            Ok(())
+        }
+    };
     grow().map_or_else(|error| error_number(&error), |()| 0)
 }
 
@@ -478,7 +543,10 @@ pub(super) unsafe extern "sysv64" fn fcntl(fd: c_int, command: c_int, argument: 
 
 fn file_time(high: u32, low: u32) -> timespec {
     let ticks = (i64::from(high) << 32 | i64::from(low)) - 116_444_736_000_000_000;
-    timespec { tv_sec: ticks.div_euclid(10_000_000), tv_nsec: ticks.rem_euclid(10_000_000) * 100 }
+    timespec {
+        tv_sec: ticks.div_euclid(10_000_000),
+        tv_nsec: ticks.rem_euclid(10_000_000) * 100,
+    }
 }
 
 fn describe(file: &File) -> Result<stat, i32> {
@@ -519,7 +587,11 @@ fn blank_stat(mode: mode_t) -> stat {
 }
 
 unsafe fn describe_path(path: *const c_char, output: *mut stat, follow: bool) -> c_int {
-    let link = if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
+    let link = if follow {
+        0
+    } else {
+        FILE_FLAG_OPEN_REPARSE_POINT
+    };
     let name = bytes(path);
     if name.is_empty() {
         return fail(ENOENT);
@@ -528,7 +600,10 @@ unsafe fn describe_path(path: *const c_char, output: *mut stat, follow: bool) ->
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | link)
         .open(host_path(name));
-    match file.map_err(|error| error_number(&error)).and_then(|file| describe(&file)) {
+    match file
+        .map_err(|error| error_number(&error))
+        .and_then(|file| describe(&file))
+    {
         Ok(result) => {
             *output = result;
             0
@@ -572,10 +647,20 @@ fn wide_path(path: &std::path::Path) -> Vec<u16> {
 unsafe fn space(path: *const c_char) -> Result<(u64, u64), i32> {
     let path = host_path(bytes(path));
     // Windows asks for a folder.
-    let folder = if path.is_dir() { Some(path.as_path()) } else { path.parent() };
+    let folder = if path.is_dir() {
+        Some(path.as_path())
+    } else {
+        path.parent()
+    };
     let (mut usable, mut total) = (0, 0);
     let folder = wide_path(folder.unwrap_or(&path));
-    if GetDiskFreeSpaceExW(folder.as_ptr(), &mut usable, &mut total, std::ptr::null_mut()) == 0 {
+    if GetDiskFreeSpaceExW(
+        folder.as_ptr(),
+        &mut usable,
+        &mut total,
+        std::ptr::null_mut(),
+    ) == 0
+    {
         return Err(last_error());
     }
     Ok((usable, total))
@@ -590,7 +675,8 @@ pub unsafe extern "sysv64" fn guest_statvfs(path: *const c_char, output: *mut st
     *output = std::mem::zeroed();
     let output = &mut *output;
     (output.f_bsize, output.f_frsize, output.f_namemax) = (block, block, 255);
-    (output.f_blocks, output.f_bfree, output.f_bavail) = (total / block, free / block, free / block);
+    (output.f_blocks, output.f_bfree, output.f_bavail) =
+        (total / block, free / block, free / block);
     0
 }
 pub unsafe extern "sysv64" fn guest_statfs(path: *const c_char, output: *mut statfs) -> c_int {
@@ -602,12 +688,16 @@ pub unsafe extern "sysv64" fn guest_statfs(path: *const c_char, output: *mut sta
     *output = std::mem::zeroed();
     let output = &mut *output;
     (output.f_bsize, output.f_frsize, output.f_namelen) = (block, block, 255);
-    (output.f_blocks, output.f_bfree, output.f_bavail) = (total / block, free / block, free / block);
+    (output.f_blocks, output.f_bfree, output.f_bavail) =
+        (total / block, free / block, free / block);
     0
 }
 pub use {guest_statfs as statfs, guest_statvfs as statvfs};
 
-unsafe fn on_path(path: *const c_char, run: impl FnOnce(std::path::PathBuf) -> std::io::Result<()>) -> c_int {
+unsafe fn on_path(
+    path: *const c_char,
+    run: impl FnOnce(std::path::PathBuf) -> std::io::Result<()>,
+) -> c_int {
     let name = bytes(path);
     if name.is_empty() {
         return fail(ENOENT);
@@ -635,7 +725,13 @@ pub unsafe extern "sysv64" fn unlink(path: *const c_char) -> c_int {
     on_path(path, std::fs::remove_file)
 }
 pub(super) unsafe extern "sysv64" fn remove(path: *const c_char) -> c_int {
-    on_path(path, |path| if path.is_dir() { std::fs::remove_dir(path) } else { std::fs::remove_file(path) })
+    on_path(path, |path| {
+        if path.is_dir() {
+            std::fs::remove_dir(path)
+        } else {
+            std::fs::remove_file(path)
+        }
+    })
 }
 pub unsafe extern "sysv64" fn rename(from: *const c_char, to: *const c_char) -> c_int {
     let to = host_path(bytes(to));
@@ -673,10 +769,21 @@ unsafe fn set_times(path: *const c_char, times: Option<[i64; 2]>) -> c_int {
         Ok(())
     })
 }
-pub(super) unsafe extern "sysv64" fn utime(path: *const c_char, times: *const [time_t; 2]) -> c_int {
-    set_times(path, times.as_ref().map(|times| times.map(|seconds| seconds * 1_000_000_000)))
+pub(super) unsafe extern "sysv64" fn utime(
+    path: *const c_char,
+    times: *const [time_t; 2],
+) -> c_int {
+    set_times(
+        path,
+        times
+            .as_ref()
+            .map(|times| times.map(|seconds| seconds * 1_000_000_000)),
+    )
 }
-pub(super) unsafe extern "sysv64" fn utimes(path: *const c_char, times: *const [timeval; 2]) -> c_int {
+pub(super) unsafe extern "sysv64" fn utimes(
+    path: *const c_char,
+    times: *const [timeval; 2],
+) -> c_int {
     let nanos = |time: timeval| time.tv_sec * 1_000_000_000 + time.tv_usec * 1000;
     set_times(path, times.as_ref().map(|times| times.map(nanos)))
 }
@@ -720,7 +827,11 @@ pub(super) unsafe extern "sysv64" fn getcwd(buffer: *mut c_char, size: usize) ->
     give_text(&guest_path(&folder), buffer, size)
 }
 
-pub unsafe extern "sysv64" fn readlink(path: *const c_char, buffer: *mut c_char, size: usize) -> isize {
+pub unsafe extern "sysv64" fn readlink(
+    path: *const c_char,
+    buffer: *mut c_char,
+    size: usize,
+) -> isize {
     let name = bytes(path);
     let target = if name == b"/proc/self/exe" {
         std::env::current_exe()
@@ -749,6 +860,7 @@ pub(super) struct Dirent {
     d_name: [u8; 256],
 }
 
+#[allow(clippy::upper_case_acronyms)]
 pub struct DIR {
     names: std::vec::IntoIter<(String, bool)>,
     entry: Dirent,
@@ -764,12 +876,15 @@ pub unsafe extern "sysv64" fn opendir(path: *const c_char) -> *mut DIR {
     };
     let mut names = vec![(".".to_string(), true), ("..".to_string(), true)];
     names.extend(entries.flatten().map(|entry| {
-        let is_folder = entry.metadata().is_ok_and(|metadata| {
-            metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
-        });
+        let is_folder = entry
+            .metadata()
+            .is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0);
         (entry.file_name().to_string_lossy().into_owned(), is_folder)
     }));
-    Box::into_raw(Box::new(DIR { names: names.into_iter(), entry: std::mem::zeroed() }))
+    Box::into_raw(Box::new(DIR {
+        names: names.into_iter(),
+        entry: std::mem::zeroed(),
+    }))
 }
 
 pub(super) unsafe extern "sysv64" fn readdir(folder: *mut DIR) -> *mut Dirent {

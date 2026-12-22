@@ -5,8 +5,6 @@
 //! The main thread owns it and pumps its events between Roblox's main-thread
 //! messages, so nothing here may block.
 
-#[cfg(windows)]
-use super::winlibc as libc;
 use std::num::NonZeroU32;
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};

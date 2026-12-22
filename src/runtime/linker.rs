@@ -6,8 +6,6 @@
 //! module owns only the pure export policy, symbol registry and tests; it does
 //! not dlopen host libraries or register process-global symbols.
 
-#[cfg(windows)]
-use super::winlibc as libc;
 use std::collections::HashMap;
 
 use super::android_assets;

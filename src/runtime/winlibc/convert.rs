@@ -32,7 +32,9 @@ pub(super) fn integer(text: &[u8], base: u32) -> (bool, u64, usize, bool) {
     let first = at;
     let (mut value, mut overflows) = (0_u64, false);
     while let Some(digit) = digit(at, base) {
-        let next = value.checked_mul(base.into()).and_then(|value| value.checked_add(digit.into()));
+        let next = value
+            .checked_mul(base.into())
+            .and_then(|value| value.checked_add(digit.into()));
         overflows |= next.is_none();
         value = next.unwrap_or(u64::MAX);
         at += 1;
@@ -54,7 +56,15 @@ pub(super) fn signed(text: &[u8], base: u32) -> (i64, usize, bool) {
         return (if negative { i64::MIN } else { i64::MAX }, used, true);
     }
     let value = value as i64;
-    (if negative { value.wrapping_neg() } else { value }, used, false)
+    (
+        if negative {
+            value.wrapping_neg()
+        } else {
+            value
+        },
+        used,
+        false,
+    )
 }
 
 pub(super) fn unsigned(text: &[u8], base: u32) -> (u64, usize, bool) {
@@ -62,7 +72,15 @@ pub(super) fn unsigned(text: &[u8], base: u32) -> (u64, usize, bool) {
     if overflows {
         return (u64::MAX, used, true);
     }
-    (if negative { value.wrapping_neg() } else { value }, used, false)
+    (
+        if negative {
+            value.wrapping_neg()
+        } else {
+            value
+        },
+        used,
+        false,
+    )
 }
 
 fn hexadecimal(text: &[u8]) -> Option<(f64, usize)> {
@@ -72,7 +90,9 @@ fn hexadecimal(text: &[u8]) -> Option<(f64, usize)> {
         match text.get(at) {
             Some(b'.') if !fraction => fraction = true,
             Some(byte) => {
-                let Some(digit) = char::from(*byte).to_digit(16) else { break };
+                let Some(digit) = char::from(*byte).to_digit(16) else {
+                    break;
+                };
                 digits += 1;
                 if mantissa >> 60 == 0 {
                     mantissa = mantissa << 4 | u64::from(digit);
@@ -107,7 +127,9 @@ pub(super) fn float(text: &[u8]) -> (f64, usize) {
     let sign = usize::from(matches!(rest.first(), Some(b'-' | b'+')));
     let number = &rest[sign..];
     let starts = |word: &str| {
-        number.get(..word.len()).is_some_and(|text| text.eq_ignore_ascii_case(word.as_bytes()))
+        number
+            .get(..word.len())
+            .is_some_and(|text| text.eq_ignore_ascii_case(word.as_bytes()))
     };
     let (value, used) = if starts("infinity") {
         (f64::INFINITY, 8)
@@ -118,7 +140,12 @@ pub(super) fn float(text: &[u8]) -> (f64, usize) {
     } else if let Some(result) = starts("0x").then(|| hexadecimal(number)).flatten() {
         result
     } else {
-        let digits = |from: usize| number[from..].iter().take_while(|b| b.is_ascii_digit()).count();
+        let digits = |from: usize| {
+            number[from..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count()
+        };
         let whole = digits(0);
         let mut used = whole;
         let mut decimals = 0;
@@ -131,7 +158,9 @@ pub(super) fn float(text: &[u8]) -> (f64, usize) {
         }
         if matches!(number.get(used), Some(b'e' | b'E')) {
             let sign = usize::from(matches!(number.get(used + 1), Some(b'-' | b'+')));
-            let count = number.get(used + 1 + sign..).map_or(0, |_| digits(used + 1 + sign));
+            let count = number
+                .get(used + 1 + sign..)
+                .map_or(0, |_| digits(used + 1 + sign));
             if count > 0 {
                 used += 1 + sign + count;
             }
@@ -139,7 +168,11 @@ pub(super) fn float(text: &[u8]) -> (f64, usize) {
         let text = std::str::from_utf8(&number[..used]).unwrap_or("0");
         (text.parse().unwrap_or(0.0), used)
     };
-    let value = if rest.first() == Some(&b'-') { -value } else { value };
+    let value = if rest.first() == Some(&b'-') {
+        -value
+    } else {
+        value
+    };
     (value, start + sign + used)
 }
 
@@ -157,14 +190,22 @@ fn report_range(overflows: bool) {
 
 /// # Safety
 /// As in C, for this and the functions below.
-pub unsafe extern "sysv64" fn strtoll(text: *const c_char, end: *mut *mut c_char, base: i32) -> i64 {
+pub unsafe extern "sysv64" fn strtoll(
+    text: *const c_char,
+    end: *mut *mut c_char,
+    base: i32,
+) -> i64 {
     let (value, used, overflows) = signed(bytes(text), base as u32);
     finish(text, end, used);
     report_range(overflows);
     value
 }
 
-pub unsafe extern "sysv64" fn strtoull(text: *const c_char, end: *mut *mut c_char, base: i32) -> u64 {
+pub unsafe extern "sysv64" fn strtoull(
+    text: *const c_char,
+    end: *mut *mut c_char,
+    base: i32,
+) -> u64 {
     let (value, used, overflows) = unsigned(bytes(text), base as u32);
     finish(text, end, used);
     report_range(overflows);
@@ -195,7 +236,9 @@ pub unsafe extern "sysv64" fn strtof(text: *const c_char, end: *mut *mut c_char)
     let (value, used) = float(source);
     finish(text, end, used);
     // Straight from the text, because rounding twice can be off by one.
-    let direct = std::str::from_utf8(&source[..used]).ok().and_then(|text| text.trim().parse().ok());
+    let direct = std::str::from_utf8(&source[..used])
+        .ok()
+        .and_then(|text| text.trim().parse().ok());
     let value = direct.unwrap_or(value as f32);
     report_range(value.is_infinite() && !is_named(text, used));
     value
@@ -203,7 +246,9 @@ pub unsafe extern "sysv64" fn strtof(text: *const c_char, end: *mut *mut c_char)
 
 /// Whether the text says "inf" instead of being too large.
 unsafe fn is_named(text: *const c_char, used: usize) -> bool {
-    bytes(text)[..used].iter().any(|byte| matches!(byte, b'n' | b'N'))
+    bytes(text)[..used]
+        .iter()
+        .any(|byte| matches!(byte, b'n' | b'N'))
 }
 
 #[cfg(test)]

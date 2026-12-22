@@ -84,7 +84,9 @@ impl VaListTag {
             self.overflow_arg_area = self.overflow_arg_area.with_addr(aligned + 16);
             return (aligned as *const u128).read();
         }
-        let slot = self.reg_save_area.wrapping_byte_add(self.fp_offset as usize);
+        let slot = self
+            .reg_save_area
+            .wrapping_byte_add(self.fp_offset as usize);
         self.fp_offset += 16;
         slot.cast::<u128>().read_unaligned()
     }
