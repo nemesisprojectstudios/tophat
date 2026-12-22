@@ -62,6 +62,8 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 
 46. `src/runtime/stats_overlay.rs` draws the performance overlay: frame rate and frame time (now, average, 1% low, 0.1% low, each with its own switch), a graph, ping, processor, RAM and video memory. The lows average the slowest hundredth and thousandth of the last 30 seconds. It rereads config.yaml twice a second, so changes apply while Roblox runs.
 
+47. `src/elfid.rs` reads all dynamic symbols at once and looks names up in a map. Before, each of about 50 lookups walked the file and reread its string table for every symbol. Startup in the cloud container (debug build, real Roblox, current settings) fell from 11 to 2 seconds, and the first frame came after 4 seconds instead of 13.
+
 ## Validation of this change
 
 - 340 unit tests pass, including race tests that hung on the previous code.
