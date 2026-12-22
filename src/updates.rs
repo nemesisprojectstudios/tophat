@@ -16,7 +16,9 @@ const RELEASES: &str = "https://api.github.com/repos/nemesisprojectstudios/topha
 /// The commit of `main` in what `git ls-remote` prints.
 fn listed_commit(output: &str) -> Option<&str> {
     let (commit, name) = output.lines().next()?.split_once('\t')?;
-    let is_commit = commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit());
+    // SHA-1 and SHA-256 repositories.
+    let is_commit =
+        matches!(commit.len(), 40 | 64) && commit.chars().all(|c| c.is_ascii_hexdigit());
     (is_commit && name == "refs/heads/main").then_some(commit)
 }
 
@@ -111,6 +113,9 @@ mod tests {
         let commit = "4b58c80aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let line = format!("{commit}\trefs/heads/main\n");
         assert_eq!(listed_commit(&line), Some(commit));
+        let long = "ab".repeat(32);
+        let line_with_long = format!("{long}\trefs/heads/main\n");
+        assert_eq!(listed_commit(&line_with_long), Some(long.as_str()));
         assert_eq!(listed_commit(&line.replace("main", "other")), None);
         assert_eq!(listed_commit("error"), None);
     }
