@@ -6,6 +6,7 @@
 
 use super::bionic_pthread::current_tid as tid;
 use super::errno;
+use super::vulkan_slow::{wait, wakes, Work};
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
@@ -223,7 +224,9 @@ pub unsafe extern "C" fn bionic_pthread_rwlock_rdlock_ffi(rwlock: *mut c_void) -
         ) {
             continue;
         }
-        futex(state.cast(), libc::FUTEX_WAIT, pending as u32, true);
+        wait(state as usize, Work::Locks, || {
+            futex(state.cast(), libc::FUTEX_WAIT, pending as u32, true)
+        });
     }
 }
 
@@ -256,7 +259,9 @@ pub unsafe extern "C" fn bionic_pthread_rwlock_wrlock_ffi(rwlock: *mut c_void) -
         ) {
             continue;
         }
-        futex(state.cast(), libc::FUTEX_WAIT, pending as u32, true);
+        wait(state as usize, Work::Locks, || {
+            futex(state.cast(), libc::FUTEX_WAIT, pending as u32, true)
+        });
     }
 }
 
@@ -284,6 +289,7 @@ pub unsafe extern "C" fn bionic_pthread_rwlock_unlock_ffi(rwlock: *mut c_void) -
     // unlock sees every sleeper. Clearing before the wake makes late ones retry.
     if old & RWLOCK_PENDING_MASK != 0 {
         fetch_and_i32(state, !RWLOCK_PENDING_MASK, Ordering::Relaxed);
+        wakes(state as usize);
         futex(state.cast(), libc::FUTEX_WAKE, i32::MAX as u32, true);
     }
     0
@@ -341,6 +347,37 @@ unsafe fn sem_inc(count: *mut c_void) -> i32 {
     sem_value(old)
 }
 
+/// Passes everything on. Roblox's own locks wait through this call.
+pub unsafe extern "C" fn bionic_syscall_ffi(
+    number: libc::c_long,
+    first: usize,
+    second: usize,
+    third: usize,
+    fourth: usize,
+    fifth: usize,
+    sixth: usize,
+) -> libc::c_long {
+    let run = || libc::syscall(number, first, second, third, fourth, fifth, sixth);
+    if number != libc::SYS_futex {
+        return run();
+    }
+    match second as c_int & libc::FUTEX_CMD_MASK {
+        libc::FUTEX_WAIT | libc::FUTEX_WAIT_BITSET => wait(first, Work::Others, run),
+        libc::FUTEX_WAKE | libc::FUTEX_WAKE_BITSET => {
+            wakes(first);
+            run()
+        }
+        _ => run(),
+    }
+}
+
+pub unsafe extern "C" fn bionic_nanosleep_ffi(
+    time: *const libc::timespec,
+    remaining: *mut libc::timespec,
+) -> c_int {
+    wait(0, Work::Others, || libc::nanosleep(time, remaining))
+}
+
 pub unsafe extern "C" fn bionic_sem_init_ffi(
     semaphore: *mut c_void,
     process_shared: c_int,
@@ -373,7 +410,9 @@ pub unsafe extern "C" fn bionic_sem_wait_ffi(semaphore: *mut c_void) -> c_int {
         if sem_dec(count) > 0 {
             return 0;
         }
-        let rc = futex(count.cast(), libc::FUTEX_WAIT, SEM_MINUS_ONE, true);
+        let rc = wait(count as usize, Work::Others, || {
+            futex(count.cast(), libc::FUTEX_WAIT, SEM_MINUS_ONE, true)
+        });
         if rc != 0 && errno::last() == libc::EINTR {
             continue;
         }
@@ -388,6 +427,7 @@ pub unsafe extern "C" fn bionic_sem_post_ffi(semaphore: *mut c_void) -> c_int {
     let count = sem_count(semaphore);
     let old = sem_inc(count);
     if old < 0 {
+        wakes(count as usize);
         futex(count.cast(), libc::FUTEX_WAKE, i32::MAX as u32, true);
     } else if old == SEM_VALUE_MAX {
         errno::set(libc::EOVERFLOW);
@@ -399,6 +439,23 @@ pub unsafe extern "C" fn bionic_sem_post_ffi(semaphore: *mut c_void) -> c_int {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_calls_keep_their_result_and_error() {
+        unsafe {
+            let pid = bionic_syscall_ffi(libc::SYS_getpid, 0, 0, 0, 0, 0, 0);
+            assert_eq!(pid, libc::c_long::from(libc::getpid()));
+            // The word is not 1, so the kernel refuses to wait.
+            let word = 0_u32;
+            let address = &word as *const u32 as usize;
+            let wait = FUTEX_WAIT_PRIVATE as usize;
+            assert_eq!(
+                bionic_syscall_ffi(libc::SYS_futex, address, wait, 1, 0, 0, 0),
+                -1
+            );
+            assert_eq!(errno::last(), libc::EAGAIN);
+        }
+    }
 
     #[test]
     fn once_runs_only_the_first_initializer() {

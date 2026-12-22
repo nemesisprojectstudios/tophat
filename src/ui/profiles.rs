@@ -8,7 +8,9 @@ use std::path::Path;
 
 use eframe::egui::{self, Align, Key, Layout, RichText, Stroke, Ui};
 
-use super::{button, count, muted, primary_button, text_field, Purpose, TophatApp, BUTTON, LINE};
+use super::{
+    button, count, muted, primary_button, text_field, Purpose, TophatApp, ACTION, BUTTON, LINE,
+};
 use crate::profiles::{self, Profile};
 
 pub struct View {
@@ -41,9 +43,14 @@ impl View {
 
 enum Action {
     Load,
+    Update,
     Export,
     AskDelete,
     Delete,
+}
+
+fn small_button(ui: &mut Ui, text: &str, is_enabled: bool) -> egui::Response {
+    ui.add_enabled(is_enabled, egui::Button::new(text).min_size(ACTION))
 }
 
 impl TophatApp {
@@ -76,6 +83,22 @@ impl TophatApp {
             }
             Err(error) => self.report(Err(error)),
         }
+    }
+
+    /// The current flags and settings, as far as `profile` keeps them.
+    fn updated(&self, profile: &Profile) -> Profile {
+        Profile {
+            flags: profile.flags.as_ref().map(|_| self.files.flags()),
+            settings: profile.settings.as_ref().map(|_| self.files.values()),
+        }
+    }
+
+    fn update_profile(&mut self, name: &str, profile: &Profile) {
+        match profiles::save(&profiles::folder(), name, &self.updated(profile)) {
+            Ok(()) => self.note = Some(format!("Updated “{name}” to what you have now.")),
+            Err(error) => self.report(Err(error)),
+        }
+        self.profiles.open();
     }
 
     fn load_profile(&mut self, name: &str, profile: &Profile) {
@@ -156,12 +179,18 @@ impl TophatApp {
                         if button(ui, "Delete for good").clicked() {
                             action = Some((index, Action::Delete));
                         }
-                    } else if button(ui, "Delete").clicked() {
+                    } else if small_button(ui, "Delete", true).clicked() {
                         action = Some((index, Action::AskDelete));
                     }
-                    let export = egui::Button::new("Export").min_size(BUTTON);
-                    if ui.add_enabled(!self.has_dialog, export).clicked() {
+                    if small_button(ui, "Export", !self.has_dialog).clicked() {
                         action = Some((index, Action::Export));
+                    }
+                    let differs = self.updated(profile) != *profile;
+                    let update = small_button(ui, "Update", differs)
+                        .on_hover_text("Replaces what is in this profile with what you have now.")
+                        .on_disabled_hover_text("This profile is what you have now.");
+                    if update.clicked() {
+                        action = Some((index, Action::Update));
                     }
                     if primary_button(ui, "Load").clicked() {
                         action = Some((index, Action::Load));
@@ -180,6 +209,7 @@ impl TophatApp {
         };
         let (name, profile) = self.profiles.list[index].clone();
         match action {
+            Action::Update => self.update_profile(&name, &profile),
             Action::Load => self.load_profile(&name, &profile),
             Action::Export => self.pick_file(ui.ctx(), Purpose::ExportProfile(name)),
             Action::AskDelete => self.profiles.deleting = Some(name),

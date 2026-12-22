@@ -314,6 +314,7 @@ pub fn trim_after_graphics_setup() {
         .stack_size(64 * 1024)
         .spawn(|| {
             std::thread::sleep(Duration::from_millis(1500));
+            #[cfg(not(windows))]
             release_unused_memory();
             #[cfg(target_os = "linux")]
             {
@@ -349,7 +350,9 @@ pub fn start_idle_releaser() {
                     continue;
                 }
                 idle_ticks += 1;
-                if idle_ticks.is_multiple_of(RELEASE_EVERY) {
+                // Windows would take the whole program out of RAM, and the next
+                // click would have to load it again.
+                if cfg!(not(windows)) && idle_ticks.is_multiple_of(RELEASE_EVERY) {
                     release_unused_memory();
                     logger::info(&format!("Memory: released unused pages, {}", memory_now()));
                 }

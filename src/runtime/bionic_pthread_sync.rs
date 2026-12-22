@@ -6,6 +6,7 @@
 
 use super::bionic_pthread::current_tid as tid;
 use super::errno;
+use super::vulkan_slow::{wait, wakes, Work};
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, Ordering};
@@ -170,13 +171,13 @@ unsafe fn normal_lock(mutex: *mut c_void, shared: u16) -> c_int {
     }
     let unlocked = shared;
     let contended = shared | MUTEX_CONTENDED;
-    loop {
+    wait(mutex as usize, Work::Locks, || loop {
         let old = exchange16(state, contended, Ordering::Acquire);
         if old == unlocked {
             return 0;
         }
         mutex_futex(mutex, libc::FUTEX_WAIT, contended, shared != 0);
-    }
+    })
 }
 
 unsafe fn normal_unlock(mutex: *mut c_void, shared: u16) {
@@ -185,6 +186,7 @@ unsafe fn normal_unlock(mutex: *mut c_void, shared: u16) {
     let contended = shared | MUTEX_CONTENDED;
     let old = exchange16(state, unlocked, Ordering::Release);
     if old == contended {
+        wakes(mutex as usize);
         mutex_futex(mutex, libc::FUTEX_WAKE, 1, shared != 0);
     }
 }
@@ -251,7 +253,9 @@ unsafe fn owned_lock(mutex: *mut c_void, mut old: u16) -> c_int {
             }
             old = desired;
         }
-        mutex_futex(mutex, libc::FUTEX_WAIT, old, shared != 0);
+        wait(mutex as usize, Work::Locks, || {
+            mutex_futex(mutex, libc::FUTEX_WAIT, old, shared != 0)
+        });
         old = load16(state);
     }
 }
@@ -300,6 +304,7 @@ unsafe fn owned_unlock(mutex: *mut c_void, old: u16) -> c_int {
     let unlocked = kind | shared;
     let previous = exchange16(state, unlocked, Ordering::Release);
     if previous & MUTEX_STATE_MASK == MUTEX_CONTENDED {
+        wakes(mutex as usize);
         mutex_futex(mutex, libc::FUTEX_WAKE, 1, shared != 0);
     }
     0
@@ -457,6 +462,7 @@ unsafe fn cond_state(cond: *mut c_void) -> *mut c_void {
 
 unsafe fn cond_pulse(cond: *mut c_void, waiters: c_int) -> c_int {
     let state = cond_state(cond);
+    wakes(cond as usize);
     let previous = add32(state, COND_STEP, Ordering::Relaxed);
     let operation = if previous & COND_SHARED != 0 {
         libc::FUTEX_WAKE
@@ -501,7 +507,9 @@ unsafe fn cond_timedwait(
             }
             (operation, libc::FUTEX_BITSET_MATCH_ANY as u32)
         };
-        let rc = futex(state.cast(), operation, old, deadline, bitset);
+        let rc = wait(cond as usize, Work::Others, || {
+            futex(state.cast(), operation, old, deadline, bitset)
+        });
         if rc == 0 || errno::last() == libc::EAGAIN {
             break 0;
         }
