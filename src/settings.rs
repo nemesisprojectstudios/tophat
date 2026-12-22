@@ -418,6 +418,13 @@ pub const TOPHAT: &[Section] = &[
                 "false",
             ),
             setting(
+                "Remember servers",
+                "Lists the last 20 servers on the Play page, to join them again.",
+                Place::Tophat("games.history"),
+                ON_OFF,
+                "true",
+            ),
+            setting(
                 "Discord status",
                 "Shows the game you are playing on your Discord profile.",
                 Place::Tophat("integrations.discord_rpc.enabled"),

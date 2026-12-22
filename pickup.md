@@ -80,9 +80,15 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 58. `memory::tune_allocator` has its own values for `launch`. The window's (2 arenas, blocks over 256 KiB mapped one by one) applied to Roblox too. Eight runs of the sign-in page: the slowest 1 in 100 frames took 51 instead of 62 ms on average, for 43 MB more RAM. Four threads allocating at once are 4 times faster with small blocks and over 100 times with large ones.
 59. A profile of real Roblox (`perf record -e cpu-clock`) shows Tophat's own code at 0.3 to 0.6% of the processor time with a software driver, so `opt-level` and its hot paths are not worth more work now.
 
+60. `src/history.rs` remembers the last 20 servers from Roblox's `! Joining game` log line. Codes of private servers are only in that file (mode 0600); a command line names a server as `recent:<place>/<job>`. That Roblox still writes the line like this was not seen, because it needs a real join.
+61. A second `tophat launch` or `tophat open` hands its link to the running one through `tophat.sock` in the runtime folder (`src/runtime/instance.rs`), so there is never a second Roblox.
+62. `src/desktop.rs` adds an app menu entry and makes it open `roblox:` and `roblox-player:` links with `xdg-mime`. The user presses a button for it.
+63. Input methods show their preview in the text box, underlined (`TextEditor::compose`). Checked with unit tests only.
+64. The main loop's 100 µs rest must stay short: Nightcap found that Roblox posts a step to the main thread for every frame, and a late one costs a frame. Without GameMode, Nightcap also spins to keep the processor's clock up. Tophat logs the governor instead; decide after a log from the RTX 2060.
+
 ## Validation of this change
 
-- 350 unit tests pass, including race tests that hung on the previous code.
+- 357 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -134,7 +140,7 @@ Map the Roblox hosts to a local HTTPS server that answers 401 for `users.roblox.
 - Two runs on an RTX 2060 (Hyprland, 240 Hz): sign-in, saved session, joining, sound and leaving worked, with 235 frames per second in a game. Their problems were slow startup (item 47), text boxes (item 48), slow menus before and after a game (item 49) and a stray overlay (item 50). The first two and the last are reproduced and fixed on real Roblox. The menus after a game are not reproduced, because that needs an account; the frame count of the second run fits item 49.
 - Haptics exist only for VR in Nightcap.
 - Text drawing has no fallback fonts beyond Roblox's own, its emoji and egui's, so some scripts show boxes.
-- Input still missing: touch and input-method preview text.
+- Input still missing: touch.
 - On X11, synthetic wheel clicks and locked movement arrived twice from winit. Check with a real mouse.
 - The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.
 - Copying an ETC2 image to a buffer is skipped with a warning, and ETC2 copies to or from other formats are not translated. Nightcap handles both.

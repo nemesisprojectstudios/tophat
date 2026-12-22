@@ -20,8 +20,9 @@ use eframe::egui::{
     TextStyle, Ui,
 };
 
+use crate::history::{self, PastServer};
 use crate::settings::{self, Files, Group, Kind, Section, Setting};
-use crate::{config, install, logger, memory, paths, progress, roblox_settings};
+use crate::{config, desktop, install, logger, memory, paths, progress, roblox_settings};
 
 const BACKGROUND: Color32 = Color32::from_rgb(0x19, 0x1a, 0x1b);
 const PANEL: Color32 = Color32::from_rgb(0x12, 0x13, 0x14);
@@ -439,6 +440,9 @@ struct TophatApp {
     polled: Option<Instant>,
     flags: flags::View,
     profiles: profiles::View,
+    servers: Vec<PastServer>,
+    shows_all_servers: bool,
+    is_in_menu: bool,
     /// What just happened to the flags or profiles.
     note: Option<String>,
     has_dialog: bool,
@@ -464,6 +468,9 @@ impl TophatApp {
             polled: None,
             flags: Default::default(),
             profiles: Default::default(),
+            servers: history::load(&history::file()),
+            shows_all_servers: false,
+            is_in_menu: desktop::is_added(),
             note: None,
             has_dialog: false,
             is_closing: false,
@@ -626,6 +633,7 @@ impl TophatApp {
         }
         if let Some(Ok(Some(status))) = self.game.as_mut().map(Child::try_wait) {
             self.game = None;
+            self.servers = history::load(&history::file());
             if !status.success() {
                 let error = format!("Roblox ended with an error ({status}). The log says more.");
                 self.report(Err(error));
@@ -648,8 +656,97 @@ impl TophatApp {
         }
         // Roblox may have changed its file meanwhile.
         if context.input(|input| input.events.contains(&egui::Event::WindowFocused(true))) {
+            self.servers = history::load(&history::file());
             let reloaded = self.files.reload();
             self.report(reloaded.map(|()| None));
+        }
+    }
+
+    fn recent_servers(&mut self, ui: &mut Ui) {
+        ui.add_space(24.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Recent servers").size(18.0));
+            let clear = egui::Button::new(RichText::new("Clear").color(ACCENT_TEXT)).frame(false);
+            if ui.add(clear).clicked() {
+                let result = history::clear(&history::file());
+                self.report(result.map(|()| None));
+                self.servers.clear();
+            }
+        });
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs());
+        let mut rejoined = None;
+        const FEW: usize = 5;
+        let shown = if self.shows_all_servers {
+            usize::MAX
+        } else {
+            FEW
+        };
+        for server in self.servers.iter().take(shown) {
+            let top = ui.cursor().top();
+            let line = Stroke::new(1.0, LINE);
+            ui.painter().hline(ui.max_rect().x_range(), top, line);
+            let size = egui::vec2(ui.available_width(), 52.0);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                ui.set_min_height(52.0);
+                let join = egui::Button::new("Join again").min_size(BUTTON);
+                let join = ui.add_enabled(server.can_rejoin(), join);
+                if join
+                    .on_disabled_hover_text("Another game sent you there, so there is no way back")
+                    .clicked()
+                {
+                    rejoined = Some(server.reference());
+                }
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let name = match server.name.as_str() {
+                        "" => format!("Place {}", server.place_id),
+                        name => name.to_string(),
+                    };
+                    ui.add(egui::Label::new(name).truncate());
+                    let kind = if server.is_private() {
+                        "Private server, "
+                    } else {
+                        ""
+                    };
+                    let age = history::age(now.saturating_sub(server.last_played));
+                    muted(ui, format!("{kind}{age}"));
+                });
+            });
+        }
+        if self.servers.len() > shown {
+            let text = format!("Show all {}", self.servers.len());
+            if alone(ui, |ui| button(ui, &text)).clicked() {
+                self.shows_all_servers = true;
+            }
+        }
+        if let Some(reference) = rejoined {
+            self.launch(&reference);
+        }
+    }
+
+    fn menu_entry(&mut self, ui: &mut Ui) {
+        ui.add_space(24.0);
+        ui.label(RichText::new("App menu and links").size(18.0));
+        if self.is_in_menu {
+            ui.label("Tophat is in your app menu and opens Roblox links.");
+            if alone(ui, |ui| button(ui, "Remove")).clicked() {
+                let result = desktop::remove();
+                self.report(result.map(|()| Some("Removed from the app menu.")));
+                self.is_in_menu = desktop::is_added();
+            }
+            return;
+        }
+        ui.label("Starts Tophat from your app menu, and when you press Play on Roblox's website.");
+        if alone(ui, |ui| button(ui, "Add to app menu")).clicked() {
+            let result = desktop::add().map(|opens_links| match opens_links {
+                true => "Added. Roblox links open with Tophat now.",
+                false => "Added. Links need xdg-utils, which is not installed.",
+            });
+            self.report(result.map(Some));
+            self.is_in_menu = desktop::is_added();
         }
     }
 
@@ -716,6 +813,12 @@ impl TophatApp {
             ui.add_space(24.0);
             ui.label(RichText::new("Last game").size(18.0));
             ui.label(report);
+        }
+        if !self.servers.is_empty() && self.game.is_none() && installed.is_some() {
+            self.recent_servers(ui);
+        }
+        if cfg!(target_os = "linux") {
+            self.menu_entry(ui);
         }
         ui.add_space(24.0);
         ui.label(RichText::new("Good to know").size(18.0));
@@ -945,7 +1048,8 @@ impl TophatApp {
     }
 
     fn page(&mut self, ui: &mut Ui) {
-        ui.set_max_width(CONTENT_WIDTH.min(ui.available_width()));
+        // The scroll bar lies over the right edge.
+        ui.set_max_width(CONTENT_WIDTH.min(ui.available_width() - 12.0));
         let search = self.search.trim().to_lowercase();
         if !search.is_empty() {
             ui.heading("Settings found");

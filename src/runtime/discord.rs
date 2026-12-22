@@ -133,6 +133,12 @@ fn keep_alive(stream: &mut UnixStream) -> bool {
         && write_frame(stream, PONG, &String::from_utf8_lossy(&payload)).is_some()
 }
 
+pub fn place_name(place: i64) -> Option<String> {
+    look_up(place)
+        .map(|place| place.name)
+        .filter(|name| !name.is_empty())
+}
+
 fn look_up(place: i64) -> Option<Place> {
     let ask = |url: &str| -> Option<Value> {
         let text = Http::shared().get_string_within(url, LOOKUP_TIMEOUT).ok()?;

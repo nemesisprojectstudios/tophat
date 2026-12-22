@@ -39,6 +39,8 @@ pub enum InputEvent {
     Key(Key),
     /// Text from an input method.
     Text(String),
+    /// An input method's preview, and the cursor in it.
+    Preview(String, Option<usize>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -421,6 +423,12 @@ impl<R: Roblox> Input<R> {
             }
             InputEvent::Key(key) => self.key(&key),
             InputEvent::Text(text) => self.insert(&text),
+            InputEvent::Preview(text, cursor) => {
+                if let Some(editor) = &mut self.editor {
+                    let change = editor.compose(&text, cursor);
+                    self.report(change);
+                }
+            }
         }
     }
 

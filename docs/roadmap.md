@@ -273,9 +273,10 @@ scope.
 
 - [x] Window (egui/glow): install, play and all settings (`src/ui.rs`,
   `src/settings.rs`).
-- [ ] FastFlags editor (port from Ruststrap's `fastflags.rs`).
-- [ ] Roblox user settings editor (port from Ruststrap's `gbs.rs`).
-- [ ] Protocol handler / file associations where the platform allows.
+- [x] Fast flags editor and profiles (`src/ui/flags.rs`, `src/ui/profiles.rs`).
+- [x] Roblox settings editor (`src/roblox_settings.rs`).
+- [x] App menu entry that opens Roblox links on Linux (`src/desktop.rs`).
+- [ ] The same on Windows.
 
 ## Explicitly out of scope
 

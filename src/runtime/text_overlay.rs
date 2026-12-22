@@ -267,17 +267,28 @@ impl TextOverlay {
 
         let mut output = Vec::new();
         let (begin, end) = (within(selection.0), within(selection.1));
+        let composed = editor
+            .composed()
+            .map(|(begin, end)| (within(characters(begin)), within(characters(end))));
         let mut row_start = 0;
         for row in &galley.rows {
             let row_end = row_start + row.glyphs.len();
+            let x = |index: usize| match row.glyphs.get(index - row_start) {
+                Some(glyph) => glyph.pos.x,
+                None => row.size.x,
+            };
+            let row_left = left + row.pos.x;
+            let row_top = top + row.pos.y;
+            if let Some((begin, end)) = composed {
+                let (from, to) = (begin.max(row_start), end.min(row_end));
+                if from < to {
+                    let bottom = row_top + row.size.y;
+                    let line = [row_left + x(from), bottom - 2.0, row_left + x(to), bottom];
+                    clip.push(&mut output, line, color);
+                }
+            }
             let (from, to) = (begin.max(row_start), end.min(row_end));
             if from < to {
-                let x = |index: usize| match row.glyphs.get(index - row_start) {
-                    Some(glyph) => glyph.pos.x,
-                    None => row.size.x,
-                };
-                let row_left = left + row.pos.x;
-                let row_top = top + row.pos.y;
                 let area = [
                     row_left + x(from),
                     row_top,
@@ -404,6 +415,16 @@ mod tests {
         };
         assert_eq!(draw(password("abc")), draw(password("W.i")));
         assert_ne!(draw(text_box("abc")), draw(text_box("W.i")));
+    }
+
+    #[test]
+    fn a_preview_is_underlined() {
+        let mut editor = TextEditor::new(text_box("ab"));
+        let mut overlay = TextOverlay::new(Path::new("/nonexistent/content"));
+        let is_line = |one: &&Rectangle| one.size[0] > 15 && one.size[1] == 2;
+        assert_eq!(overlay.draw(&editor).iter().filter(is_line).count(), 0);
+        editor.compose("mmm", None);
+        assert_eq!(overlay.draw(&editor).iter().filter(is_line).count(), 1);
     }
 
     #[test]
