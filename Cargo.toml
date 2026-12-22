@@ -1,0 +1,64 @@
+[package]
+name = "tophat"
+version = "0.0.1"
+edition = "2021"
+description = "A Rust port of the Mocktail/Nightcap Roblox launcher for Linux"
+license = "Apache-2.0"
+repository = "https://github.com/nemesisprojectstudios/tophat"
+
+# Note: foundations reused from Ruststrap (src/logger.rs, src/lock.rs,
+# src/progress.rs, src/http.rs, src/memory.rs, src/gamejoin.rs, src/yamlcfg.rs,
+# src/state.rs) keep their original MPL-2.0 SPDX headers. New Tophat code is
+# Apache-2.0, matching upstream Mocktail. See README.md "Licensing".
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+md-5 = "0.11"
+# egui UI (glow renderer, never wgpu — see docs/memory.md). Layout patterns
+# reused from Ruststrap's src/ui.rs.
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+# APK signature verification (Nightcap's apk_signature.cc port): pure-Rust
+# crypto, no system OpenSSL dependency. See src/apksig.rs.
+rsa = "0.9"
+p256 = { version = "0.13", features = ["ecdsa"] }
+p384 = { version = "0.13", features = ["ecdsa"] }
+sha2 = { version = "0.10", features = ["oid"] }
+x509-parser = "0.16"
+subtle = "2"
+# URL parsing for the provider allowlist checks (already in the lock tree via ureq)
+url = "2"
+# ZIP archive reading (src/ziparchive.rs, Nightcap's zip_archive.cc port):
+# raw DEFLATE + CRC32, both already in the lock tree as transitive deps
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+crc32fast = "1"
+
+[dev-dependencies]
+rand = "0.8"
+rcgen = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+# mimalloc measured lower resident memory on Windows; on glibc it reserved more
+# than it saved, so Linux keeps the system allocator. The "extended" feature
+# exposes mi_collect/mi_option_set for src/memory.rs (see docs/memory.md).
+mimalloc = "0.1"
+libmimalloc-sys = { version = "0.1", features = ["extended"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The game window. winit is already in the lock tree through eframe.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+# A Wayland window only appears once it has a buffer. This paints it until
+# Roblox renders, without starting a GPU stack for a black rectangle.
+softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
+
+[target.'cfg(unix)'.dependencies]
+# malloc_trim/mallopt/prctl (linux-gnu, src/memory.rs) and O_NOFOLLOW
+# hardened opens (src/integrity.rs); see docs/memory.md
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

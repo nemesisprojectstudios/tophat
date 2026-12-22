@@ -1,0 +1,98 @@
+# Build release archives for all target platforms and attach them to a
+# GitHub release. Triggered by pushing a v* tag (or manually with
+# workflow_dispatch).
+#
+# Tags ending in -experimental produce a pre-release (not marked latest,
+# titled "Tophat <tag> (experimental)"); plain v* tags produce a full release.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Match the repository object format (SHA-256)
+        run: git config --global init.defaultObjectFormat sha256
+      - uses: actions/checkout@v4
+        with:
+          # fetch refs, not the raw SHA: fetch-by-SHA is refused for this
+          # private repository (actions/checkout default fetch-depth: 1)
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          tag="${{ github.ref_name }}"
+          if [[ ! "$tag" =~ ^v ]]; then
+            tag="v$(sed -n 's/^version = \"\(.*\)\"/\1/p' Cargo.toml | head -1)"
+          fi
+          dir="Tophat-${tag}-${{ matrix.target }}"
+          mkdir "$dir"
+          if [[ "${{ runner.os }}" = "Windows" ]]; then
+            bin="tophat.exe"
+          else
+            bin="tophat"
+          fi
+          cp "target/${{ matrix.target }}/release/$bin" README.md LICENSE "$dir/"
+          if [[ "${{ matrix.ext }}" = "zip" ]]; then
+            7z a "$dir.zip" "$dir"
+          else
+            tar czf "$dir.tar.gz" "$dir"
+          fi
+          sha256sum "$dir.${{ matrix.ext }}" > "$dir.${{ matrix.ext }}.sha256"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "DIR=$dir" >> "$GITHUB_ENV"
+          echo "EXT=${{ matrix.ext }}" >> "$GITHUB_ENV"
+
+      - name: Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # tags ending in -experimental are pre-releases, never "latest"
+          extra=()
+          title="Tophat $TAG"
+          if [[ "$TAG" == *-experimental ]]; then
+            extra=(--prerelease --latest=false)
+            title="Tophat $TAG (experimental)"
+          fi
+          # create the release on whichever job wins the race; upload on both.
+          # the create must not abort the script (errexit) when the other job
+          # created the release between the view and the create.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "${extra[@]}" --title "$title" --generate-notes || true
+          fi
+          for asset in "$DIR.$EXT" "$DIR.$EXT.sha256"; do
+            for i in 1 2 3; do
+              if gh release upload "$TAG" "$asset" --clobber; then
+                break
+              fi
+              sleep 10
+            done
+          done
+          # both assets must really be attached, or this job fails visibly
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx "$DIR.$EXT"
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx "$DIR.$EXT.sha256"

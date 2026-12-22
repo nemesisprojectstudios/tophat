@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! NativeSettings, storage and app-bridge calls that Roblox expects around its
+//! global initialization, in the order of Nightcap's engine startup.
+//!
+//! Paths are passed as Android paths, which the libc shims translate. Cookies,
+//! the user ID and advertising headers are left out until login exists.
+
+use std::ffi::c_void;
+
+use crate::elfid::ElfFile;
+
+use super::bionic_path;
+use super::guest::GuestLibrary;
+
+const DATA: &str = "/data/user/0/com.roblox.client";
+const EXTERNAL: &str = "/sdcard/Android/data/com.roblox.client";
+const SETTINGS_PREFIX: &str = "Java_com_roblox_engine_jni_NativeSettingsInterface_";
+const SETTINGS_CLASS: &str = "com/roblox/engine/jni/NativeSettingsInterface";
+
+const DIRECTORIES: [&str; 16] = [
+    "",
+    "/rbx-storage",
+    "/shared_prefs",
+    "/appData",
+    "/appData/LocalStorage",
+    "/appData/rbx-storage",
+    "/files",
+    "/files/rbx-storage",
+    "/files/appData",
+    "/files/appData/LocalStorage",
+    "/files/appData/OTAPatchBackups",
+    "/files/appData/rbx-storage",
+    "/cache",
+    "/cache/ContentProvider_2",
+    "/cache/rbx-storage",
+    "/cache/sounds",
+];
+
+fn create_directories() -> Result<(), String> {
+    let external = [EXTERNAL.to_string(), format!("{EXTERNAL}/files")];
+    let data = DIRECTORIES.iter().map(|suffix| format!("{DATA}{suffix}"));
+    for path in data.chain(external) {
+        let host = bionic_path::host_location(&path);
+        std::fs::create_dir_all(&host)
+            .map_err(|error| format!("cannot create {}: {error}", host.display()))?;
+    }
+    Ok(())
+}
+
+/// Calls every NativeSettings setter. Roblox resets some of them while it loads
+/// client settings, so this runs again afterwards.
+pub fn apply_native_settings(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
+    let version =
+        std::env::var("MOCKTAIL_ROBLOX_VERSION").unwrap_or_else(|_| "unknown".to_string());
+    let class = guest.class(SETTINGS_CLASS)?;
+    let set = |method: &str, values: &[&str]| -> Result<(), String> {
+        let strings = values
+            .iter()
+            .map(|value| guest.jni().new_string_utf(value))
+            .collect::<Result<Vec<_>, _>>()?;
+        guest.call_if_present(elf, &format!("{SETTINGS_PREFIX}{method}"), class, &strings)
+    };
+    set(
+        "nativeSetExceptionReasonFilename",
+        &["exception_reason.txt"],
+    )?;
+    set(
+        "nativeSetBaseUrl",
+        &["https://www.roblox.com/", "https://api.roblox.com/"],
+    )?;
+    set("nativeSetRobloxChannel", &["production"])?;
+    set("nativeOverrideChannelPlatformName", &["GoogleAndroidApp"])?;
+    set("nativeSetRobloxVersion", &[&version])?;
+    guest.call_if_present(
+        elf,
+        &format!("{SETTINGS_PREFIX}nativeSetDeviceInfo"),
+        class,
+        &[guest.jni().device_params()?],
+    )?;
+    set("nativeSetBaseDataDirectories", &[DATA, EXTERNAL])?;
+    set("nativeSetCacheDirectory", &[DATA])?;
+    set("nativeSetFilesDirectory", &[&format!("{DATA}/files")])?;
+    set(
+        "nativeSetExternalDirectory",
+        &[&format!("{EXTERNAL}/files")],
+    )?;
+    set("nativeSetPreferencesFile", &["prefs"])?;
+    set("nativeInitFastLog", &[])
+}
+
+/// Runs after the asset path is known and before Roblox's global init.
+pub fn before_global_init(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
+    create_directories()?;
+    apply_native_settings(guest, elf)?;
+
+    let jni = guest.jni();
+    let assets = jni.singleton_object("android/content/res/AssetManager")?;
+    guest.call_if_present(
+        elf,
+        "Java_com_roblox_client_JNIAAssetManagerSetup_initNative",
+        guest.class("com/roblox/client/JNIAAssetManagerSetup")?,
+        &[assets],
+    )?;
+    guest.call_if_present(
+        elf,
+        "Java_com_roblox_client_LocalStorageManager_initStorageManagerNativeV3",
+        jni.singleton_object("com/roblox/client/LocalStorageManager")?,
+        &[
+            assets,
+            jni.new_string_utf(&format!("{DATA}/files"))?,
+            jni.new_string_utf(&format!("{DATA}/cache"))?,
+        ],
+    )?;
+    guest.call_if_present(
+        elf,
+        "Java_com_roblox_universalapp_linking_JNIBaseUrlProtocol_init",
+        guest.class("com/roblox/universalapp/linking/JNIBaseUrlProtocol")?,
+        &[jni.singleton_object("com/roblox/client/startup/MainGameActivity")?],
+    )
+}
+
+/// Runs right before `nativeAppBridgeAppStart`.
+pub fn before_app_start(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
+    let not_first_install = std::ptr::null_mut::<c_void>();
+    guest.call_if_present(
+        elf,
+        "Java_com_roblox_engine_jni_NativeAppBridgeInterface_setIsFirstInstall",
+        guest.class("com/roblox/engine/jni/NativeAppBridgeInterface")?,
+        &[not_first_install],
+    )
+}
