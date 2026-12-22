@@ -26,10 +26,11 @@ Checkpoint: guest thread, lock and exit fixes on top of `dc57917`.
 11. The startup bridges in `src/runtime/startup_bridges.rs` run in Nightcap's order: NativeSettings (reapplied after client settings), asset manager, storage manager, base-URL protocol and `setIsFirstInstall`. Missing entry points are logged and skipped. `tophat launch` publishes the payload's real version to the guest.
 12. `src/runtime/android_assets.rs` serves `AAssetManager` from the payload, with `TOPHAT_ASSET_OVERLAY_DIR` on top. Before, every open failed.
 13. App-bridge and data-model notifications reach their listeners and are logged by type and size only, because payloads can hold account data.
+14. `tophat launch` opens a window (`src/runtime/window.rs`, winit: Wayland and X11) unless `runtime.headless` is true. Roblox's constructors and `JNI_OnLoad` run on the main thread and the rest of startup on its own thread, while the main thread serves the window, the task-scheduler foreground call and `nativeCallMessagesFromMainThread` (`src/runtime/windowed.rs`). Closing the window or Ctrl+C runs pause, background and destroy, limited to 5 seconds.
 
 ## Validation of this change
 
-- 244 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
+- 245 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -41,17 +42,22 @@ Checkpoint: guest thread, lock and exit fixes on top of `dc57917`.
 | JNI environment lookup, 4 threads | 834 ns | 11 ns |
 | JNI `ExceptionCheck`, 4 threads | 1430 ns | 762 ns |
 
-- The real payload has not been run with these changes.
+- The window was checked with a stand-in payload on Weston (native Wayland) and X11: open, resize, close, Ctrl+C and a hung shutdown.
+- The main loop makes about 8,000 polls a second and used 14% of a core on the cloud VM, where a bare 100 us sleep loop alone costs 11.5%. Measure it on real hardware.
+- Owner test at `6e2e60d` on Arch Linux with Roblox 2.749.1427: headless `tophat launch` ran 2,361 constructors, reported `APP_STARTED` and `APP_READY` about 3 seconds after launch, found every bridge entry point, ran for 38 seconds and exited with code 0 on Ctrl+C. The window has not been tested with the real payload.
 
 ## Remaining increments
 
-1. Run the real-payload startup probe and a signal-driven `tophat launch` on the owner's machine.
+1. Test the window on Hyprland: open, tile, resize, close.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
-3. Implement the window, surface and lifecycle callbacks, and replace the blocking wait in `tophat launch` with the main-thread message pump.
-4. Continue in this order: Vulkan rendering, input, login and web views, joining games, audio, then the remaining Nightcap features.
+3. Vulkan: `ANativeWindow` and `vkCreateAndroidSurfaceKHR` on the winit window. Then start Roblox with windowed parameters, and pass surface changes and the display refresh rate.
+4. Continue in this order: input, login and web views, joining games, audio, then the remaining Nightcap features.
 
 ## Known gaps
 
 - Cookies, the user ID and platform headers are not passed to NativeSettings until login exists.
 - `Vm::set_instance_field_named` stores values per class, not per object. This is only correct for classes with a single live object; fix it before starting games, which allocates parameter objects repeatedly.
-- `JNIAppLifecycleNativeAdapter.setActive`, `nativeOnFragmentStart` and the display refresh rate need a window, as in Nightcap.
+- Roblox still gets headless start parameters behind the window, because the graphics stubs cannot render. `JNIAppLifecycleNativeAdapter.setActive`, `nativeOnFragmentStart` and the display refresh rate belong to the switch.
+- The main loop always rests by sleeping. Nightcap spins or uses TPAUSE without a performance governor to keep the CPU clock up. Port that with rendering, when frame times can be measured.
+- JNI exceptions are stored per VM, not per thread, so one thread can see another's.
+- winit panics if `libxkbcommon-x11` is missing on X11. GNOME on Wayland shows no title bar.

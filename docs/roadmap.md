@@ -141,7 +141,7 @@ Ruststrap wherever possible.
   initialization and each startup call. Guest process-destructor ownership,
   thread-local destructor ownership and idempotent finalization are implemented.
   The probe and launch end with `_exit`, because Roblox's worker threads cannot
-  be joined. Real-payload validation of that exit remains pending.
+  be joined. This was validated with the real payload.
 - [x] Bionic program-header iteration (`src/runtime/guest_images.rs`):
   stable guest image registration, ELF program-header snapshots, callback
   iteration without registry-lock re-entrancy, and automatic unregistration on
@@ -203,8 +203,12 @@ Ruststrap wherever possible.
 - [x] Startup bridges (`src/runtime/startup_bridges.rs`,
   `src/runtime/android_assets.rs`): NativeSettings, storage, base-URL and
   first-install calls in Nightcap's order, a payload-backed `AAssetManager`
-  with an overlay folder, and notification listeners. Checked with a stand-in
-  library; real-payload validation remains pending.
+  with an overlay folder, and notification listeners. Validated
+  with the real Roblox 2.749.1427 payload.
+- [x] Game window and main loop (`src/runtime/window.rs`,
+  `src/runtime/windowed.rs`): a winit window on Wayland or X11, startup on its
+  own thread, Roblox's main-thread message pump, and the stop sequence on close.
+  It stays black until Vulkan presentation lands.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without
@@ -215,7 +219,7 @@ Ruststrap wherever possible.
   foreground, StartApp, Lua startup, and AppReady on the real payload.
   `tophat launch` now activates the active payload and keeps the guest alive until
   SIGINT/SIGTERM and then exits without tearing down the running guest.
-  Real-payload exit validation, full guest lifecycle ownership, guest JNI dispatch and the remaining host bridges are
+  Full guest lifecycle ownership, guest JNI dispatch and the remaining host bridges are
   still being completed.
 
 ## Milestone 3 — Android runtime (the hard part)

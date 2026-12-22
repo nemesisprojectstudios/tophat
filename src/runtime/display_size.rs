@@ -2,6 +2,8 @@
 
 //! Nightcap-compatible host display and window size handoff.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DisplaySize {
     pub width: i32,
@@ -64,7 +66,24 @@ pub fn display_size() -> DisplaySize {
     parse(std::env::var(DISPLAY_SIZE_ENVIRONMENT).ok().as_deref())
 }
 
+// The live size, packed as width << 32 | height; 0 until a window exists.
+static LIVE_WINDOW: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_window_size(size: DisplaySize) {
+    LIVE_WINDOW.store(
+        (size.width as u64) << 32 | size.height as u64,
+        Ordering::Release,
+    );
+}
+
 pub fn window_size() -> DisplaySize {
+    let live = LIVE_WINDOW.load(Ordering::Acquire);
+    if live != 0 {
+        return DisplaySize {
+            width: (live >> 32) as i32,
+            height: live as u32 as i32,
+        };
+    }
     parse(std::env::var(WINDOW_SIZE_ENVIRONMENT).ok().as_deref())
 }
 

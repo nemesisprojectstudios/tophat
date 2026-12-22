@@ -155,6 +155,7 @@ impl Drop for JniShared {
     }
 }
 
+#[derive(Clone)]
 pub struct JniRuntime {
     shared: Arc<JniShared>,
 }

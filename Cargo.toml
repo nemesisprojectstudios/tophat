@@ -45,6 +45,13 @@ rcgen = "0.13"
 mimalloc = "0.1"
 libmimalloc-sys = { version = "0.1", features = ["extended"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The game window. winit is already in the lock tree through eframe.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+# A Wayland window only appears once it has a buffer. This paints it until
+# Roblox renders, without starting a GPU stack for a black rectangle.
+softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
+
 [target.'cfg(unix)'.dependencies]
 # malloc_trim/mallopt/prctl (linux-gnu, src/memory.rs) and O_NOFOLLOW
 # hardened opens (src/integrity.rs); see docs/memory.md

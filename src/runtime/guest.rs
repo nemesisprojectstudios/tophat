@@ -10,6 +10,9 @@
 #![cfg(all(unix, target_pointer_width = "64"))]
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use crate::elfid::{DynamicSymbol, ElfFile, GUEST_ELF_MACHINE, PT_LOAD, SHN_ABS, SHN_UNDEF};
 
@@ -61,6 +64,137 @@ pub struct HeadlessStartupReport {
     pub initialization: InitializationReport,
     pub dependency_count: usize,
     pub client_settings_result: i32,
+}
+
+const NATIVE_GL_CLASS: &str = "com/roblox/engine/jni/NativeGLInterface";
+const NATIVE_GL_PREFIX: &str = "Java_com_roblox_engine_jni_NativeGLInterface_";
+
+type NoArgument = unsafe extern "C" fn(*mut JniEnv, *mut c_void);
+type SetBackground = unsafe extern "C" fn(*mut JniEnv, *mut c_void, u8, *mut c_void);
+
+pub struct NativeCalls {
+    jni: JniRuntime,
+    class: *mut c_void,
+    call_messages: Option<u64>,
+    set_background: u64,
+    pause: Option<u64>,
+    destroy: Option<u64>,
+}
+
+impl NativeCalls {
+    fn call(&self, address: Option<u64>) -> Result<(), String> {
+        if let Some(address) = address {
+            let env = self.jni.attach_current_thread()?;
+            let function: NoArgument = unsafe { std::mem::transmute(address) };
+            unsafe { function(env, self.class) };
+        }
+        Ok(())
+    }
+
+    /// Runs the work Roblox queued for Android's main thread, on the calling
+    /// thread. `env` comes from `attach`, because this runs thousands of times
+    /// a second.
+    pub fn call_messages(&self, env: *mut JniEnv) {
+        if let Some(address) = self.call_messages {
+            let function: NoArgument = unsafe { std::mem::transmute(address) };
+            unsafe { function(env, self.class) };
+        }
+    }
+
+    pub fn attach(&self) -> Result<*mut JniEnv, String> {
+        if self.call_messages.is_none() {
+            crate::logger::warn("Roblox does not export its main-thread message pump");
+        }
+        self.jni.attach_current_thread()
+    }
+
+    pub fn set_background(&self, background: bool, reason: &str) -> Result<(), String> {
+        let env = self.jni.attach_current_thread()?;
+        let reason = self.jni.new_string_utf(reason)?;
+        let function: SetBackground = unsafe { std::mem::transmute(self.set_background) };
+        unsafe { function(env, self.class, background.into(), reason) };
+        if self.jni.has_exception()? {
+            return Err("setTaskSchedulerBackgroundMode left a pending JNI exception".to_string());
+        }
+        Ok(())
+    }
+
+    /// Android's stop sequence for the activity that hosts Roblox.
+    pub fn stop_app(&self) -> Result<(), String> {
+        self.call(self.pause)?;
+        self.set_background(true, "ASMA.stop")?;
+        self.call(self.destroy)
+    }
+}
+
+#[derive(Default)]
+enum Foreground {
+    #[default]
+    Idle,
+    Requested,
+    Running,
+    Done,
+}
+
+/// Work the startup thread hands to the main thread.
+#[derive(Default)]
+pub struct MainThread {
+    messages_allowed: AtomicBool,
+    foreground: Mutex<Foreground>,
+    changed: Condvar,
+}
+
+impl MainThread {
+    fn foreground(&self) -> MutexGuard<'_, Foreground> {
+        self.foreground
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn allow_messages(&self) {
+        self.messages_allowed.store(true, Ordering::Release);
+    }
+
+    /// Asks the main thread to bring the task scheduler to the foreground.
+    /// Returns false if it did not start in time and the caller must do it.
+    fn request_foreground(&self) -> bool {
+        *self.foreground() = Foreground::Requested;
+        let (mut state, timeout) = self
+            .changed
+            .wait_timeout_while(self.foreground(), Duration::from_secs(3), |state| {
+                !matches!(state, Foreground::Done)
+            })
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Once the main thread has begun, a second call would only race it.
+        if timeout.timed_out() && matches!(*state, Foreground::Requested) {
+            crate::logger::warn("The main thread did not take over the task scheduler in time");
+            *state = Foreground::Idle;
+            return false;
+        }
+        true
+    }
+
+    /// Serves pending requests and Roblox's messages once, on the main thread.
+    pub fn serve(&self, calls: &NativeCalls, env: *mut JniEnv) -> Result<(), String> {
+        let requested = {
+            let mut state = self.foreground();
+            let requested = matches!(*state, Foreground::Requested);
+            if requested {
+                *state = Foreground::Running;
+            }
+            requested
+        };
+        if requested {
+            let result = calls.set_background(false, "ASMA.start");
+            *self.foreground() = Foreground::Done;
+            self.changed.notify_all();
+            result?;
+        }
+        if self.messages_allowed.load(Ordering::Acquire) {
+            calls.call_messages(env);
+        }
+        Ok(())
+    }
 }
 
 pub struct GuestLibrary {
@@ -297,8 +431,24 @@ impl GuestLibrary {
         asset_path: &str,
         app_params: &str,
     ) -> Result<HeadlessStartupReport, String> {
-        let dependency_count = self.dependencies.len();
         let initialization = self.initialize()?;
+        self.start_app(elf, asset_path, app_params, None)
+            .map(|client_settings_result| HeadlessStartupReport {
+                initialization,
+                dependency_count: self.dependencies.len(),
+                client_settings_result,
+            })
+    }
+
+    /// Runs Roblox's startup sequence after `initialize`. With `main_thread`
+    /// this must run on another thread while the main thread serves requests.
+    pub fn start_app(
+        &mut self,
+        elf: &ElfFile,
+        asset_path: &str,
+        app_params: &str,
+        main_thread: Option<&MainThread>,
+    ) -> Result<i32, String> {
         super::android_assets::configure(
             std::path::Path::new(asset_path),
             std::env::var_os("TOPHAT_ASSET_OVERLAY_DIR").map(Into::into),
@@ -316,14 +466,38 @@ impl GuestLibrary {
         super::startup_bridges::before_app_start(self, elf)?;
         self.call_app_bridge_app_start(elf)?;
         self.call_app_bridge_init(elf, asset_path, app_params)?;
-        self.call_task_scheduler_foreground(elf)?;
+        let moved = main_thread.is_some_and(|main_thread| {
+            main_thread.allow_messages();
+            main_thread.request_foreground()
+        });
+        if !moved {
+            self.native_calls(elf)?
+                .set_background(false, "ASMA.start")?;
+        }
         self.call_start_app(elf, asset_path, app_params)?;
         self.call_start_lua_app(elf)?;
         self.call_send_app_ready(elf)?;
-        Ok(HeadlessStartupReport {
-            initialization,
-            dependency_count,
-            client_settings_result,
+        Ok(client_settings_result)
+    }
+
+    /// Entry points the main thread calls while another thread owns the guest.
+    pub fn native_calls(&self, elf: &ElfFile) -> Result<NativeCalls, String> {
+        let find = |name: &str| -> Result<Option<u64>, String> {
+            let symbol = format!("{NATIVE_GL_PREFIX}{name}");
+            let address = self.resolve_symbol(elf, &symbol)?;
+            if let Some(address) = address {
+                self.ensure_callable(address)?;
+            }
+            Ok(address)
+        };
+        Ok(NativeCalls {
+            jni: self.jni.clone(),
+            class: self.class(NATIVE_GL_CLASS)?,
+            call_messages: find("nativeCallMessagesFromMainThread")?,
+            set_background: find("setTaskSchedulerBackgroundMode")?
+                .ok_or_else(|| "setTaskSchedulerBackgroundMode symbol not found".to_string())?,
+            pause: find("nativeAppBridgeV2PauseApp")?,
+            destroy: find("nativeAppBridgeV2DestroyApp")?,
         })
     }
 
@@ -561,26 +735,6 @@ impl GuestLibrary {
             )
         };
         self.ensure_no_exception("nativeAppBridgeAppStart")?;
-        Ok(())
-    }
-
-    pub fn call_task_scheduler_foreground(&mut self, elf: &ElfFile) -> Result<(), String> {
-        let address = self
-            .resolve_symbol(
-                elf,
-                "Java_com_roblox_engine_jni_NativeGLInterface_setTaskSchedulerBackgroundMode",
-            )?
-            .ok_or_else(|| "setTaskSchedulerBackgroundMode symbol not found".to_string())?;
-        self.ensure_callable(address)?;
-        let class = self
-            .jni
-            .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
-        let env = self.jni.attach_current_thread()?;
-        let reason = self.jni.new_string_utf("ASMA.start")?;
-        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, u8, *mut c_void) =
-            unsafe { std::mem::transmute(address) };
-        unsafe { function(env, class.get() as *mut c_void, 0, reason) };
-        self.ensure_no_exception("setTaskSchedulerBackgroundMode")?;
         Ok(())
     }
 

@@ -102,6 +102,10 @@ pub mod linker;
 pub mod paths;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod startup_bridges;
+#[cfg(target_os = "linux")]
+pub mod window;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod windowed;
 
 #[cfg(test)]
 use std::collections::HashMap;

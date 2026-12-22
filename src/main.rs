@@ -296,6 +296,30 @@ fn exit_after_guest(result: Result<(), String>) -> ! {
     unsafe { libc::_exit(status) }
 }
 
+/// Opens the window from config.yaml, or none when `runtime.headless` is set.
+#[cfg(target_os = "linux")]
+fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
+    let text = config::load_text();
+    let enabled = |path: &str| yamlcfg::get(&text, path).as_deref() == Some("true");
+    let size = |path: &str, default: u32| {
+        yamlcfg::get(&text, path)
+            .and_then(|value| value.parse().ok())
+            .filter(|value| (1..=16384).contains(value))
+            .unwrap_or(default)
+    };
+    if enabled("runtime.headless") {
+        return Ok(None);
+    }
+    let options = runtime::window::Options {
+        width: size("window.width", 1280),
+        height: size("window.height", 720),
+        high_dpi: enabled("window.high_dpi"),
+    };
+    runtime::window::GameWindow::open(options)
+        .map(Some)
+        .map_err(|error| format!("{error}. Set runtime.headless to true to run without one"))
+}
+
 #[cfg(unix)]
 fn launch_active_payload(app_params: &str) -> Result<(), String> {
     let environment = runtime::ProcessEnvironment;
@@ -308,6 +332,8 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
         return Err("no active payload to launch".to_string());
     }
     let mut stop = LaunchStop::install()?;
+    #[cfg(target_os = "linux")]
+    let mut window = open_game_window()?;
     std::env::set_var("MOCKTAIL_ROBLOX_VERSION", &active.version_name);
     std::env::set_var(
         "MOCKTAIL_ROBLOX_VERSION_CODE",
@@ -330,6 +356,17 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
         |name| runtime::linker::HostSymbolResolver.resolve(name),
         runtime::guest::ConstructorPolicy::RunAll,
     )?;
+    #[cfg(target_os = "linux")]
+    if let Some(window) = &mut window {
+        let session = runtime::windowed::Session {
+            elf: &elf,
+            asset_path: &asset_path,
+            app_params,
+            stop_requested: &|| LAUNCH_STOP_REQUESTED.load(std::sync::atomic::Ordering::SeqCst),
+            exit: exit_after_guest,
+        };
+        exit_after_guest(runtime::windowed::run(&mut guest, window, session))
+    }
     let result = guest
         .start_headless(&elf, &asset_path, app_params)
         .and_then(|report| {

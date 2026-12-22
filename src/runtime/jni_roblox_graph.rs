@@ -475,8 +475,9 @@ fn ensure_platform_params(
     let device_name =
         std::env::var("MOCKTAIL_DEVICE_NAME").unwrap_or_else(|_| "Mocktail Headless".to_string());
     set_platform!("surface", FieldValue::Object(surface.get()));
-    set_platform!("width", FieldValue::Int(display.width));
-    set_platform!("height", FieldValue::Int(display.height));
+    let window = display_size::window_size();
+    set_platform!("width", FieldValue::Int(window.width));
+    set_platform!("height", FieldValue::Int(window.height));
     set_platform!("screenWidth", FieldValue::Int(display.width));
     set_platform!("screenHeight", FieldValue::Int(display.height));
     set_platform!("densityDpi", FieldValue::Int(160));
@@ -486,6 +487,9 @@ fn ensure_platform_params(
     set_platform!("isKeyboardDevice", FieldValue::Boolean(false));
     set_platform!("isMouseDevice", FieldValue::Boolean(false));
     set_platform!("isTouchDevice", FieldValue::Boolean(false));
+    set_platform!("isLuaHomePageEnabled", FieldValue::Boolean(true));
+    set_platform!("isLuaGamesPageEnabled", FieldValue::Boolean(true));
+    set_platform!("isLuaChatEnabled", FieldValue::Boolean(true));
     for (field, value) in [
         ("platform", "Android"),
         ("deviceName", device_name.as_str()),
