@@ -19,6 +19,7 @@ use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesExtWay
 use winit::window::{Window, WindowId};
 
 use super::display_size::{self, DisplaySize};
+use super::vulkan::{self, Pacing};
 use crate::logger::{info, warn};
 
 // Compositors can report tiny sizes while minimizing, and Roblox derives
@@ -29,11 +30,13 @@ pub struct Options {
     pub width: u32,
     pub height: u32,
     pub high_dpi: bool,
+    pub pacing: Pacing,
 }
 
 struct Surface {
     window: Arc<Window>,
-    painter: softbuffer::Surface<Arc<Window>, Arc<Window>>,
+    // Gone once Roblox renders.
+    painter: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     wayland: bool,
 }
 
@@ -70,12 +73,13 @@ impl App {
             .create_window(attributes)
             .map_err(|error| format!("cannot create the window: {error}"))?;
         let window = Arc::new(window);
+        vulkan::attach(&window, self.options.pacing)?;
         let painter = softbuffer::Context::new(window.clone())
             .and_then(|context| softbuffer::Surface::new(&context, window.clone()))
             .map_err(|error| format!("cannot draw to the window: {error}"))?;
         Ok(Surface {
             window,
-            painter,
+            painter: Some(painter),
             wayland: event_loop.is_wayland(),
         })
     }
@@ -106,11 +110,21 @@ impl App {
         else {
             return Ok(());
         };
-        surface.painter.resize(width, height)?;
-        let mut buffer = surface.painter.buffer_mut()?;
-        buffer.fill(0);
-        surface.window.pre_present_notify();
-        buffer.present()
+        let Some(painter) = &mut surface.painter else {
+            return Ok(());
+        };
+        let mut result = Ok(());
+        let drawn = vulkan::draw_placeholder(|| {
+            result = painter.resize(width, height).and_then(|()| {
+                let mut buffer = painter.buffer_mut()?;
+                buffer.fill(0);
+                buffer.present()
+            });
+        });
+        if !drawn {
+            surface.painter = None;
+        }
+        result
     }
 }
 
@@ -213,6 +227,14 @@ impl GameWindow {
             tv_nsec: timeout.subsec_nanos() as libc::c_long,
         };
         unsafe { libc::ppoll(&mut descriptor, 1, &timeout, std::ptr::null()) > 0 }
+    }
+
+    pub fn refresh_rate(&self) -> Option<f32> {
+        let window = &self.app.surface.as_ref()?.window;
+        let monitor = window
+            .current_monitor()
+            .or_else(|| window.available_monitors().next())?;
+        Some(monitor.refresh_rate_millihertz()? as f32 / 1000.0)
     }
 
     pub fn hide(&self) {

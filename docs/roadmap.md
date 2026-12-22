@@ -208,7 +208,11 @@ Ruststrap wherever possible.
 - [x] Game window and main loop (`src/runtime/window.rs`,
   `src/runtime/windowed.rs`): a winit window on Wayland or X11, startup on its
   own thread, Roblox's main-thread message pump, and the stop sequence on close.
-  It stays black until Vulkan presentation lands.
+  Validated with the real payload on Hyprland.
+- [ ] Vulkan presentation (`src/runtime/vulkan.rs`, `src/runtime/guest_dl.rs`):
+  Android's Vulkan loader on the host's, the window surface, present-mode
+  policy and resizes. Works with a stand-in library on a software driver;
+  the real payload and ETC2 textures are pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without

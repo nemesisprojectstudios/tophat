@@ -192,11 +192,25 @@ fn cmd_config(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Parameters that open Roblox's home screen.
+fn home_app_params() -> &'static str {
+    if is_headless(&config::load_text()) {
+        runtime::DEFAULT_HEADLESS_APP_PARAMS
+    } else {
+        runtime::DEFAULT_WINDOWED_APP_PARAMS
+    }
+}
+
+fn is_headless(config: &str) -> bool {
+    !cfg!(target_os = "linux")
+        || yamlcfg::get(config, "runtime.headless").as_deref() == Some("true")
+}
+
 fn cmd_launch(args: &[String]) -> Result<(), String> {
     let uri = args.first().map(String::as_str).unwrap_or("");
     let app_params = if uri.is_empty() {
         info("Launch requested: home screen (no URI)");
-        runtime::DEFAULT_HEADLESS_APP_PARAMS.to_string()
+        home_app_params().to_string()
     } else {
         let data = gamejoin::get_join_data(uri);
         info(&format!(
@@ -215,7 +229,7 @@ fn cmd_launch(args: &[String]) -> Result<(), String> {
             }
             None => {
                 info("No joinable experience in this URI; opening home");
-                runtime::DEFAULT_HEADLESS_APP_PARAMS.to_string()
+                home_app_params().to_string()
             }
         }
     };
@@ -296,6 +310,15 @@ fn exit_after_guest(result: Result<(), String>) -> ! {
     unsafe { libc::_exit(status) }
 }
 
+/// Symbols for relocation; on Linux `dlsym` answers from the same registry.
+#[cfg(unix)]
+fn runtime_registry() -> &'static runtime::linker::LinkerRegistry {
+    #[cfg(target_os = "linux")]
+    return runtime::guest_dl::registry();
+    #[cfg(not(target_os = "linux"))]
+    Box::leak(Box::new(runtime::linker::LinkerRegistry::new()))
+}
+
 /// Opens the window from config.yaml, or none when `runtime.headless` is set.
 #[cfg(target_os = "linux")]
 fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
@@ -307,13 +330,17 @@ fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
             .filter(|value| (1..=16384).contains(value))
             .unwrap_or(default)
     };
-    if enabled("runtime.headless") {
+    if is_headless(&text) {
         return Ok(None);
     }
     let options = runtime::window::Options {
         width: size("window.width", 1280),
         height: size("window.height", 720),
         high_dpi: enabled("window.high_dpi"),
+        pacing: runtime::vulkan::Pacing::from_config(
+            yamlcfg::get(&text, "graphics.vsync").as_deref(),
+            yamlcfg::get(&text, "graphics.frame_rate_limit").as_deref(),
+        ),
     };
     runtime::window::GameWindow::open(options)
         .map(Some)
@@ -347,11 +374,11 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
     let directory = library
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
-    let registry = runtime::linker::LinkerRegistry::new();
+    let registry = runtime_registry();
     let mut guest = runtime::guest::GuestLibrary::load_with_dependencies_and_policy(
         &elf,
         directory,
-        &registry,
+        registry,
         true,
         |name| runtime::linker::HostSymbolResolver.resolve(name),
         runtime::guest::ConstructorPolicy::RunAll,
@@ -1047,9 +1074,9 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
                 .get(1)
                 .ok_or("usage: tophat runtime load <library.so>")?;
             let elf = crate::elfid::ElfFile::open(std::path::Path::new(path))?;
-            let registry = runtime::linker::LinkerRegistry::new();
+            let registry = runtime_registry();
             let guest =
-                runtime::guest::GuestLibrary::load_with_host_resolver(&elf, &registry, true)?;
+                runtime::guest::GuestLibrary::load_with_host_resolver(&elf, registry, true)?;
             let metadata = guest.metadata().ok_or("guest metadata is unavailable")?;
             println!("library: {path}");
             println!("load bias: {:#x}", guest.executable().load_bias());
@@ -1075,11 +1102,11 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             let directory = std::path::Path::new(path)
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."));
-            let registry = runtime::linker::LinkerRegistry::new();
+            let registry = runtime_registry();
             let mut guest = runtime::guest::GuestLibrary::load_with_dependencies_and_policy(
                 &elf,
                 directory,
-                &registry,
+                registry,
                 true,
                 |name| runtime::linker::HostSymbolResolver.resolve(name),
                 runtime::guest::ConstructorPolicy::RunAll,

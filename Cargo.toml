@@ -48,6 +48,9 @@ libmimalloc-sys = { version = "0.1", features = ["extended"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # The game window. winit is already in the lock tree through eframe.
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+# Vulkan types only (src/runtime/vulkan.rs). The host loader is opened at run
+# time, so nothing links to it.
+ash = { version = "0.38", default-features = false, features = ["debug", "std"] }
 # A Wayland window only appears once it has a buffer. This paints it until
 # Roblox renders, without starting a GPU stack for a black rectangle.
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }

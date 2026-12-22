@@ -130,3 +130,34 @@ pub fn before_app_start(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), Strin
         &[not_first_install],
     )
 }
+
+/// Tells Roblox it is visible, between its V2 init and the app start.
+pub fn enter_window(
+    guest: &GuestLibrary,
+    elf: &ElfFile,
+    refresh_rate: Option<f32>,
+) -> Result<(), String> {
+    const NATIVE_GL: &str = "Java_com_roblox_engine_jni_NativeGLInterface_";
+    let class = guest.class("com/roblox/engine/jni/NativeGLInterface")?;
+    guest.call_if_present(
+        elf,
+        "Java_com_roblox_universalapp_applifecyclenativeadapter_JNIAppLifecycleNativeAdapter_setActive",
+        class,
+        &[],
+    )?;
+    guest.call_if_present(
+        elf,
+        &format!("{NATIVE_GL}nativeOnFragmentStart"),
+        class,
+        &[],
+    )?;
+    if let Some(rate) = refresh_rate {
+        guest.call_with_float(
+            elf,
+            &format!("{NATIVE_GL}nativePassCurrentDisplayRefreshRate"),
+            class,
+            rate,
+        )?;
+    }
+    Ok(())
+}

@@ -10,6 +10,7 @@
 //! of Nightcap's mocktail names; Sober-compatible paths are kept for the
 //! sober-aware fallbacks.
 
+pub const DEFAULT_WINDOWED_APP_PARAMS: &str = "{\"launchMode\":\"normal\",\"placeId\":0}";
 pub const DEFAULT_HEADLESS_APP_PARAMS: &str = "{\"launchMode\":\"headless\",\"placeId\":0}";
 
 #[cfg(unix)]
@@ -78,6 +79,8 @@ pub mod errno;
 pub mod graphics_stub;
 #[allow(dead_code)]
 pub mod guest;
+#[cfg(target_os = "linux")]
+pub mod guest_dl;
 #[cfg(unix)]
 pub mod guest_images;
 #[cfg(unix)]
@@ -102,6 +105,8 @@ pub mod linker;
 pub mod paths;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod startup_bridges;
+#[cfg(target_os = "linux")]
+pub mod vulkan;
 #[cfg(target_os = "linux")]
 pub mod window;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
