@@ -15,11 +15,7 @@ use super::ProcessEnvironment;
 use crate::http::Http;
 use crate::logger::{info, warn};
 
-const APPLICATION: &str = if cfg!(windows) {
-    "PCDesktopClient"
-} else {
-    "GoogleAndroidApp"
-};
+const APPLICATION: &str = "GoogleAndroidApp";
 const TIMEOUT: Duration = Duration::from_secs(20);
 // Nightcap's overrides. Roblox must not compile shaders on several threads with
 // NVIDIA's driver (vendor 4318), its newer HTTP client and default retries
