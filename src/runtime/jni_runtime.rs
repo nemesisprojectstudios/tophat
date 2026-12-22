@@ -922,9 +922,12 @@ unsafe extern "C" fn get_object_class_ffi(env: *mut JniEnv, object: *mut c_void)
     let Some(shared) = shared_from_env(env) else {
         return std::ptr::null_mut();
     };
-    let Ok(vm) = shared.vm.lock() else {
+    let Ok(mut vm) = shared.vm.lock() else {
         return std::ptr::null_mut();
     };
+    if let Some(ResolvedHandle::String(_)) = vm.resolve_handle(object as u64) {
+        return vm.class_handle(STRING_CLASS).get() as *mut c_void;
+    }
     vm.object_class(object as u64)
         .map(|handle| handle.get() as *mut c_void)
         .unwrap_or(std::ptr::null_mut())
@@ -2085,6 +2088,50 @@ mod tests {
             std::ptr::null_mut()
         );
         assert_eq!(unsafe { CStr::from_ptr(chars) }.to_bytes(), b"hello");
+
+        // How Roblox reads the text of a focused text box.
+        let string_class = native_call!(
+            runtime,
+            GET_OBJECT_CLASS,
+            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            env,
+            string
+        );
+        let get_bytes = native_call!(
+            runtime,
+            GET_METHOD_ID,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *const c_char,
+                *const c_char,
+            ) -> *mut c_void,
+            env,
+            string_class,
+            c"getBytes".as_ptr(),
+            c"(Ljava/lang/String;)[B".as_ptr()
+        );
+        assert!(!get_bytes.is_null());
+        let bytes = native_call!(
+            runtime,
+            CALL_OBJECT_METHOD_A,
+            unsafe extern "C" fn(
+                *mut JniEnv,
+                *mut c_void,
+                *mut c_void,
+                *const JValue,
+            ) -> *mut c_void,
+            env,
+            string,
+            get_bytes,
+            [JValue { l: string }].as_ptr()
+        );
+        let vm = runtime.shared.vm.lock().unwrap();
+        let Some(Array::Byte(bytes)) = vm.array(bytes as u64) else {
+            panic!("no bytes");
+        };
+        assert_eq!(bytes, &b"hello".map(|byte| byte as i8));
+        drop(vm);
 
         let detached = invoke_call!(
             runtime,
@@ -3435,6 +3482,25 @@ fn field_value(value: FieldValue, kind: ParameterKind) -> JValue {
     }
 }
 
+const STRING_CLASS: &str = "java/lang/String";
+
+/// `String.getBytes`. Roblox reads typed text with it, always as UTF-8.
+fn string_bytes(shared: &JniShared, string: *mut c_void) -> JValue {
+    let mut value = JValue::zero();
+    let Ok(mut vm) = shared.vm.lock() else {
+        return value;
+    };
+    let text = match vm.resolve_handle(string as u64) {
+        Some(ResolvedHandle::String(string)) => vm.string(string).map(|string| string.utf8()),
+        _ => None,
+    };
+    if let Some(text) = text {
+        let bytes = text.bytes().map(|byte| byte as i8).collect();
+        value.l = vm.new_array(Array::Byte(bytes)).get() as *mut c_void;
+    }
+    value
+}
+
 fn dispatch_method(
     shared: &JniShared,
     env: *mut JniEnv,
@@ -3448,6 +3514,9 @@ fn dispatch_method(
     };
     if let Some(handler) = method_handler(shared, receiver, method, is_static) {
         return unsafe { handler(env, receiver, args) };
+    }
+    if name == "getBytes" && signature.ends_with(")[B") {
+        return string_bytes(shared, receiver);
     }
     let Some(return_type) = return_kind(&signature) else {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

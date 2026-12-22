@@ -1,4 +1,5 @@
 {
+  "FIntRenderThrottleTimeout": "0",
   "FFlagDebugDisableDRS": "True",
   "FFlagGameBasicSettingsFramerateCap5": "True",
   "FFlagFRMUseConstantFrameTimeTarget": "False",

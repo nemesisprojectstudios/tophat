@@ -64,9 +64,13 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 
 47. `src/elfid.rs` reads all dynamic symbols at once and looks names up in a map. Before, each of about 50 lookups walked the file and reread its string table for every symbol. Startup in the cloud container (debug build, real Roblox, current settings) fell from 11 to 2 seconds, and the first frame came after 4 seconds instead of 13.
 
+48. Text boxes: Roblox reads typed text with `text.getClass().getMethod("getBytes")`. The JNI layer had no class for strings and no `getBytes`, so every text arrived empty. `nativePassText` ignores everything but the final text.
+49. `FIntRenderThrottleTimeout` is 0. Roblox otherwise draws its menus once a second until its scripts report ready or 10 seconds pass, at startup and probably again after each game.
+50. The unreadable overlay at the top left was Roblox's own hint that its menu moved. It is marked as seen in `appStorage.json`.
+
 ## Validation of this change
 
-- 340 unit tests pass, including race tests that hung on the previous code.
+- 341 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -99,10 +103,14 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 
 ## Remaining increments
 
-1. Confirm that Roblox gets past `ACTION_LOG_IN` and that typed text shows. Test Vulkan and ETC2 on the RTX 2060.
+1. Confirm on the RTX 2060 that the menus react after leaving a game.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
 3. Measure how long the texture encoder takes on the RTX 2060, and adjust `BLOCKS_PER_SECOND` in `vulkan_etc2.rs`.
 4. Continue with the remaining Nightcap features.
+
+## Testing with real Roblox without an account
+
+Map the Roblox hosts to a local HTTPS server that answers 401 for `users.roblox.com/v1/users/authenticated/app-launch-info`, set `DFFlagHttpUseEmbeddedCaCerts` to `False` in `fflags.json` so that Roblox trusts the system's certificates, and save current settings and a `browser_tracker.cookie`. Roblox then shows its sign-in page with working text boxes.
 
 ## Known gaps
 
@@ -111,8 +119,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - Nightcap reads Roblox's memory to learn whether a game turns its camera with the right mouse button. Tophat always assumes so, which is Nightcap's fallback.
 - Java objects and strings are never freed, except the text box descriptions Tophat asks for itself. Measure the growth in a long session.
 - Web pages: buying Robux and a proxy are not handled. The page after a failed load is WebKit's own.
-- First run on an RTX 2060 (Hyprland, 240 Hz, commit `56cce50`): sign-in, saved session, joining a game, sound and leaving worked. Menus loaded slowly, typed text did not reach text boxes, and the menus froze after a game. Items 39 to 41 are meant for the slow menus and the freeze, which was not reproduced here. The cause of the text box problem is not known; the log now says `Roblox answered to the text box` if Roblox takes part.
-- Second run there (`4d0083b`): 235 frames per second in a game. Menus drew 27 per second before the game and 12 after it, when they did not react any more. Item 42 is meant for that, but the cause is not confirmed. Startup took 9 seconds until the first frame. An unreadable overlay at the top left is unexplained.
+- Two runs on an RTX 2060 (Hyprland, 240 Hz): sign-in, saved session, joining, sound and leaving worked, with 235 frames per second in a game. Their problems were slow startup (item 47), text boxes (item 48), slow menus before and after a game (item 49) and a stray overlay (item 50). The first two and the last are reproduced and fixed on real Roblox. The menus after a game are not reproduced, because that needs an account; the frame count of the second run fits item 49.
 - Haptics exist only for VR in Nightcap.
 - Text drawing has no fallback fonts beyond Roblox's own, its emoji and egui's, so some scripts show boxes.
 - Input still missing: touch and input-method preview text.

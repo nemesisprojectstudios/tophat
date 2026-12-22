@@ -86,6 +86,20 @@ fn apply(
     Some(chosen)
 }
 
+/// Roblox points out three times that its menu moved to the side panel. With the
+/// desktop's layout that hint hangs over the window's corner, so it counts as
+/// seen.
+fn hide_moved_hint(storage: &mut Map<String, Value>) {
+    const HINT: &str = "IAFlyoutEntryPointTooltip";
+    let shown = storage.get(HINT).and_then(Value::as_str);
+    if shown.is_none_or(|shown| !shown.ends_with(",3,3")) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs());
+        storage.insert(HINT.to_string(), format!("{now},3,3").into());
+    }
+}
+
 /// Must run before Roblox gets its settings, and after the session is known.
 pub fn prepare(asset_path: &str) {
     let paths = RuntimePaths::from_environment(&ProcessEnvironment, None);
@@ -105,6 +119,7 @@ pub fn prepare(asset_path: &str) {
     let Some(policy) = apply(&mut storage, fallback.as_deref(), user, &theme) else {
         return warn("Roblox's app policy cannot be read; its menus stay as on a phone");
     };
+    hide_moved_hint(&mut storage);
     let after = Value::Object(storage).to_string();
     if after != before {
         if let Err(error) = replace_file(&file, &after) {
@@ -201,6 +216,17 @@ pub fn set_in_game(in_game: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_moved_hint_counts_as_seen() {
+        let mut storage = Map::new();
+        hide_moved_hint(&mut storage);
+        let seen = storage.clone();
+        hide_moved_hint(&mut storage);
+        assert_eq!(storage, seen);
+        let value = seen["IAFlyoutEntryPointTooltip"].as_str().unwrap();
+        assert!(value.ends_with(",3,3"), "{value}");
+    }
 
     #[test]
     fn the_users_own_policy_becomes_a_desktop_one() {
