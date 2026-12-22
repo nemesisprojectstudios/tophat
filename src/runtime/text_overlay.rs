@@ -14,7 +14,7 @@ use eframe::egui::{Align, Color32, FontFamily, FontId};
 use eframe::epaint::text::{Fonts, TextOptions};
 use serde_json::Value;
 
-use super::text_editor::{TextBox, TextEditor};
+use super::text_editor::{TextBox, TextEditor, TextStyle};
 
 const DEFAULT_COLOR: [u8; 4] = [212, 216, 225, 255];
 const SELECTION_COLOR: [u8; 4] = [65, 132, 228, 112];
@@ -140,8 +140,28 @@ impl TextOverlay {
         (Fonts::new(TextOptions::default(), definitions), scale)
     }
 
+    /// One line in the window's lower left corner.
+    pub fn draw_counter(&mut self, text: String, window_height: f32) -> Vec<Rectangle> {
+        let text_box = TextBox {
+            text,
+            area: [12.0, window_height - 40.0, 200.0, 28.0],
+            style: TextStyle {
+                font_size: 24.0,
+                font: 4,
+                color: -1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        self.draw_text(&TextEditor::new(text_box), false)
+    }
+
     /// The text, selection and cursor of a focused box, in window pixels.
     pub fn draw(&mut self, editor: &TextEditor) -> Vec<Rectangle> {
+        self.draw_text(editor, true)
+    }
+
+    fn draw_text(&mut self, editor: &TextEditor, has_cursor: bool) -> Vec<Rectangle> {
         let text_box = editor.text_box();
         let style = &text_box.style;
         if !self.fonts.contains_key(&style.font) {
@@ -266,6 +286,9 @@ impl TextOverlay {
             }
         }
 
+        if !has_cursor {
+            return output;
+        }
         let cursor_left = (left + cursor_area.left()).clamp(clip.left, clip.right - 1.0);
         let cursor_top = top + cursor_area.top();
         let cursor_bottom = cursor_top + cursor_area.height().max(12.0);
@@ -277,7 +300,7 @@ impl TextOverlay {
 
 #[cfg(test)]
 mod tests {
-    use super::super::text_editor::{Clipboard, EditKey, TextStyle};
+    use super::super::text_editor::{Clipboard, EditKey};
     use super::*;
 
     struct NoClipboard;

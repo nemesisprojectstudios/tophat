@@ -46,6 +46,8 @@ pub enum Command {
     Title(String),
     Visible(bool),
     DomainAsTitle(bool),
+    /// A script for the page, if it is one of Roblox's.
+    Run(String),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -251,6 +253,22 @@ impl App {
             Command::Open(_) => {}
             Command::Title(title) => {
                 (library.gtk_window_set_title)(self.window, text(&title).as_ptr())
+            }
+            Command::Run(script) => {
+                let host = allowed_host(&self.address(self.view));
+                if host.is_some_and(|host| is_roblox_host(&host)) {
+                    let script = text(&script);
+                    (library.webkit_web_view_evaluate_javascript)(
+                        self.view,
+                        script.as_ptr(),
+                        -1,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        null_mut(),
+                        null_mut(),
+                        null_mut(),
+                    );
+                }
             }
             Command::Visible(true) => (library.gtk_window_present)(self.window),
             Command::Visible(false) => (library.gtk_widget_set_visible)(self.window, 0),

@@ -218,7 +218,8 @@ Ruststrap wherever possible.
   `src/runtime/jni_text_box.rs`): mouse, keyboard, mouse lock, text boxes and
   the clipboard, with the typed text drawn by `src/runtime/text_overlay.rs`
   and `src/runtime/vulkan_text.rs`. Works with a stand-in library on X11; the
-  real payload, touch and gamepads are pending.
+  real payload and touch are pending. Controllers (`src/runtime/gamepads.rs`)
+  work with an imitated kernel device.
 - [ ] Signing in (`src/runtime/client_settings.rs`,
   `src/runtime/browser_tracker.rs`, `src/runtime/message_bus.rs`): current
   settings, a browser ID and answers to Roblox's app requests. Verification

@@ -211,6 +211,10 @@ pub fn draw_placeholder(draw: impl FnOnce()) -> bool {
 }
 
 /// Frames presented so far, and the average rate since the first one.
+pub fn frame_count() -> u64 {
+    FRAMES.load(Ordering::Relaxed)
+}
+
 pub fn frame_statistics() -> (u64, f64) {
     let frames = FRAMES.load(Ordering::Relaxed);
     let elapsed = FIRST_FRAME

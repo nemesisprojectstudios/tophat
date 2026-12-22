@@ -31,7 +31,7 @@ type Object = *mut c_void;
 
 static REQUESTED: Mutex<Option<RobloxExperienceLaunchRequest>> = Mutex::new(None);
 /// A link Tophat was started with, waiting for a signed-in user.
-static LINKED: Mutex<Option<RobloxExperienceLaunchRequest>> = Mutex::new(None);
+static LINKED: Mutex<Option<String>> = Mutex::new(None);
 static LAST_FROM_BUS: Mutex<String> = Mutex::new(String::new());
 /// Set when a request arrives or Roblox is back in its app.
 static NEWS: AtomicBool = AtomicBool::new(false);
@@ -49,9 +49,9 @@ pub fn request(request: RobloxExperienceLaunchRequest) {
     NEWS.store(true, Ordering::Release);
 }
 
-/// Asks for a game once somebody is signed in.
-pub fn request_when_signed_in(request: RobloxExperienceLaunchRequest) {
-    *lock(&LINKED) = Some(request);
+/// Opens a link once somebody is signed in.
+pub fn open_when_signed_in(link: String) {
+    *lock(&LINKED) = Some(link);
     NEWS.store(true, Ordering::Release);
 }
 
@@ -88,8 +88,8 @@ fn request_linked() {
         NEWS.store(true, Ordering::Release);
         return;
     }
-    if let Some(launch) = linked.take() {
-        request(launch);
+    if let Some(link) = linked.take() {
+        super::links::open(link);
     }
 }
 
@@ -282,6 +282,8 @@ pub struct Games {
     /// The game being joined or played.
     active: String,
     resized: bool,
+    /// A game was left and none was asked for since.
+    has_ended: bool,
 }
 
 impl Games {
@@ -291,7 +293,12 @@ impl Games {
             state: State::App,
             active: String::new(),
             resized: false,
+            has_ended: false,
         })
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.has_ended && matches!(self.state, State::App) && !NEWS.load(Ordering::Acquire)
     }
 
     pub fn is_playing(&self) -> bool {
@@ -368,6 +375,7 @@ impl Games {
         NEWS.store(false, Ordering::Release);
         if RETURNED.swap(false, Ordering::AcqRel) && self.is_playing() {
             info("Left the game");
+            self.has_ended = true;
             self.state = State::App;
             self.active.clear();
             let app_missed_resize = std::mem::take(&mut self.resized);
@@ -393,6 +401,7 @@ impl Games {
             self.start(Task::Leave, |calls| calls.leave(false));
             return Ok(false);
         }
+        self.has_ended = false;
         info(&format!("Joining place {}", next.place_id));
         self.active = next.canonical_json.clone();
         self.start(Task::Join, move |calls| calls.join(&next));

@@ -9,7 +9,7 @@
 //! PipeWire serves the same client.
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -158,6 +158,19 @@ impl Format {
     }
 }
 
+/// The sink named by `audio.output_device`, or none for the system's default.
+fn output_device() -> Option<&'static CStr> {
+    static DEVICE: OnceLock<Option<CString>> = OnceLock::new();
+    DEVICE
+        .get_or_init(|| {
+            let config = crate::config::load_text();
+            crate::yamlcfg::get(&config, "audio.output_device")
+                .filter(|device| !device.is_empty() && device != "default")
+                .and_then(|device| CString::new(device).ok())
+        })
+        .as_deref()
+}
+
 struct Stream(*mut c_void);
 
 // The simple client may move between threads, but not be shared; the device's
@@ -184,12 +197,13 @@ impl Stream {
             fragment: SERVER_DEFAULT,
         };
         let mut error = 0;
+        let device = output_device();
         let stream = unsafe {
             (pulse.new)(
                 std::ptr::null(),
                 c"Tophat".as_ptr(),
                 PLAYBACK,
-                std::ptr::null(),
+                device.map_or(std::ptr::null(), |device| device.as_ptr()),
                 c"Roblox".as_ptr(),
                 &spec,
                 map,

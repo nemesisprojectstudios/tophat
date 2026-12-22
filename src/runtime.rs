@@ -64,6 +64,8 @@ pub mod bionic_stdio;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod bionic_sysconf;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod browser_service;
 #[cfg(target_os = "linux")]
 pub mod browser_tracker;
 #[allow(dead_code)]
@@ -82,6 +84,10 @@ pub mod elf_mapper;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod errno;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod game_mode;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod gamepads;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod games;
 #[cfg(unix)]
@@ -117,8 +123,12 @@ pub mod launch_uri;
 #[allow(dead_code)]
 pub mod linker;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod links;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod message_bus;
 pub mod paths;
+#[cfg(target_os = "linux")]
+pub mod performance;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod session;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
