@@ -47,9 +47,15 @@ const SAFE_CLIENT_SETTINGS: &str = r#"{
   }
 }"#;
 
-// Roblox must not compile shaders on several threads with NVIDIA's driver
-// (vendor 4318). Nightcap ships the same setting.
-const CLIENT_SETTINGS_OVERRIDES: &str = r#"{"FStringGraphicsVulkanShaderMTDenyPattern":"4318:.*"}"#;
+// Nightcap's overrides. Roblox must not compile shaders on several threads with
+// NVIDIA's driver (vendor 4318), and its newer HTTP client and default retries
+// misbehave outside Android.
+const CLIENT_SETTINGS_OVERRIDES: &str = r#"{
+    "FStringGraphicsVulkanShaderMTDenyPattern": "4318:.*",
+    "FFlagUseRuntimeMutexRvHttpClient": "False",
+    "DFFlagHttpClientSkipRetryForStreamingRequests": "True",
+    "FFlagLuaAppDefaultHttpRetry": "False"
+}"#;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ConstructorPolicy {

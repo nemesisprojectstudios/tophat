@@ -28,6 +28,8 @@ pub mod android_system;
 #[allow(dead_code)]
 pub mod bionic_atfork;
 #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+pub mod bionic_dns;
 #[allow(dead_code)]
 pub mod bionic_fortify;
 #[cfg(target_os = "linux")]

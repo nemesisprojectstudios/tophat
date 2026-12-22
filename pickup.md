@@ -1,6 +1,6 @@
 # Tophat pickup
 
-Checkpoint: Vulkan presentation and ETC2 textures, not yet tested with the real payload.
+Checkpoint: Roblox renders its login screen. DNS and certificates were just fixed and need a live test.
 
 ## Owner decisions
 
@@ -31,10 +31,12 @@ Checkpoint: Vulkan presentation and ETC2 textures, not yet tested with the real 
 16. `src/runtime/vulkan.rs` is Android's `libvulkan.so` on top of the host loader. It swaps the surface extension names, creates the surface from the winit window, fills in Wayland's undefined extent, chooses the present mode and image count from `graphics.vsync` and `graphics.frame_rate_limit`, and accepts suboptimal swapchains. Every other call is the driver's own function.
 17. With a window, Roblox starts with windowed parameters, `setActive`, `nativeOnFragmentStart` and the display refresh rate. A resize that has settled for 100 ms is sent through `nativeAppBridgeV2UpdateSurfaceAppWithPlatformParams`. Shader compilation on several threads is disabled for NVIDIA, as in Nightcap.
 18. `src/runtime/vulkan_etc2.rs` emulates ETC2 and EAC textures on GPUs without them. Images are stored uncompressed. A compute shader decodes each upload in a companion command buffer submitted right before Roblox's own, so there is no CPU decoding, copying or waiting, and Roblox's compute state is untouched. Transfer-only queues are hidden, because they cannot run the shader. GPUs with ETC2 use the driver's functions directly.
+19. `src/runtime/bionic_dns.rs` converts `getaddrinfo` results to Bionic's layout, flags and error numbers, as Nightcap does. Before, glibc's layout reached Roblox, which then read no address for any server. Crash-upload hosts do not resolve. Roblox's certificate paths lead to the system's CA bundle (`src/runtime/bionic_path.rs`).
+20. Closing the window logs the frame count, average CPU use and peak RAM.
 
 ## Validation of this change
 
-- 258 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
+- 262 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -50,12 +52,13 @@ Checkpoint: Vulkan presentation and ETC2 textures, not yet tested with the real 
 - The main loop makes about 8,000 polls a second and used 14% of a core on the cloud VM, where a bare 100 us sleep loop alone costs 11.5%. Measure it on real hardware.
 - Owner test at `6e2e60d` on Arch Linux with Roblox 2.749.1427: headless `tophat launch` ran 2,361 constructors, reported `APP_STARTED` and `APP_READY` about 3 seconds after launch, found every bridge entry point, ran for 38 seconds and exited with code 0 on Ctrl+C.
 - Owner test at `8987f7d` on Hyprland: the window opened and tiled, Roblox reached `APP_READY` in 3 seconds behind it, and closing it exited with code 0. CPU use was not measured.
-- Vulkan was checked with a stand-in library that clears the window through the adapter, on Mesa's software driver under Weston (Wayland) and Xvfb (X11): colour, X11 resize, close, Ctrl+C and clean teardown. A real GPU, NVIDIA's driver and Roblox itself are untested.
+- Vulkan was checked with a stand-in library that clears the window through the adapter, on Mesa's software driver under Weston (Wayland) and Xvfb (X11): colour, X11 resize, close, Ctrl+C and clean teardown. NVIDIA's driver is untested.
+- Owner test at `59e91cc` with Roblox 2.749.1427 on an Intel ADL-N GPU: the login screen rendered through Vulkan with correct textures (that GPU has native ETC2) and exited with code 0. Roblox showed a connection error, which led to item 19. It averaged 7.5 frames per second over 97 seconds; whether that is idle pacing or slowness is unknown.
 - ETC2: 1,200 subresources of random blocks in all ten formats matched Nightcap's CPU decoder exactly (odd sizes, mips, layers, padded rows, secondary and resubmitted command buffers, both copy and submit variants). Vulkan's validation layer reported nothing about the emulation.
 
 ## Remaining increments
 
-1. Test Vulkan with Roblox on the owner's RTX 2060.
+1. Confirm the connection error is gone. Test Vulkan and ETC2 on the RTX 2060, and explain the 7.5 frames per second.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
 3. Keep emulated textures compressed as BC7/BC4/BC5 (Nightcap's `etc2_transcode.comp`). Decoded ones take 4 to 8 times the video memory of ETC2; EAC takes 4 times. Measure video memory and upload cost first.
 4. Continue in this order: input, login and web views, joining games, audio, then the remaining Nightcap features.

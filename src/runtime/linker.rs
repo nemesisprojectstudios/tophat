@@ -19,6 +19,8 @@ use super::android_system;
 #[cfg(unix)]
 use super::bionic_atfork::bionic_register_atfork_ffi;
 #[cfg(target_os = "linux")]
+use super::bionic_dns;
+#[cfg(target_os = "linux")]
 use super::bionic_fortify;
 #[cfg(target_os = "linux")]
 use super::bionic_host;
@@ -845,6 +847,10 @@ impl LinkerRegistry {
             };
         }
 
+        register_host!("getaddrinfo", bionic_dns::bionic_getaddrinfo_ffi);
+        register_host!("freeaddrinfo", bionic_dns::bionic_freeaddrinfo_ffi);
+        register_host!("getnameinfo", bionic_dns::bionic_getnameinfo_ffi);
+        register_host!("gai_strerror", bionic_dns::bionic_gai_strerror_ffi);
         register_host!("__cmsg_nxthdr", bionic_host::bionic_cmsg_nxthdr_ffi);
         register_host!(
             "__cxa_thread_atexit_impl",
