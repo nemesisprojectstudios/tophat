@@ -27,8 +27,9 @@ const SHARED: i32 = 0;
 const FLAGS: u32 = 0x0004_0000 | 0x8000_0000 | 0x0800_0000;
 const ACTIVE: u32 = 1;
 const SILENT: u32 = 2;
-/// A device that says nothing for this long is gone.
-const TIMEOUT: Duration = Duration::from_millis(500);
+/// A device that says nothing for this long is gone. Wireless microphones need
+/// more than a second to start.
+const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A COM object; its functions are called by their place in the table.
 struct Object(*mut *const usize);
@@ -356,5 +357,38 @@ impl Drop for Stream {
             call!(self.client, 11, (),);
             CloseHandle(self.event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "plays a second of sound"]
+    fn a_tone_plays_in_its_own_time_and_can_be_recorded() {
+        crate::paths::init();
+        let format = Format::new(2, 48_000, 512, 4).unwrap();
+        let samples = (0..48_000).flat_map(|at| {
+            let level = (at as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin();
+            [(level * 8000.0) as i16; 2]
+        });
+        let tone: Vec<i8> = samples
+            .flat_map(|sample| sample.to_le_bytes().map(|byte| byte as i8))
+            .collect();
+        let mut speaker = Stream::open(&format, Direction::Play).unwrap().unwrap();
+        std::thread::scope(|scope| {
+            let speaker = scope.spawn(|| {
+                let start = Instant::now();
+                speaker.write(&tone).unwrap();
+                start.elapsed().as_secs_f32()
+            });
+            if let Some(Ok(mut microphone)) = Stream::open(&format, Direction::Record) {
+                microphone.read(&mut vec![0; 48_000]).unwrap();
+            }
+            let played = speaker.join().unwrap();
+            // The device takes a moment to start.
+            assert!((0.9..2.0).contains(&played), "{played}");
+        });
     }
 }
