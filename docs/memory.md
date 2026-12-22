@@ -30,6 +30,7 @@ The realistic levers are 2 and 3. All of them are implemented in
      disable transparent huge pages for the process. Explicit `MALLOC_*`
      environment variables win.
    - **Never use mimalloc on glibc Linux** — it measured worse there.
+   `tophat launch` uses other values, made for speed: see `pickup.md`, item 58.
 2. **Idle releaser** (`memory::start_idle_releaser`): a background thread
    nudges the allocator every 10 s and does a full release every 6 idle
    ticks, skipping while any `BusyGuard` is alive. Long-running modes must

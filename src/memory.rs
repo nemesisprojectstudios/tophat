@@ -56,7 +56,7 @@ impl Drop for BusyGuard {
 ///   front (most of the saving: start-up touches many size classes once);
 /// * return freed memory to the system at once, not a second later.
 #[cfg(windows)]
-pub fn tune_allocator() {
+pub fn tune_allocator(_runs_roblox: bool) {
     // mimalloc v3 option numbers (mimalloc.h `mi_option_e`), matching the
     // libmimalloc-sys 0.1.x bundled mimalloc 3.x.
     const PURGE_DELAY: i32 = 15;
@@ -88,21 +88,43 @@ pub fn tune_allocator() {
 ///   shows up as fully resident huge pages, a stable RSS jump. 4 KiB pages
 ///   only pay for what is touched; a no-op on THP=madvise systems.
 ///
+/// Roblox gets the opposite, because its many threads allocate all the time:
+/// more arenas, so they do not wait for each other, and large blocks from the
+/// heap, which keeps what they free. Otherwise each one is mapped, zeroed and
+/// unmapped again, and every unmapping interrupts all other cores.
+///
 /// Explicit MALLOC_* environment variables win over these defaults.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub fn tune_allocator() {
+pub fn tune_allocator(runs_roblox: bool) {
+    const MIB: std::ffi::c_int = 1024 * 1024;
+    let (arenas, mmap_threshold, trim_threshold) = if runs_roblox {
+        (8, 32 * MIB, 256 * MIB)
+    } else {
+        (2, MIB / 4, MIB / 8)
+    };
     // SAFETY: mallopt only adjusts allocator parameters, and prctl with
     // PR_SET_THP_DISABLE only changes huge-page policy for this process;
     // any thread may call either, and the process is single-threaded here.
     unsafe {
-        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
-            libc::mallopt(libc::M_ARENA_MAX, 2);
+        for (variable, option, value) in [
+            ("MALLOC_ARENA_MAX", libc::M_ARENA_MAX, arenas),
+            (
+                "MALLOC_MMAP_THRESHOLD_",
+                libc::M_MMAP_THRESHOLD,
+                mmap_threshold,
+            ),
+            (
+                "MALLOC_TRIM_THRESHOLD_",
+                libc::M_TRIM_THRESHOLD,
+                trim_threshold,
+            ),
+        ] {
+            if std::env::var_os(variable).is_none() {
+                libc::mallopt(option, value);
+            }
         }
-        if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
-            libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024);
-        }
-        if std::env::var_os("MALLOC_TRIM_THRESHOLD_").is_none() {
-            libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+        if runs_roblox && std::env::var_os("MALLOC_TOP_PAD_").is_none() {
+            libc::mallopt(libc::M_TOP_PAD, 4 * MIB);
         }
         if prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0 {
             logger::info("Memory: transparent huge pages disabled for this process");
@@ -121,7 +143,7 @@ extern "C" {
 }
 
 #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
-pub fn tune_allocator() {}
+pub fn tune_allocator(_runs_roblox: bool) {}
 
 /// Aggregates /proc/self/smaps RSS by mapping path, largest first. The way
 /// to answer "what is the rest of the RSS?" on Linux: the graphics driver,
@@ -364,7 +386,7 @@ mod tests {
 
     #[test]
     fn allocator_tuning_is_safe_to_call() {
-        tune_allocator();
+        tune_allocator(true);
     }
 
     #[cfg(target_os = "linux")]

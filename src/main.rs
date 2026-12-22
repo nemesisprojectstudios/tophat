@@ -1256,7 +1256,11 @@ fn main() {
     }
 
     // allocator settings must land before anything allocates much
-    memory::tune_allocator();
+    memory::tune_allocator(
+        std::env::args()
+            .nth(1)
+            .is_some_and(|command| command == "launch"),
+    );
 
     let paths = paths::init();
     logger::init(paths.logs.clone());
