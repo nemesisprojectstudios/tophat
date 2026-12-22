@@ -7,6 +7,9 @@
 //! change it reads the whole state and sends Roblox the differences, so
 //! nothing can stay pressed by accident.
 
+// Windows gives the buttons their places itself. The tests still run there.
+#![cfg_attr(windows, allow(dead_code))]
+
 use std::time::{Duration, Instant};
 
 use crate::logger::info;

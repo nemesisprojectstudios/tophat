@@ -39,6 +39,7 @@ struct State {
 /// Locks can be taken again by the thread that holds them, because a callback
 /// may write to the same stream.
 #[repr(C)]
+#[allow(clippy::upper_case_acronyms)]
 pub struct FILE {
     owner: AtomicU32,
     depth: UnsafeCell<u32>,
@@ -68,7 +69,10 @@ impl FILE {
     fn with<T>(&self, run: impl FnOnce(&mut State) -> T) -> T {
         let own = unsafe { gettid() } as u32;
         let guard = (self.owner.load(Ordering::Relaxed) != own).then(|| {
-            let guard = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self
+                .lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.owner.store(own, Ordering::Relaxed);
             guard
         });
@@ -92,8 +96,11 @@ static GUEST_STREAMS: [[u64; GUEST_SIZE / 8]; 3] = [[0; GUEST_SIZE / 8]; 3];
 
 pub(super) struct StreamPointers([*const FILE; 3]);
 unsafe impl Sync for StreamPointers {}
-static POINTERS: StreamPointers =
-    StreamPointers([&raw const STREAMS[0], &raw const STREAMS[1], &raw const STREAMS[2]]);
+static POINTERS: StreamPointers = StreamPointers([
+    &raw const STREAMS[0],
+    &raw const STREAMS[1],
+    &raw const STREAMS[2],
+]);
 
 pub(super) fn guest_streams() -> usize {
     GUEST_STREAMS.as_ptr() as usize
@@ -175,7 +182,8 @@ impl State {
         while done < target.len() {
             if self.next < self.ahead.len() {
                 let count = (self.ahead.len() - self.next).min(target.len() - done);
-                target[done..done + count].copy_from_slice(&self.ahead[self.next..self.next + count]);
+                target[done..done + count]
+                    .copy_from_slice(&self.ahead[self.next..self.next + count]);
                 self.next += count;
                 done += count;
             } else if target.len() - done >= SIZE {
@@ -200,7 +208,13 @@ fn parse_mode(mode: &[u8]) -> Option<c_int> {
     let updates = mode.contains(&b'+');
     let access = if updates { 2 } else { 1 };
     Some(match mode.first()? {
-        b'r' => if updates { 2 } else { 0 },
+        b'r' => {
+            if updates {
+                2
+            } else {
+                0
+            }
+        }
         b'w' => access | O_CREAT | 0x200,
         b'a' => access | O_CREAT | 0x400,
         _ => return None,
@@ -235,7 +249,11 @@ pub(super) unsafe extern "sysv64" fn fclose(stream: *mut FILE) -> c_int {
     if !STREAMS.iter().any(|stream| std::ptr::eq(stream, file)) {
         drop(Box::from_raw(stream));
     }
-    if worked { 0 } else { EOF }
+    if worked {
+        0
+    } else {
+        EOF
+    }
 }
 pub(super) unsafe extern "sysv64" fn fflush(stream: *mut FILE) -> c_int {
     if stream.is_null() {
@@ -244,28 +262,74 @@ pub(super) unsafe extern "sysv64" fn fflush(stream: *mut FILE) -> c_int {
         }
         return 0;
     }
-    if file(stream).with(|state| state.flush()) { 0 } else { EOF }
+    if file(stream).with(|state| state.flush()) {
+        0
+    } else {
+        EOF
+    }
 }
-pub(super) unsafe extern "sysv64" fn fread(target: *mut c_void, size: usize, count: usize, stream: *mut FILE) -> usize {
-    let Some(total) = size.checked_mul(count).filter(|total| *total > 0) else { return 0 };
+pub(super) unsafe extern "sysv64" fn fread(
+    target: *mut c_void,
+    size: usize,
+    count: usize,
+    stream: *mut FILE,
+) -> usize {
+    let Some(total) = size.checked_mul(count).filter(|total| *total > 0) else {
+        return 0;
+    };
     let target = std::slice::from_raw_parts_mut(target.cast(), total);
     file(stream).with(|state| state.get(target)) / size
 }
-pub(super) unsafe extern "sysv64" fn fwrite(data: *const c_void, size: usize, count: usize, stream: *mut FILE) -> usize {
-    let Some(total) = size.checked_mul(count).filter(|total| *total > 0) else { return 0 };
+pub(super) unsafe extern "sysv64" fn fwrite(
+    data: *const c_void,
+    size: usize,
+    count: usize,
+    stream: *mut FILE,
+) -> usize {
+    let Some(total) = size.checked_mul(count).filter(|total| *total > 0) else {
+        return 0;
+    };
     let data = std::slice::from_raw_parts(data.cast(), total);
     file(stream).with(|state| state.put(data)) / size
 }
-pub(super) unsafe extern "sysv64" fn fread_chk(target: *mut c_void, size: usize, count: usize, stream: *mut FILE, room: usize) -> usize {
-    fread(target, size, if size == 0 { 0 } else { count.min(room / size) }, stream)
+pub(super) unsafe extern "sysv64" fn fread_chk(
+    target: *mut c_void,
+    size: usize,
+    count: usize,
+    stream: *mut FILE,
+    room: usize,
+) -> usize {
+    fread(
+        target,
+        size,
+        count.min(room.checked_div(size).unwrap_or(0)),
+        stream,
+    )
 }
-pub(super) unsafe extern "sysv64" fn fwrite_chk(data: *const c_void, size: usize, count: usize, stream: *mut FILE, room: usize) -> usize {
-    fwrite(data, size, if size == 0 { 0 } else { count.min(room / size) }, stream)
+pub(super) unsafe extern "sysv64" fn fwrite_chk(
+    data: *const c_void,
+    size: usize,
+    count: usize,
+    stream: *mut FILE,
+    room: usize,
+) -> usize {
+    fwrite(
+        data,
+        size,
+        count.min(room.checked_div(size).unwrap_or(0)),
+        stream,
+    )
 }
 pub(super) unsafe extern "sysv64" fn fgetc(stream: *mut FILE) -> c_int {
-    file(stream).with(|state| state.take()).map_or(EOF, c_int::from)
+    file(stream)
+        .with(|state| state.take())
+        .map_or(EOF, c_int::from)
 }
-pub(super) unsafe extern "sysv64" fn fgets(target: *mut c_char, size: c_int, stream: *mut FILE) -> *mut c_char {
+pub(super) unsafe extern "sysv64" fn fgets(
+    target: *mut c_char,
+    size: c_int,
+    stream: *mut FILE,
+) -> *mut c_char {
     let mut length = 0;
     file(stream).with(|state| {
         while length + 1 < size as usize {
@@ -284,7 +348,9 @@ pub(super) unsafe extern "sysv64" fn fgets(target: *mut c_char, size: c_int, str
     target
 }
 pub(super) unsafe extern "sysv64" fn ungetc(character: c_int, stream: *mut FILE) -> c_int {
-    let Ok(byte) = u8::try_from(character) else { return EOF };
+    let Ok(byte) = u8::try_from(character) else {
+        return EOF;
+    };
     file(stream).with(|state| {
         if state.next > 0 {
             state.next -= 1;
@@ -298,15 +364,27 @@ pub(super) unsafe extern "sysv64" fn ungetc(character: c_int, stream: *mut FILE)
 }
 pub(super) unsafe extern "sysv64" fn fputc(character: c_int, stream: *mut FILE) -> c_int {
     let byte = character as u8;
-    if file(stream).with(|state| state.put(&[byte])) == 1 { byte.into() } else { EOF }
+    if file(stream).with(|state| state.put(&[byte])) == 1 {
+        byte.into()
+    } else {
+        EOF
+    }
 }
 pub(super) unsafe extern "sysv64" fn fputs(text: *const c_char, stream: *mut FILE) -> c_int {
     let text = bytes(text);
-    if file(stream).with(|state| state.put(text)) == text.len() { 1 } else { EOF }
+    if file(stream).with(|state| state.put(text)) == text.len() {
+        1
+    } else {
+        EOF
+    }
 }
 pub(super) unsafe extern "sysv64" fn puts(text: *const c_char) -> c_int {
     let line = [bytes(text), b"\n"].concat();
-    if STREAMS[1].with(|state| state.put(&line)) > 0 { 1 } else { EOF }
+    if STREAMS[1].with(|state| state.put(&line)) > 0 {
+        1
+    } else {
+        EOF
+    }
 }
 pub(super) unsafe extern "sysv64" fn fputwc(character: wchar_t, stream: *mut FILE) -> wchar_t {
     let mut buffer = [0; 4];
@@ -315,13 +393,19 @@ pub(super) unsafe extern "sysv64" fn fputwc(character: wchar_t, stream: *mut FIL
         return EOF;
     }
     let text = std::slice::from_raw_parts(buffer.as_ptr().cast(), length);
-    if file(stream).with(|state| state.put(text)) == length { character } else { EOF }
+    if file(stream).with(|state| state.put(text)) == length {
+        character
+    } else {
+        EOF
+    }
 }
 pub(super) unsafe extern "sysv64" fn getwc(stream: *mut FILE) -> wchar_t {
     let mut pending = locale::Pending::default();
     let mut character = 0;
     loop {
-        let Some(byte) = file(stream).with(|state| state.take()) else { return EOF };
+        let Some(byte) = file(stream).with(|state| state.take()) else {
+            return EOF;
+        };
         let byte = byte as c_char;
         match locale::mbrtowc(&mut character, &byte, 1, &mut pending) {
             usize::MAX => return EOF,
@@ -341,19 +425,31 @@ pub(super) unsafe extern "sysv64" fn ungetwc(character: wchar_t, stream: *mut FI
     }
     character
 }
-pub(super) unsafe extern "sysv64" fn fseek(stream: *mut FILE, offset: off_t, whence: c_int) -> c_int {
+pub(super) unsafe extern "sysv64" fn fseek(
+    stream: *mut FILE,
+    offset: off_t,
+    whence: c_int,
+) -> c_int {
     file(stream).with(|state| {
         state.flush();
         state.forget_ahead();
         state.ended = false;
-        if lseek(state.fd, offset, whence) < 0 { -1 } else { 0 }
+        if lseek(state.fd, offset, whence) < 0 {
+            -1
+        } else {
+            0
+        }
     })
 }
 pub(super) unsafe extern "sysv64" fn ftell(stream: *mut FILE) -> off_t {
     file(stream).with(|state| {
         state.flush();
         let position = lseek(state.fd, 0, 1);
-        if position < 0 { position } else { position - (state.ahead.len() - state.next) as i64 }
+        if position < 0 {
+            position
+        } else {
+            position - (state.ahead.len() - state.next) as i64
+        }
     })
 }
 pub(super) unsafe extern "sysv64" fn rewind(stream: *mut FILE) {
@@ -361,7 +457,9 @@ pub(super) unsafe extern "sysv64" fn rewind(stream: *mut FILE) {
     clearerr(stream);
 }
 pub(super) unsafe extern "sysv64" fn feof(stream: *mut FILE) -> c_int {
-    file(stream).with(|state| state.ended && state.next >= state.ahead.len()).into()
+    file(stream)
+        .with(|state| state.ended && state.next >= state.ahead.len())
+        .into()
 }
 pub(super) unsafe extern "sysv64" fn ferror(stream: *mut FILE) -> c_int {
     file(stream).with(|state| state.failed).into()
@@ -372,7 +470,12 @@ pub(super) unsafe extern "sysv64" fn clearerr(stream: *mut FILE) {
 pub(super) unsafe extern "sysv64" fn fileno(stream: *mut FILE) -> c_int {
     file(stream).with(|state| state.fd)
 }
-pub(super) unsafe extern "sysv64" fn setvbuf(stream: *mut FILE, _buffer: *mut c_char, mode: c_int, _size: usize) -> c_int {
+pub(super) unsafe extern "sysv64" fn setvbuf(
+    stream: *mut FILE,
+    _buffer: *mut c_char,
+    mode: c_int,
+    _size: usize,
+) -> c_int {
     let buffering = match mode {
         0 => Buffering::Full,
         1 => Buffering::Line,
@@ -383,9 +486,17 @@ pub(super) unsafe extern "sysv64" fn setvbuf(stream: *mut FILE, _buffer: *mut c_
     0
 }
 
-pub(super) unsafe extern "sysv64" fn vfprintf(stream: *mut FILE, format: *const c_char, arguments: VaList) -> c_int {
+pub(super) unsafe extern "sysv64" fn vfprintf(
+    stream: *mut FILE,
+    format: *const c_char,
+    arguments: VaList,
+) -> c_int {
     let text = format::print(bytes(format), arguments);
-    if file(stream).with(|state| state.put(&text)) == text.len() { text.len() as c_int } else { -1 }
+    if file(stream).with(|state| state.put(&text)) == text.len() {
+        text.len() as c_int
+    } else {
+        -1
+    }
 }
 guest_variadic!(pub(super) fn fprintf(*mut FILE, *const c_char) -> c_int, "16", "rdx", vfprintf);
 
@@ -395,7 +506,11 @@ unsafe extern "sysv64" fn vprintf(format: *const c_char, arguments: VaList) -> c
 guest_variadic!(pub(super) fn printf(*const c_char) -> c_int, "8", "rsi", vprintf);
 
 /// Reads the rest of the file first; what `scanf` did not use is put back.
-pub(super) unsafe extern "sysv64" fn vfscanf(stream: *mut FILE, format: *const c_char, arguments: VaList) -> c_int {
+pub(super) unsafe extern "sysv64" fn vfscanf(
+    stream: *mut FILE,
+    format: *const c_char,
+    arguments: VaList,
+) -> c_int {
     file(stream).with(|state| {
         state.flush();
         let mut text = state.ahead.split_off(state.next);

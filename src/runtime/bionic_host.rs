@@ -2,11 +2,11 @@
 
 //! Small Bionic/host libc ABI adapters from Nightcap's host runtime.
 
-#[cfg(windows)]
-use super::winlibc as libc;
 #[cfg(unix)]
 use super::bionic_stdio::ScopedBionicCLocale;
 use super::errno;
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::Read;
 use std::ptr;

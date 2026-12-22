@@ -31,9 +31,18 @@ const ANDROID_SURFACE_VERSION: u32 = 6;
 
 #[derive(Clone, Copy)]
 enum Window {
-    Wayland { display: usize, surface: usize },
-    Xlib { display: usize, window: libc::c_ulong },
-    Win32 { instance: usize, window: usize },
+    Wayland {
+        display: usize,
+        surface: usize,
+    },
+    Xlib {
+        display: usize,
+        window: libc::c_ulong,
+    },
+    Win32 {
+        instance: usize,
+        window: usize,
+    },
 }
 
 impl Window {
@@ -922,7 +931,9 @@ unsafe extern "system" fn get_device_proc_addr(
         Some(adapter) => adapter,
         None => vulkan_etc2::active_device_adapter(name).unwrap_or(host) as usize,
     };
-    Some(std::mem::transmute::<usize, HostFunction>(for_guest(name, function)))
+    Some(std::mem::transmute::<usize, HostFunction>(for_guest(
+        name, function,
+    )))
 }
 
 /// A symbol of Android's libvulkan.so, for `dlsym`.

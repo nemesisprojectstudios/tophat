@@ -82,12 +82,20 @@ static ENTRIES: Mutex<Option<Entries>> = Mutex::new(None);
 /// The address Roblox calls `function` through.
 pub fn for_guest(name: &CStr, function: usize) -> usize {
     let mut entries = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
-    let entries = entries.get_or_insert_with(|| Entries { known: HashMap::new(), next: 0, end: 0 });
+    let entries = entries.get_or_insert_with(|| Entries {
+        known: HashMap::new(),
+        next: 0,
+        end: 0,
+    });
     if let Some(entry) = entries.known.get(&function) {
         return *entry;
     }
     let takes_floats = FLOAT_FUNCTIONS.contains(&name.to_bytes());
-    let bridge = if takes_floats { call_with_floats } else { call_with_integers } as *const () as usize;
+    let bridge = if takes_floats {
+        call_with_floats
+    } else {
+        call_with_integers
+    } as *const () as usize;
     // mov rax, function; mov r10, bridge; jmp r10
     let mut code = [0xcc_u8; ENTRY];
     code[..2].copy_from_slice(&[0x48, 0xb8]);
@@ -116,9 +124,32 @@ mod tests {
 
     #[allow(clippy::too_many_arguments)]
     unsafe extern "system" fn digits(
-        a: u64, b: u32, c: u64, d: u32, e: u64, f: u32, g: u64, h: u32, i: u64, j: u32, k: u64, l: u32,
+        a: u64,
+        b: u32,
+        c: u64,
+        d: u32,
+        e: u64,
+        f: u32,
+        g: u64,
+        h: u32,
+        i: u64,
+        j: u32,
+        k: u64,
+        l: u32,
     ) -> u64 {
-        let rest = [b.into(), c, d.into(), e, f.into(), g, h.into(), i, j.into(), k, l.into()];
+        let rest = [
+            b.into(),
+            c,
+            d.into(),
+            e,
+            f.into(),
+            g,
+            h.into(),
+            i,
+            j.into(),
+            k,
+            l.into(),
+        ];
         rest.iter().fold(a, |sum, digit: &u64| sum * 13 + digit)
     }
     unsafe extern "system" fn weigh(a: u64, b: f32, c: f32, d: f32) -> u64 {
@@ -128,20 +159,38 @@ mod tests {
     #[test]
     fn arguments_arrive_in_order() {
         type Digits = unsafe extern "sysv64" fn(
-            u64, u32, u64, u32, u64, u32, u64, u32, u64, u32, u64, u32,
+            u64,
+            u32,
+            u64,
+            u32,
+            u64,
+            u32,
+            u64,
+            u32,
+            u64,
+            u32,
+            u64,
+            u32,
         ) -> u64;
         type Weigh = unsafe extern "sysv64" fn(u64, f32, f32, f32) -> u64;
         unsafe {
             let entry = for_guest(c"vkCmdWaitEvents", digits as *const () as usize);
-            assert_eq!(entry, for_guest(c"vkCmdWaitEvents", digits as *const () as usize));
+            assert_eq!(
+                entry,
+                for_guest(c"vkCmdWaitEvents", digits as *const () as usize)
+            );
             let call: Digits = std::mem::transmute(entry);
             let expected = digits(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);
             assert_eq!(call(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), expected);
             let entry = for_guest(c"vkCmdSetDepthBias", weigh as *const () as usize);
             let call: Weigh = std::mem::transmute(entry);
             assert_eq!(call(1000, 1.0, 2.0, 3.0), 1123);
-            assert_eq!(std::mem::transmute::<usize, Digits>(for_guest(c"x", digits as *const () as usize))(
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), expected);
+            assert_eq!(
+                std::mem::transmute::<usize, Digits>(for_guest(c"x", digits as *const () as usize))(
+                    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+                ),
+                expected
+            );
         }
     }
 }

@@ -7,7 +7,9 @@ use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows_sys::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::SystemInformation::{
+    GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use super::*;
@@ -64,14 +66,19 @@ pub struct sysinfo {
 }
 
 pub unsafe fn guest_sysinfo(info: *mut sysinfo) -> c_int {
-    let Some(info) = info.as_mut() else { return fail(EFAULT) };
+    let Some(info) = info.as_mut() else {
+        return fail(EFAULT);
+    };
     let status = memory_status();
     *info = std::mem::zeroed();
     info.uptime = (GetTickCount64() / 1000) as c_long;
     info.totalram = status.ullTotalPhys;
     info.freeram = status.ullAvailPhys;
     info.totalswap = status.ullTotalPageFile.saturating_sub(status.ullTotalPhys);
-    info.freeswap = status.ullAvailPageFile.saturating_sub(status.ullAvailPhys).min(info.totalswap);
+    info.freeswap = status
+        .ullAvailPageFile
+        .saturating_sub(status.ullAvailPhys)
+        .min(info.totalswap);
     info.mem_unit = 1;
     0
 }
@@ -88,7 +95,9 @@ pub struct utsname {
 }
 
 pub unsafe fn uname(name: *mut utsname) -> c_int {
-    let Some(name) = name.as_mut() else { return fail(EFAULT) };
+    let Some(name) = name.as_mut() else {
+        return fail(EFAULT);
+    };
     *name = std::mem::zeroed();
     let put = |target: &mut [c_char; 65], text: &str| {
         for (to, from) in target.iter_mut().take(64).zip(text.bytes()) {
@@ -137,8 +146,14 @@ pub unsafe fn getrusage(_who: c_int, usage: *mut rusage) -> c_int {
     GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size);
     let micros = now_nanos(CLOCK_PROCESS_CPUTIME_ID) / 1000;
     *usage = rusage {
-        ru_utime: timeval { tv_sec: micros / 1_000_000, tv_usec: micros % 1_000_000 },
-        ru_stime: timeval { tv_sec: 0, tv_usec: 0 },
+        ru_utime: timeval {
+            tv_sec: micros / 1_000_000,
+            tv_usec: micros % 1_000_000,
+        },
+        ru_stime: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
         ru_maxrss: (counters.PeakWorkingSetSize / 1024) as c_long,
     };
     0
@@ -149,7 +164,10 @@ pub fn memory_in_use() -> (u64, u64) {
     let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
     let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
     unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
-    (counters.WorkingSetSize as u64, counters.PagefileUsage as u64)
+    (
+        counters.WorkingSetSize as u64,
+        counters.PagefileUsage as u64,
+    )
 }
 
 /// # Safety
@@ -187,12 +205,20 @@ type Variables = std::collections::HashMap<Vec<u8>, &'static CString>;
 pub(super) unsafe extern "sysv64" fn getenv(name: *const c_char) -> *const c_char {
     static CACHE: OnceLock<Mutex<Variables>> = OnceLock::new();
     let name = bytes(name);
-    let Some(value) = std::str::from_utf8(name).ok().filter(|name| !name.is_empty()).and_then(std::env::var_os)
+    let Some(value) = std::str::from_utf8(name)
+        .ok()
+        .filter(|name| !name.is_empty())
+        .and_then(std::env::var_os)
     else {
         return null();
     };
-    let Ok(value) = CString::new(value.to_string_lossy().into_owned()) else { return null() };
-    let mut cache = CACHE.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner);
+    let Ok(value) = CString::new(value.to_string_lossy().into_owned()) else {
+        return null();
+    };
+    let mut cache = CACHE
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if let Some(known) = cache.get(name).filter(|known| ***known == value) {
         return known.as_ptr().cast();
     }
@@ -224,7 +250,11 @@ pub const SIGTERM: c_int = 15;
 const SIGABRT: c_int = 6;
 
 /// Windows sends no signals, so handlers are accepted and never run.
-pub(super) unsafe extern "sysv64" fn sigaction(_signal: c_int, _new: *const c_void, old: *mut [u64; 4]) -> c_int {
+pub(super) unsafe extern "sysv64" fn sigaction(
+    _signal: c_int,
+    _new: *const c_void,
+    old: *mut [u64; 4],
+) -> c_int {
     if let Some(old) = old.as_mut() {
         *old = [0; 4];
     }
@@ -254,7 +284,11 @@ pub(super) unsafe extern "sysv64" fn sigfillset(set: *mut u64) -> c_int {
     *set = u64::MAX;
     0
 }
-pub(super) unsafe extern "sysv64" fn pthread_sigmask(_how: c_int, _new: *const u64, old: *mut u64) -> c_int {
+pub(super) unsafe extern "sysv64" fn pthread_sigmask(
+    _how: c_int,
+    _new: *const u64,
+    old: *mut u64,
+) -> c_int {
     if let Some(old) = old.as_mut() {
         *old = 0;
     }
@@ -293,7 +327,11 @@ pub(super) unsafe extern "sysv64" fn getentropy(buffer: *mut c_void, size: usize
     if size > 256 {
         return fail(EIO);
     }
-    if getrandom(buffer, size, 0) < 0 { -1 } else { 0 }
+    if getrandom(buffer, size, 0) < 0 {
+        -1
+    } else {
+        0
+    }
 }
 
 static SEED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -303,8 +341,8 @@ pub(super) extern "sysv64" fn srand(seed: u32) {
 pub(super) extern "sysv64" fn rand() -> c_int {
     use std::sync::atomic::Ordering::Relaxed;
     let step = |seed: u32| seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-    let next = |seed: u32| Some(step(step(seed)));
-    let seed = SEED.fetch_update(Relaxed, Relaxed, next).unwrap_or(1);
+    let seed = SEED.load(Relaxed);
+    SEED.store(step(step(seed)), Relaxed);
     ((step(seed) >> 1 & 0x7fff_0000) | step(step(seed)) >> 16) as c_int
 }
 

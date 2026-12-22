@@ -4,9 +4,9 @@
 
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-    PROCESS_POWER_THROTTLING_STATE,
+    GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
 };
 
 /// Ends the request when dropped.
@@ -22,7 +22,11 @@ impl Drop for GameMode {
 /// only leaves the processor's power saving alone.
 pub fn start(policy: Option<&str>) -> Option<GameMode> {
     let keeps_saving = matches!(policy, Some("off" | "false" | "0"));
-    let speed = if keeps_saving { 0 } else { PROCESS_POWER_THROTTLING_EXECUTION_SPEED };
+    let speed = if keeps_saving {
+        0
+    } else {
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+    };
     // Named in the mask but not in the state: throttling is off for these.
     let state = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,

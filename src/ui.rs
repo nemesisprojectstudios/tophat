@@ -149,7 +149,7 @@ fn style(context: &egui::Context) {
 }
 
 /// Opens the window, and a link in Roblox once that is up to date.
-pub fn run(link: Option<String>) {
+pub fn run() {
     // the graphics driver's set-up peak is handed back while the first
     // frame is still being drawn; see memory.rs
     memory::trim_after_graphics_setup();
@@ -166,11 +166,7 @@ pub fn run(link: Option<String>) {
         options,
         Box::new(|creation| {
             style(&creation.egui_ctx);
-            let mut app = TophatApp::new();
-            if let Some(link) = link {
-                app.play(&creation.egui_ctx, link);
-            }
-            Ok(Box::new(app))
+            Ok(Box::new(TophatApp::new()))
         }),
     );
     if let Err(e) = result {
@@ -453,8 +449,6 @@ struct TophatApp {
     is_checking: bool,
     /// What the last look for updates found.
     updates: Option<[String; 2]>,
-    /// A link to open once the installation is done; empty opens the home page.
-    queued: Option<String>,
     game: Option<Child>,
     link: String,
     log: String,
@@ -485,7 +479,6 @@ impl TophatApp {
             is_installing: false,
             is_checking: false,
             updates: None,
-            queued: None,
             game: None,
             link: String::new(),
             log: String::new(),
@@ -523,26 +516,13 @@ impl TophatApp {
         self.finish_rename();
         let result = self.files.save();
         let is_saved = result.is_ok();
-        let done = if self.game.is_some() && cfg!(windows) {
-            "Saved. Changes apply when Roblox starts again."
-        } else if self.game.is_some() {
+        let done = if self.game.is_some() {
             "Saved. The overlay changes now, the rest when Roblox starts again."
         } else {
             "Saved."
         };
         self.report(result.map(|()| Some(done)));
         is_saved
-    }
-
-    /// Starts Roblox. On Windows it updates first, as Roblox's servers only
-    /// accept the newest version.
-    fn play(&mut self, context: &egui::Context, link: String) {
-        if cfg!(windows) {
-            self.queued = Some(link);
-            self.install(context);
-        } else {
-            self.launch(&link);
-        }
     }
 
     fn launch(&mut self, link: &str) {
@@ -683,11 +663,9 @@ impl TophatApp {
                     self.is_installing = false;
                     self.installed = install::installed_version();
                     let done = result.map(|version| format!("Installed Roblox {version}."));
-                    let queued = self.queued.take();
-                    match (done, queued) {
-                        (Ok(_), Some(link)) => self.launch(&link),
-                        (Ok(done), None) => self.report(Ok(Some(&done))),
-                        (Err(error), _) => {
+                    match done {
+                        Ok(done) => self.report(Ok(Some(&done))),
+                        Err(error) => {
                             self.report(Err(format!("Cannot install Roblox: {error}")));
                         }
                     }
@@ -849,29 +827,18 @@ impl TophatApp {
         ui.heading("Play Roblox");
         ui.add_space(8.0);
         let installed = self.installed.clone();
-        // Windows updates by itself when Roblox starts.
-        let supported = if cfg!(windows) {
-            installed.clone()
-        } else {
-            install::supported_version()
-        };
-        let supported = supported.unwrap_or_default();
+        let supported = install::supported_version().unwrap_or_default();
         if self.is_installing {
             self.install_progress(ui);
         } else if let Some(version) = &installed {
             if self.game.is_some() {
                 ui.label("Roblox is running.");
-                let text = if cfg!(windows) {
-                    "Changed settings apply the next time it starts."
-                } else {
-                    "The overlay follows your changes at once. Other settings apply the next time it starts."
-                };
-                muted(ui, text);
+                muted(ui, "The overlay follows your changes at once. Other settings apply the next time it starts.");
             } else {
                 ui.label(format!("Version {version} is installed."));
                 ui.add_space(8.0);
                 if alone(ui, |ui| primary_button(ui, "Play")).clicked() {
-                    self.play(ui.ctx(), String::new());
+                    self.launch("");
                 }
                 ui.add_space(24.0);
                 let label = ui.label("Open a game link");
@@ -887,7 +854,7 @@ impl TophatApp {
                         .clicked()
                     {
                         let link = self.link.trim().to_string();
-                        self.play(ui.ctx(), link);
+                        self.launch(&link);
                     }
                 });
                 muted(
@@ -904,13 +871,9 @@ impl TophatApp {
             }
         } else {
             ui.label("Roblox is not installed yet.");
-            let text = if cfg!(windows) {
-                "Downloads Roblox's own app, about 250 MB, and keeps it up to date.".to_string()
-            } else {
-                format!(
-                    "Downloads version {supported}, about 240 MB, and checks Roblox's signature."
-                )
-            };
+            let text = format!(
+                "Downloads version {supported}, about 240 MB, and checks Roblox's signature."
+            );
             muted(ui, text);
             ui.add_space(8.0);
             if alone(ui, |ui| primary_button(ui, "Install Roblox")).clicked() {
@@ -932,11 +895,7 @@ impl TophatApp {
         ui.add_space(24.0);
         ui.label(RichText::new("Good to know").size(18.0));
         ui.label("F11 switches fullscreen while playing.");
-        ui.label(if cfg!(windows) {
-            "Roblox's own app only accepts the fast flags on its allowlist."
-        } else {
-            "Unofficial clients carry some ban risk."
-        });
+        ui.label("Unofficial clients carry some ban risk.");
     }
 
     fn install_progress(&self, ui: &mut Ui) {
@@ -1044,11 +1003,9 @@ impl TophatApp {
     fn about_page(&self, ui: &mut Ui) {
         ui.heading("About");
         ui.label(format!("Tophat {}", env!("CARGO_PKG_VERSION")));
-        ui.label(if cfg!(windows) {
-            "Installs, sets up and starts Roblox's own Windows app."
-        } else {
-            "Runs Roblox's Android app on Linux. A Rust port of Nightcap, which builds on Mocktail."
-        });
+        ui.label(
+            "Runs Roblox's Android app on Linux and Windows. A Rust port of Nightcap, which builds on Mocktail.",
+        );
         ui.add_space(8.0);
         ui.hyperlink_to(
             "Tophat on GitHub",
@@ -1123,14 +1080,12 @@ impl TophatApp {
             if action(ui, "Save changes", count > 0) {
                 self.save();
             }
-            let can_launch = self.game.is_none()
-                && !self.is_installing
-                && (cfg!(windows) || self.installed.is_some());
+            let can_launch = self.game.is_none() && !self.is_installing && self.installed.is_some();
             let launches = ui.add_enabled_ui(can_launch, |ui| {
                 primary_button(ui, "Save and Launch").clicked()
             });
             if launches.inner && (count == 0 || self.save()) {
-                self.play(ui.ctx(), String::new());
+                self.launch("");
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 match (&self.notice, count) {
@@ -1203,15 +1158,13 @@ impl TophatApp {
                 if alone(ui, |ui| button(ui, "Open folder")).clicked() {
                     open(&paths::get().config_root);
                 }
-                if cfg!(windows) {
-                    ui.add_space(8.0);
-                    muted(
-                        ui,
-                        "Plainest look and up to 240 fps. Press Save and Launch to use it.",
-                    );
-                    if alone(ui, |ui| primary_button(ui, "Set to fastest")).clicked() {
-                        self.files.set_fastest();
-                    }
+                ui.add_space(8.0);
+                muted(
+                    ui,
+                    "Plainest look and up to 240 fps. Press Save and Launch to use it.",
+                );
+                if alone(ui, |ui| primary_button(ui, "Set to fastest")).clicked() {
+                    self.files.set_fastest();
                 }
                 sections(ui, &mut self.files, settings::TOPHAT, "");
             }

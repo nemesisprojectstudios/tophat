@@ -25,8 +25,6 @@ pub const PTHREAD_CREATE_JOINABLE: c_int = 0;
 pub const PTHREAD_CREATE_DETACHED: c_int = 1;
 pub const PTHREAD_STACK_MIN: usize = 16_384;
 pub const SCHED_OTHER: c_int = 0;
-pub const SCHED_FIFO: c_int = 1;
-pub const SCHED_RR: c_int = 2;
 pub const SCHED_RESET_ON_FORK: c_int = 0x4000_0000;
 /// Thread-local values of the block at `%gs`.
 const PROTECTOR_SLOT: usize = 0x28;
@@ -59,7 +57,10 @@ thread_local! {
 
 fn names() -> std::sync::MutexGuard<'static, std::collections::HashMap<i32, String>> {
     static NAMES: OnceLock<Mutex<std::collections::HashMap<i32, String>>> = OnceLock::new();
-    NAMES.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+    NAMES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What Roblox calls the thread.
@@ -102,7 +103,11 @@ struct Start {
 
 // pthread_exit leaves this frame behind, so it must own nothing by then.
 unsafe extern "system" fn run_thread(raw: *mut c_void) -> u32 {
-    let Start { run, argument, thread } = *Box::from_raw(raw.cast::<Start>());
+    let Start {
+        run,
+        argument,
+        thread,
+    } = *Box::from_raw(raw.cast::<Start>());
     CURRENT.with(|current| current.set(thread).ok());
     prepare_thread();
     let result = run(argument);
@@ -131,7 +136,13 @@ fn current() -> Arc<Thread> {
                 let process = GetCurrentProcess();
                 let mut handle = null_mut();
                 windows_sys::Win32::Foundation::DuplicateHandle(
-                    process, GetCurrentThread(), process, &mut handle, 0, 0, 2,
+                    process,
+                    GetCurrentThread(),
+                    process,
+                    &mut handle,
+                    0,
+                    0,
+                    2,
                 );
                 let thread = Arc::new(Thread {
                     handle,
@@ -159,9 +170,14 @@ pub unsafe extern "sysv64" fn bionic_pthread_create_ffi(
     start: Option<unsafe extern "sysv64-unwind" fn(*mut c_void) -> *mut c_void>,
     argument: *mut c_void,
 ) -> c_int {
-    let (Some(run), Some(result)) = (start, result.as_mut()) else { return EINVAL };
+    let (Some(run), Some(result)) = (start, result.as_mut()) else {
+        return EINVAL;
+    };
     let attributes = attributes.as_ref();
-    let size = attributes.map_or(BIONIC_DEFAULT_THREAD_STACK_SIZE, BionicPthreadAttr::stack_size);
+    let size = attributes.map_or(
+        BIONIC_DEFAULT_THREAD_STACK_SIZE,
+        BionicPthreadAttr::stack_size,
+    );
     let is_detached = attributes.is_some_and(BionicPthreadAttr::is_detached);
     // The thread itself needs its handle, so it waits until that is known.
     let mut thread = Arc::new(Thread {
@@ -173,7 +189,14 @@ pub unsafe extern "sysv64" fn bionic_pthread_create_ffi(
     let slot: *mut Start = Box::into_raw(Box::<Start>::new_uninit()).cast();
     let mut id = 0;
     // Without a flag, the size is committed and not only reserved.
-    let handle = CreateThread(null(), size, Some(run_thread), slot.cast(), CREATE_SUSPENDED, &mut id);
+    let handle = CreateThread(
+        null(),
+        size,
+        Some(run_thread),
+        slot.cast(),
+        CREATE_SUSPENDED,
+        &mut id,
+    );
     if handle.is_null() {
         drop(Box::from_raw(slot.cast::<std::mem::MaybeUninit<Start>>()));
         return EAGAIN;
@@ -182,7 +205,11 @@ pub unsafe extern "sysv64" fn bionic_pthread_create_ffi(
         thread.handle = handle;
         thread.id = AtomicU32::new(id);
     }
-    slot.write(Start { run, argument, thread: thread.clone() });
+    slot.write(Start {
+        run,
+        argument,
+        thread: thread.clone(),
+    });
     // The creator's own share. Joining or detaching gives it back.
     *result = if is_detached {
         Arc::as_ptr(&thread) as pthread_t
@@ -194,7 +221,9 @@ pub unsafe extern "sysv64" fn bionic_pthread_create_ffi(
 }
 
 pub unsafe extern "sysv64" fn pthread_join(number: pthread_t, result: *mut *mut c_void) -> c_int {
-    let Some(target) = thread(number) else { return ESRCH };
+    let Some(target) = thread(number) else {
+        return ESRCH;
+    };
     if target.id.load(Ordering::Relaxed) == GetCurrentThreadId() {
         return EDEADLK;
     }
@@ -210,7 +239,9 @@ pub unsafe extern "sysv64" fn pthread_join(number: pthread_t, result: *mut *mut 
 }
 
 pub(super) unsafe extern "sysv64" fn pthread_detach(number: pthread_t) -> c_int {
-    let Some(target) = thread(number) else { return ESRCH };
+    let Some(target) = thread(number) else {
+        return ESRCH;
+    };
     if target.is_detached.swap(true, Ordering::AcqRel) {
         return EINVAL;
     }
@@ -230,8 +261,13 @@ pub(super) extern "sysv64" fn pthread_equal(a: pthread_t, b: pthread_t) -> c_int
     (a == b).into()
 }
 
-pub(super) unsafe extern "sysv64" fn pthread_setname_np(number: pthread_t, name: *const c_char) -> c_int {
-    let Some(target) = thread(number) else { return ESRCH };
+pub(super) unsafe extern "sysv64" fn pthread_setname_np(
+    number: pthread_t,
+    name: *const c_char,
+) -> c_int {
+    let Some(target) = thread(number) else {
+        return ESRCH;
+    };
     let name = String::from_utf8_lossy(bytes(name)).into_owned();
     if name.len() > 15 {
         return ERANGE;
@@ -242,7 +278,10 @@ pub(super) unsafe extern "sysv64" fn pthread_setname_np(number: pthread_t, name:
     0
 }
 
-pub unsafe extern "sysv64" fn bionic_pthread_getattr_np_ffi(number: pthread_t, attributes: *mut BionicPthreadAttr) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_getattr_np_ffi(
+    number: pthread_t,
+    attributes: *mut BionicPthreadAttr,
+) -> c_int {
     if attributes.is_null() {
         return EINVAL;
     }
@@ -253,20 +292,32 @@ pub unsafe extern "sysv64" fn bionic_pthread_getattr_np_ffi(number: pthread_t, a
     }
     let (mut low, mut high) = (0, 0);
     GetCurrentThreadStackLimits(&mut low, &mut high);
-    attributes.write(BionicPthreadAttr::with_stack(low as *mut c_void, high - low, memory::PAGE));
+    attributes.write(BionicPthreadAttr::with_stack(
+        low as *mut c_void,
+        high - low,
+        memory::PAGE,
+    ));
     0
 }
 
 pub unsafe extern "sysv64" fn bionic_pthread_setschedparam_ffi(
-    number: pthread_t, policy: c_int, _parameters: *const sched_param,
+    number: pthread_t,
+    policy: c_int,
+    _parameters: *const sched_param,
 ) -> c_int {
     if thread(number).is_none() {
         return ESRCH;
     }
-    if policy & !SCHED_RESET_ON_FORK == SCHED_OTHER { 0 } else { EPERM }
+    if policy & !SCHED_RESET_ON_FORK == SCHED_OTHER {
+        0
+    } else {
+        EPERM
+    }
 }
 pub(super) unsafe extern "sysv64" fn pthread_getschedparam(
-    number: pthread_t, policy: *mut c_int, parameters: *mut sched_param,
+    number: pthread_t,
+    policy: *mut c_int,
+    parameters: *mut sched_param,
 ) -> c_int {
     if thread(number).is_none() {
         return ESRCH;
@@ -276,14 +327,23 @@ pub(super) unsafe extern "sysv64" fn pthread_getschedparam(
     0
 }
 pub unsafe extern "sysv64" fn bionic_sched_setscheduler_ffi(
-    _pid: pid_t, policy: c_int, _parameters: *const sched_param,
+    _pid: pid_t,
+    policy: c_int,
+    _parameters: *const sched_param,
 ) -> c_int {
-    if policy & !SCHED_RESET_ON_FORK == SCHED_OTHER { 0 } else { fail(EPERM) }
+    if policy & !SCHED_RESET_ON_FORK == SCHED_OTHER {
+        0
+    } else {
+        fail(EPERM)
+    }
 }
 pub(super) extern "sysv64" fn sched_getscheduler(_pid: pid_t) -> c_int {
     SCHED_OTHER
 }
-pub(super) unsafe extern "sysv64" fn sched_getparam(_pid: pid_t, parameters: *mut sched_param) -> c_int {
+pub(super) unsafe extern "sysv64" fn sched_getparam(
+    _pid: pid_t,
+    parameters: *mut sched_param,
+) -> c_int {
     *parameters = sched_param { sched_priority: 0 };
     0
 }
@@ -324,7 +384,11 @@ pub(super) unsafe extern "sysv64" fn setpriority(which: c_int, who: u32, nice: c
     };
     let result = SetThreadPriority(handle, priority);
     CloseHandle(handle);
-    if result == 0 { fail(EACCES) } else { 0 }
+    if result == 0 {
+        fail(EACCES)
+    } else {
+        0
+    }
 }
 pub(super) unsafe extern "sysv64" fn getpriority(_which: c_int, who: u32) -> c_int {
     *__errno_location() = 0;
@@ -355,13 +419,25 @@ pub unsafe fn pthread_key_create(key: &mut pthread_key_t, run: Option<AtExit>) -
         AT_THREAD_EXIT.get_or_init(|| run);
     }
     *key = FlsAlloc(Some(run_at_thread_exit));
-    if *key == u32::MAX { EAGAIN } else { 0 }
+    if *key == u32::MAX {
+        EAGAIN
+    } else {
+        0
+    }
 }
 pub unsafe fn pthread_setspecific(key: pthread_key_t, value: *const c_void) -> c_int {
-    if FlsSetValue(key, value) == 0 { ENOMEM } else { 0 }
+    if FlsSetValue(key, value) == 0 {
+        ENOMEM
+    } else {
+        0
+    }
 }
 /// Windows has no `fork`.
-pub unsafe fn pthread_atfork(_: Option<unsafe extern "C" fn()>, _: Option<unsafe extern "C" fn()>, _: Option<unsafe extern "C" fn()>) -> c_int {
+pub unsafe fn pthread_atfork(
+    _: Option<unsafe extern "C" fn()>,
+    _: Option<unsafe extern "C" fn()>,
+    _: Option<unsafe extern "C" fn()>,
+) -> c_int {
     0
 }
 
@@ -384,10 +460,16 @@ mod tests {
     #[test]
     fn threads_return_exit_and_have_their_whole_stack() {
         unsafe {
-            for (run, expected) in [(double as unsafe extern "sysv64-unwind" fn(_) -> _, 42), (leave, 21)] {
+            for (run, expected) in [
+                (double as unsafe extern "sysv64-unwind" fn(_) -> _, 42),
+                (leave, 21),
+            ] {
                 let mut number = 0;
                 let mut result = null_mut();
-                assert_eq!(bionic_pthread_create_ffi(&mut number, null(), Some(run), 21 as *mut c_void), 0);
+                assert_eq!(
+                    bionic_pthread_create_ffi(&mut number, null(), Some(run), 21 as *mut c_void),
+                    0
+                );
                 assert_eq!(pthread_join(number, &mut result), 0);
                 assert_eq!(result as usize, expected);
             }

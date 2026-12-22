@@ -114,9 +114,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(windows)]
 fn connect() -> Option<Stream> {
-    (0..10).find_map(|index| {
-        greet(Stream::connect(&format!("discord-ipc-{index}"), TIMEOUT).ok()?)
-    })
+    (0..10).find_map(|index| greet(Stream::connect(&format!("discord-ipc-{index}"), TIMEOUT).ok()?))
 }
 
 #[cfg(unix)]

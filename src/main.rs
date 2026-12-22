@@ -1262,7 +1262,7 @@ fn real_main() -> Result<(), String> {
         }
         Some("--ui") => {
             memory::start_idle_releaser();
-            ui::run(None);
+            ui::run();
             Ok(())
         }
         Some("init") => cmd_init(),
@@ -1281,7 +1281,7 @@ fn real_main() -> Result<(), String> {
         Some("version") => cmd_version(&args[1..]),
         Some("open") | None => {
             memory::start_idle_releaser();
-            ui::run(None);
+            ui::run();
             Ok(())
         }
         Some(other) => Err(format!("Unrecognized argument: {other}")),

@@ -2,11 +2,11 @@
 
 //! Bionic once, rwlock and semaphore guest-word implementations.
 
-#[cfg(windows)]
-use super::winlibc as libc;
 use super::bionic_pthread::current_tid as tid;
 use super::errno;
 use super::vulkan_slow::{wait, wakes, Work};
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};

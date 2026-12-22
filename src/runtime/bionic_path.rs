@@ -2,9 +2,9 @@
 
 //! Android path translation and libc file-API adapters.
 
+use super::paths::RuntimePaths;
 #[cfg(windows)]
 use super::winlibc as libc;
-use super::paths::RuntimePaths;
 use super::ProcessEnvironment;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::path::{Path, PathBuf};

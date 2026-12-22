@@ -148,7 +148,9 @@ pub fn rest(run: impl FnOnce(Bell) -> bool) {
         #[cfg(unix)]
         let mut count = 0_u64;
         #[cfg(unix)]
-        unsafe { libc::read(doorbell(), (&raw mut count).cast(), 8) };
+        unsafe {
+            libc::read(doorbell(), (&raw mut count).cast(), 8)
+        };
     }
 }
 
@@ -161,7 +163,9 @@ fn ring() {
         #[cfg(unix)]
         let one = 1_u64;
         #[cfg(unix)]
-        unsafe { libc::write(doorbell(), (&raw const one).cast(), 8) };
+        unsafe {
+            libc::write(doorbell(), (&raw const one).cast(), 8)
+        };
     }
 }
 

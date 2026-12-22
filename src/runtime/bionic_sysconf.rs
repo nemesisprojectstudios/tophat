@@ -5,9 +5,9 @@
 //! Android and glibc assign different values to these names. The C ABI
 //! wrapper can map InvalidName to EINVAL and Host(errno) to the host error.
 
+use super::errno;
 #[cfg(windows)]
 use super::winlibc as libc;
-use super::errno;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SysconfError {

@@ -12,8 +12,7 @@ use std::path::Path;
 use std::ptr::null_mut;
 
 use super::{
-    allowed_host, challenge_callback, is_roblox_host, Command, Event, Page, BRIDGE,
-    MAXIMUM_MESSAGE,
+    allowed_host, challenge_callback, is_roblox_host, Command, Event, Page, BRIDGE, MAXIMUM_MESSAGE,
 };
 use crate::runtime::paths::RuntimePaths;
 use crate::runtime::ProcessEnvironment;

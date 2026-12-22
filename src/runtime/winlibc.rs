@@ -27,10 +27,9 @@ mod threads;
 mod time;
 
 pub use exports::exports;
-pub use format::vsnprintf;
-pub use fault::{adapt_guest_code, install_fault_handler, GuestCode};
+pub use fault::{adapt_guest_code, install_fault_handler};
 pub use files::*;
-pub use locale::*;
+pub use format::vsnprintf;
 pub use memory::*;
 pub use net::*;
 pub use process::*;
@@ -44,7 +43,6 @@ use std::cell::Cell;
 use std::ffi::c_void;
 
 pub type c_char = i8;
-pub type c_int = i32;
 pub type c_long = i64;
 pub type c_ulong = u64;
 pub type off_t = i64;
@@ -161,7 +159,9 @@ fn error_number(error: &std::io::Error) -> i32 {
     match code as u32 {
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_BAD_PATHNAME
         | ERROR_INVALID_DRIVE | ERROR_BAD_NETPATH | ERROR_BAD_NET_NAME => return ENOENT,
-        ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION
+        ERROR_ACCESS_DENIED
+        | ERROR_SHARING_VIOLATION
+        | ERROR_LOCK_VIOLATION
         | ERROR_USER_MAPPED_FILE => return EACCES,
         ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS => return EEXIST,
         ERROR_INVALID_HANDLE => return EBADF,
@@ -226,7 +226,10 @@ unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
 /// with a slash like every absolute path on Android.
 pub fn guest_path(path: &std::path::Path) -> String {
     let text = path.to_string_lossy();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text).replace('\\', "/");
+    let text = text
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&text)
+        .replace('\\', "/");
     if text.as_bytes().get(1) == Some(&b':') {
         return format!("/{text}");
     }
@@ -253,6 +256,9 @@ mod tests {
         assert_eq!(guest_path(host), "/C:/Users/someone/a b");
         let back = host_path(b"/C:/Users/someone/a b");
         assert_eq!(back, std::path::Path::new("C:/Users/someone/a b"));
-        assert_eq!(host_path(b"/system/bin"), std::path::Path::new("/system/bin"));
+        assert_eq!(
+            host_path(b"/system/bin"),
+            std::path::Path::new("/system/bin")
+        );
     }
 }

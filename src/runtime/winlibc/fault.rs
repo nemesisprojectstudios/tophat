@@ -15,8 +15,12 @@ use std::collections::BTreeMap;
 use std::sync::{Once, PoisonError, RwLock};
 
 use iced_x86::{Code, Decoder, DecoderOptions, Register};
-use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_STACK_OVERFLOW};
-use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
+use windows_sys::Win32::Foundation::{
+    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_STACK_OVERFLOW,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    AddVectoredExceptionHandler, EXCEPTION_POINTERS,
+};
 
 use super::*;
 
@@ -33,7 +37,12 @@ pub struct GuestCode {
 
 /// Starts of functions from the unwind table, which is sorted.
 fn function_starts(header: &[u8], address: usize) -> Vec<usize> {
-    let number = |at: usize| header.get(at..at + 4).and_then(|b| b.try_into().ok()).map(i32::from_le_bytes);
+    let number = |at: usize| {
+        header
+            .get(at..at + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(i32::from_le_bytes)
+    };
     // Version 1 with a 32-bit count and offsets from the header itself.
     if header.first() != Some(&1) || header.get(2..4) != Some(&[0x03, 0x3b]) {
         return Vec::new();
@@ -46,16 +55,26 @@ fn function_starts(header: &[u8], address: usize) -> Vec<usize> {
 }
 
 /// Whether an instruction really starts at `at`, or its bytes only look so.
-fn instruction_at(code: &[u8], base: usize, starts: &[usize], at: usize) -> Option<iced_x86::Instruction> {
+fn instruction_at(
+    code: &[u8],
+    base: usize,
+    starts: &[usize],
+    at: usize,
+) -> Option<iced_x86::Instruction> {
     let start = match starts.partition_point(|start| *start <= base + at) {
         0 if starts.is_empty() => base,
         // Constants come before the first function.
         0 => return None,
         next => starts[next - 1].max(base),
     };
-    let mut decoder = Decoder::with_ip(64, &code[start - base..], start as u64, DecoderOptions::NONE);
+    let mut decoder = Decoder::with_ip(
+        64,
+        &code[start - base..],
+        start as u64,
+        DecoderOptions::NONE,
+    );
     while decoder.ip() < (base + at) as u64 && decoder.can_decode() {
-        decoder.decode();
+        let _ = decoder.decode();
     }
     (decoder.ip() == (base + at) as u64).then(|| decoder.decode())
 }
@@ -98,20 +117,26 @@ pub fn adapt_guest_code(code: &mut [u8], base: usize, unwind: (&[u8], usize)) ->
     }
     result.system_calls = calls.len();
     let calls = calls.into_iter().map(|at| base + at).collect();
-    CODE.write().unwrap_or_else(PoisonError::into_inner).insert(base, (code.len(), calls));
+    CODE.write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(base, (code.len(), calls));
     result
 }
 
 unsafe extern "system" fn handle(pointers: *mut EXCEPTION_POINTERS) -> i32 {
     const RESUME: i32 = -1;
     const PASS_ON: i32 = 0;
-    let (record, context) = (&*(*pointers).ExceptionRecord, &mut *(*pointers).ContextRecord);
+    let (record, context) = (
+        &*(*pointers).ExceptionRecord,
+        &mut *(*pointers).ContextRecord,
+    );
     let address = context.Rip as usize;
     let place = {
         let code = CODE.read().unwrap_or_else(PoisonError::into_inner);
-        code.range(..=address).next_back().filter(|(base, (size, _))| address - **base < *size).map(
-            |(base, (_, calls))| (address - base, calls.binary_search(&address).is_ok()),
-        )
+        code.range(..=address)
+            .next_back()
+            .filter(|(base, (size, _))| address - **base < *size)
+            .map(|(base, (_, calls))| (address - base, calls.binary_search(&address).is_ok()))
     };
     let Some((offset, is_call)) = place else {
         return PASS_ON;
@@ -120,22 +145,36 @@ unsafe extern "system" fn handle(pointers: *mut EXCEPTION_POINTERS) -> i32 {
         let errno = __errno_location();
         let saved = *errno;
         let result = syscall(
-            context.Rax as c_long, context.Rdi as usize, context.Rsi as usize, context.Rdx as usize,
-            context.R10 as usize, context.R8 as usize, context.R9 as usize,
+            context.Rax as c_long,
+            context.Rdi as usize,
+            context.Rsi as usize,
+            context.Rdx as usize,
+            context.R10 as usize,
+            context.R8 as usize,
+            context.R9 as usize,
         );
         // The kernel itself returns the error instead of setting `errno`.
-        context.Rax = if result == -1 { -i64::from(*errno) } else { result } as u64;
+        context.Rax = if result == -1 {
+            -i64::from(*errno)
+        } else {
+            result
+        } as u64;
         *errno = saved;
         context.Rip += 2;
         (context.Rcx, context.R11) = (context.Rip, context.EFlags.into());
         return RESUME;
     }
-    if matches!(record.ExceptionCode, EXCEPTION_ACCESS_VIOLATION | EXCEPTION_ILLEGAL_INSTRUCTION | EXCEPTION_STACK_OVERFLOW) {
+    if matches!(
+        record.ExceptionCode,
+        EXCEPTION_ACCESS_VIOLATION | EXCEPTION_ILLEGAL_INSTRUCTION | EXCEPTION_STACK_OVERFLOW
+    ) {
         static REPORT: Once = Once::new();
         REPORT.call_once(|| {
             crate::logger::error(&format!(
                 "Roblox crashed: {:#x} at {offset:#x}, address {:#x}, thread {:?}",
-                record.ExceptionCode, record.ExceptionInformation[1], thread_name(gettid()),
+                record.ExceptionCode,
+                record.ExceptionInformation[1],
+                thread_name(gettid()),
             ));
             quit_after_crash();
         });
@@ -173,12 +212,29 @@ mod tests {
         ];
         unsafe {
             let rw = PROT_READ | PROT_WRITE;
-            let base = mmap(std::ptr::null_mut(), 4096, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            let base = mmap(
+                std::ptr::null_mut(),
+                4096,
+                rw,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            );
             let code = std::slice::from_raw_parts_mut(base.cast::<u8>(), bytes.len());
             code.copy_from_slice(&bytes);
             let result = adapt_guest_code(code, base as usize, (&[], 0));
-            assert_eq!(result, GuestCode { thread_reads: 3, system_calls: 1, unknown: 1 });
-            assert_eq!((code[0], code[5], code[18], code[23]), (0x65, 0x28, 0x65, 0x30));
+            assert_eq!(
+                result,
+                GuestCode {
+                    thread_reads: 3,
+                    system_calls: 1,
+                    unknown: 1
+                }
+            );
+            assert_eq!(
+                (code[0], code[5], code[18], code[23]),
+                (0x65, 0x28, 0x65, 0x30)
+            );
             install_fault_handler();
             // Leave out the read that has no counterpart.
             code[27..36].fill(0x90);

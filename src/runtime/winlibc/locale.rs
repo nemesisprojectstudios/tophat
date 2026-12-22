@@ -34,7 +34,11 @@ pub(super) extern "sysv64" fn localeconv() -> *mut lconv {
     (&raw const CONVENTIONS).cast_mut()
 }
 
-pub(super) unsafe extern "sysv64" fn newlocale(_mask: c_int, name: *const c_char, _base: locale_t) -> locale_t {
+pub(super) unsafe extern "sysv64" fn newlocale(
+    _mask: c_int,
+    name: *const c_char,
+    _base: locale_t,
+) -> locale_t {
     match bytes(name) {
         b"" | b"C" | b"POSIX" | b"C.UTF-8" | b"en_US.UTF-8" => only_locale(),
         _ => {
@@ -63,11 +67,15 @@ pub(super) unsafe fn wide_text(text: *const wchar_t) -> String {
         return "(null)".to_string();
     }
     let characters = std::slice::from_raw_parts(text, wcslen(text));
-    characters.iter().map(|c| wide(*c).unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+    characters
+        .iter()
+        .map(|c| wide(*c).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
 }
 
 macro_rules! classes {
     ($($name:ident $ascii:ident $test:expr;)*) => { $(
+        #[allow(dead_code)]
         pub(super) extern "sysv64" fn $name(character: wchar_t, _locale: locale_t) -> c_int {
             let test: fn(char) -> bool = $test;
             wide(character).is_some_and(test).into()
@@ -97,11 +105,19 @@ classes! {
 
 pub(super) extern "sysv64" fn towlower(character: wchar_t, _locale: locale_t) -> wchar_t {
     let mut lower = wide(character).map(char::to_lowercase);
-    lower.as_mut().filter(|c| c.len() == 1).and_then(Iterator::next).map_or(character, |c| c as i32)
+    lower
+        .as_mut()
+        .filter(|c| c.len() == 1)
+        .and_then(Iterator::next)
+        .map_or(character, |c| c as i32)
 }
 pub(super) extern "sysv64" fn towupper(character: wchar_t, _locale: locale_t) -> wchar_t {
     let mut upper = wide(character).map(char::to_uppercase);
-    upper.as_mut().filter(|c| c.len() == 1).and_then(Iterator::next).map_or(character, |c| c as i32)
+    upper
+        .as_mut()
+        .filter(|c| c.len() == 1)
+        .and_then(Iterator::next)
+        .map_or(character, |c| c as i32)
 }
 pub(super) extern "sysv64" fn tolower(character: c_int) -> c_int {
     u8::try_from(character).map_or(character, |c| c.to_ascii_lowercase().into())
@@ -113,27 +129,59 @@ pub(super) extern "sysv64" fn toupper(character: c_int) -> c_int {
 pub(super) unsafe extern "sysv64" fn wcslen(text: *const wchar_t) -> usize {
     (0..).find(|at| *text.add(*at) == 0).unwrap_or(0)
 }
-pub(super) unsafe extern "sysv64" fn wmemchr(text: *const wchar_t, value: wchar_t, size: usize) -> *mut wchar_t {
-    (0..size).map(|at| text.add(at)).find(|at| **at == value).map_or(std::ptr::null_mut(), <*const _>::cast_mut)
+pub(super) unsafe extern "sysv64" fn wmemchr(
+    text: *const wchar_t,
+    value: wchar_t,
+    size: usize,
+) -> *mut wchar_t {
+    (0..size)
+        .map(|at| text.add(at))
+        .find(|at| **at == value)
+        .map_or(std::ptr::null_mut(), <*const _>::cast_mut)
 }
-pub(super) unsafe extern "sysv64" fn wmemcmp(a: *const wchar_t, b: *const wchar_t, size: usize) -> c_int {
-    (0..size).map(|at| (*a.add(at)).cmp(&*b.add(at))).find(|order| order.is_ne()).map_or(0, |order| order as c_int)
+pub(super) unsafe extern "sysv64" fn wmemcmp(
+    a: *const wchar_t,
+    b: *const wchar_t,
+    size: usize,
+) -> c_int {
+    (0..size)
+        .map(|at| (*a.add(at)).cmp(&*b.add(at)))
+        .find(|order| order.is_ne())
+        .map_or(0, |order| order as c_int)
 }
-pub(super) unsafe extern "sysv64" fn wcscoll_l(a: *const wchar_t, b: *const wchar_t, _locale: locale_t) -> c_int {
+pub(super) unsafe extern "sysv64" fn wcscoll_l(
+    a: *const wchar_t,
+    b: *const wchar_t,
+    _locale: locale_t,
+) -> c_int {
     let shorter = wcslen(a).min(wcslen(b));
     wmemcmp(a, b, shorter + 1)
 }
-pub(super) unsafe extern "sysv64" fn wcsxfrm_l(to: *mut wchar_t, from: *const wchar_t, size: usize, _locale: locale_t) -> usize {
+pub(super) unsafe extern "sysv64" fn wcsxfrm_l(
+    to: *mut wchar_t,
+    from: *const wchar_t,
+    size: usize,
+    _locale: locale_t,
+) -> usize {
     let length = wcslen(from);
     if length < size {
         std::ptr::copy_nonoverlapping(from, to, length + 1);
     }
     length
 }
-pub(super) unsafe extern "sysv64" fn strcoll_l(a: *const c_char, b: *const c_char, _locale: locale_t) -> c_int {
+pub(super) unsafe extern "sysv64" fn strcoll_l(
+    a: *const c_char,
+    b: *const c_char,
+    _locale: locale_t,
+) -> c_int {
     strings::strcmp(a, b)
 }
-pub(super) unsafe extern "sysv64" fn strxfrm_l(to: *mut c_char, from: *const c_char, size: usize, _locale: locale_t) -> usize {
+pub(super) unsafe extern "sysv64" fn strxfrm_l(
+    to: *mut c_char,
+    from: *const c_char,
+    size: usize,
+    _locale: locale_t,
+) -> usize {
     let length = strlen(from);
     if length < size {
         std::ptr::copy_nonoverlapping(from, to, length + 1);
@@ -208,7 +256,11 @@ pub(super) unsafe extern "sysv64" fn mbrtowc(
             if let Some(to) = to.as_mut() {
                 *to = character as wchar_t;
             }
-            if character == '\0' { 0 } else { used }
+            if character == '\0' {
+                0
+            } else {
+                used
+            }
         }
         Err(error) => {
             if error == INVALID {
@@ -218,17 +270,29 @@ pub(super) unsafe extern "sysv64" fn mbrtowc(
         }
     }
 }
-pub(super) unsafe extern "sysv64" fn mbrlen(from: *const c_char, size: usize, pending: *mut Pending) -> usize {
+pub(super) unsafe extern "sysv64" fn mbrlen(
+    from: *const c_char,
+    size: usize,
+    pending: *mut Pending,
+) -> usize {
     mbrtowc(std::ptr::null_mut(), from, size, pending)
 }
-pub(super) unsafe extern "sysv64" fn mbtowc(to: *mut wchar_t, from: *const c_char, size: usize) -> c_int {
+pub(super) unsafe extern "sysv64" fn mbtowc(
+    to: *mut wchar_t,
+    from: *const c_char,
+    size: usize,
+) -> c_int {
     let mut pending = Pending::default();
     match mbrtowc(to, from, size, &mut pending) {
         INVALID | INCOMPLETE => fail(EILSEQ),
         used => used as c_int,
     }
 }
-pub(super) unsafe extern "sysv64" fn wcrtomb(to: *mut c_char, character: wchar_t, _pending: *mut Pending) -> usize {
+pub(super) unsafe extern "sysv64" fn wcrtomb(
+    to: *mut c_char,
+    character: wchar_t,
+    _pending: *mut Pending,
+) -> usize {
     if to.is_null() {
         return 1;
     }
@@ -332,10 +396,18 @@ pub(super) unsafe extern "sysv64" fn wcsnrtombs(
 }
 
 pub(super) extern "sysv64" fn btowc(character: c_int) -> wchar_t {
-    if (0..128).contains(&character) { character } else { -1 }
+    if (0..128).contains(&character) {
+        character
+    } else {
+        -1
+    }
 }
 pub(super) extern "sysv64" fn wctob(character: wchar_t) -> c_int {
-    if (0..128).contains(&character) { character } else { -1 }
+    if (0..128).contains(&character) {
+        character
+    } else {
+        -1
+    }
 }
 
 #[cfg(test)]
@@ -351,17 +423,32 @@ mod tests {
             assert_eq!(mbrtowc(&mut character, euro, 2, &mut pending), INCOMPLETE);
             assert_eq!(mbrtowc(&mut character, euro.add(2), 1, &mut pending), 1);
             assert_eq!(character, 0x20ac);
-            assert_eq!(mbrtowc(&mut character, c"\xff".as_ptr(), 1, &mut pending), INVALID);
+            assert_eq!(
+                mbrtowc(&mut character, c"\xff".as_ptr(), 1, &mut pending),
+                INVALID
+            );
 
             let mut source = c"a\u{e9}\u{1f600}".as_ptr();
             let mut wide = [1; 8];
-            assert_eq!(mbsrtowcs(wide.as_mut_ptr(), &mut source, 8, std::ptr::null_mut()), 3);
+            assert_eq!(
+                mbsrtowcs(wide.as_mut_ptr(), &mut source, 8, std::ptr::null_mut()),
+                3
+            );
             assert_eq!(wide[..4], [0x61, 0xe9, 0x1f600, 0]);
             assert!(source.is_null());
             let mut source = wide.as_ptr();
             let mut narrow = [1 as c_char; 16];
-            let length = wcsnrtombs(narrow.as_mut_ptr(), &mut source, 8, 16, std::ptr::null_mut());
-            assert_eq!((length, bytes(narrow.as_ptr())), (7, "a\u{e9}\u{1f600}".as_bytes()));
+            let length = wcsnrtombs(
+                narrow.as_mut_ptr(),
+                &mut source,
+                8,
+                16,
+                std::ptr::null_mut(),
+            );
+            assert_eq!(
+                (length, bytes(narrow.as_ptr())),
+                (7, "a\u{e9}\u{1f600}".as_bytes())
+            );
         }
     }
 }

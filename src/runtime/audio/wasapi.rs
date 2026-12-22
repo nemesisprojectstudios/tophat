@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use windows_sys::core::{GUID, HRESULT, PWSTR};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows_sys::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
+};
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 use super::{device_name, Direction, Format};
@@ -60,7 +62,10 @@ fn check(what: &str, result: HRESULT) -> Result<(), String> {
     Ok(())
 }
 
-unsafe fn object(what: &str, get: impl FnOnce(*mut *mut c_void) -> HRESULT) -> Result<Object, String> {
+unsafe fn object(
+    what: &str,
+    get: impl FnOnce(*mut *mut c_void) -> HRESULT,
+) -> Result<Object, String> {
     let mut result = null_mut();
     check(what, get(&mut result))?;
     if result.is_null() {
@@ -92,7 +97,8 @@ unsafe fn text(value: PWSTR) -> String {
 
 #[repr(C)]
 struct PropertyKey(GUID, u32);
-const FRIENDLY_NAME: PropertyKey = PropertyKey(GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), 14);
+const FRIENDLY_NAME: PropertyKey =
+    PropertyKey(GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), 14);
 
 /// The name that Windows' sound settings show.
 unsafe fn friendly_name(device: &Object) -> Option<String> {
@@ -104,9 +110,18 @@ unsafe fn friendly_name(device: &Object) -> Option<String> {
         rest: usize,
     }
     const TEXT: u16 = 31;
-    let store = object("Device", |out| call!(device, 4, (u32, *mut *mut c_void), 0, out)).ok()?;
+    let store = object("Device", |out| {
+        call!(device, 4, (u32, *mut *mut c_void), 0, out)
+    })
+    .ok()?;
     let mut value: Value = std::mem::zeroed();
-    let result = call!(store, 5, (*const PropertyKey, *mut Value), &FRIENDLY_NAME, &mut value);
+    let result = call!(
+        store,
+        5,
+        (*const PropertyKey, *mut Value),
+        &FRIENDLY_NAME,
+        &mut value
+    );
     (result >= 0 && value.kind == TEXT && !value.text.is_null()).then(|| text(value.text))
 }
 
@@ -120,17 +135,28 @@ unsafe fn find_device(direction: Direction) -> Result<Object, String> {
     };
     if let Some(wanted) = device_name(direction) {
         let list = object("Devices", |out| {
-            call!(enumerator, 3, (i32, u32, *mut *mut c_void), flow, ACTIVE, out)
+            call!(
+                enumerator,
+                3,
+                (i32, u32, *mut *mut c_void),
+                flow,
+                ACTIVE,
+                out
+            )
         })?;
         let mut count = 0;
         call!(list, 3, (*mut u32), &mut count);
         for index in 0..count {
-            let device = object("Device", |out| call!(list, 4, (u32, *mut *mut c_void), index, out))?;
+            let device = object("Device", |out| {
+                call!(list, 4, (u32, *mut *mut c_void), index, out)
+            })?;
             if friendly_name(&device).is_some_and(|name| name.eq_ignore_ascii_case(wanted)) {
                 return Ok(device);
             }
         }
-        crate::logger::warn(&format!("There is no sound device \"{wanted}\"; using Windows' choice"));
+        crate::logger::warn(&format!(
+            "There is no sound device \"{wanted}\"; using Windows' choice"
+        ));
     }
     object("Default device", |out| {
         call!(enumerator, 4, (i32, i32, *mut *mut c_void), flow, 0, out)
@@ -163,7 +189,15 @@ impl Stream {
         CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
         let device = find_device(direction)?;
         let client = object("Audio client", |out| {
-            call!(device, 3, (*const GUID, u32, *const c_void, *mut *mut c_void), &CLIENT, CLSCTX_ALL, null(), out)
+            call!(
+                device,
+                3,
+                (*const GUID, u32, *const c_void, *mut *mut c_void),
+                &CLIENT,
+                CLSCTX_ALL,
+                null(),
+                out
+            )
         })?;
         let frame_size = format.frame_size();
         let wave = WaveFormat {
@@ -186,8 +220,15 @@ impl Stream {
         };
         let ticks = format.duration(format.buffer as usize).as_nanos() as i64 / 100;
         let result = call!(
-            client, 3, (i32, u32, i64, i64, *const WaveFormat, *const GUID),
-            SHARED, FLAGS, ticks, 0, &wave, null()
+            client,
+            3,
+            (i32, u32, i64, i64, *const WaveFormat, *const GUID),
+            SHARED,
+            FLAGS,
+            ticks,
+            0,
+            &wave,
+            null()
         );
         check("Opening the sound device", result)?;
         let mut capacity = 0;
@@ -201,7 +242,13 @@ impl Stream {
         })?;
         let event = CreateEventW(null(), 0, 0, null());
         let mut stream = Stream {
-            service, client, event, frame_size, capacity, is_started: false, recorded: Vec::new(),
+            service,
+            client,
+            event,
+            frame_size,
+            capacity,
+            is_started: false,
+            recorded: Vec::new(),
         };
         check("Sound event", call!(stream.client, 13, (HANDLE), event))?;
         if direction == Direction::Record {
@@ -242,11 +289,20 @@ impl Stream {
                     continue;
                 }
                 let mut target: *mut i8 = null_mut();
-                let result = call!(self.service, 3, (u32, *mut *mut i8), frames as u32, &mut target);
+                let result = call!(
+                    self.service,
+                    3,
+                    (u32, *mut *mut i8),
+                    frames as u32,
+                    &mut target
+                );
                 check("Sound", result)?;
                 let size = frames * self.frame_size;
                 std::ptr::copy_nonoverlapping(rest.as_ptr(), target, size);
-                check("Sound", call!(self.service, 4, (u32, u32), frames as u32, 0))?;
+                check(
+                    "Sound",
+                    call!(self.service, 4, (u32, u32), frames as u32, 0),
+                )?;
                 rest = &rest[size..];
                 since = Instant::now();
             }
@@ -261,8 +317,14 @@ impl Stream {
             unsafe {
                 let (mut data, mut frames, mut flags) = (null_mut::<u8>(), 0, 0);
                 let result = call!(
-                    self.service, 3, (*mut *mut u8, *mut u32, *mut u32, *mut u64, *mut u64),
-                    &mut data, &mut frames, &mut flags, null_mut(), null_mut()
+                    self.service,
+                    3,
+                    (*mut *mut u8, *mut u32, *mut u32, *mut u64, *mut u64),
+                    &mut data,
+                    &mut frames,
+                    &mut flags,
+                    null_mut(),
+                    null_mut()
                 );
                 check("Microphone", result)?;
                 if frames == 0 {
@@ -273,7 +335,8 @@ impl Stream {
                 if flags & SILENT != 0 {
                     self.recorded.resize(self.recorded.len() + size, 0);
                 } else {
-                    self.recorded.extend_from_slice(std::slice::from_raw_parts(data, size));
+                    self.recorded
+                        .extend_from_slice(std::slice::from_raw_parts(data, size));
                 }
                 check("Microphone", call!(self.service, 4, (u32), frames))?;
                 since = Instant::now();

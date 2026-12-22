@@ -31,7 +31,9 @@ pub const FUTEX_CMD_MASK: c_int = !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
 pub const FUTEX_BITSET_MATCH_ANY: c_int = -1;
 
 fn nanos(time: timespec) -> i64 {
-    time.tv_sec.saturating_mul(1_000_000_000).saturating_add(time.tv_nsec)
+    time.tv_sec
+        .saturating_mul(1_000_000_000)
+        .saturating_add(time.tv_nsec)
 }
 
 unsafe fn futex_wait(address: *mut u32, expected: u32, nanos: Option<i64>) -> c_long {
@@ -69,7 +71,11 @@ unsafe fn futex(
             } else {
                 CLOCK_MONOTONIC
             };
-            futex_wait(address, value, timeout.map(|deadline| deadline - now_nanos(clock)))
+            futex_wait(
+                address,
+                value,
+                timeout.map(|deadline| deadline - now_nanos(clock)),
+            )
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET if value <= 1 => {
             WakeByAddressSingle(address.cast());
@@ -123,10 +129,14 @@ pub unsafe extern "sysv64" fn syscall(
 
 fn report_unknown(number: c_long) {
     static SEEN: std::sync::Mutex<Vec<c_long>> = std::sync::Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !seen.contains(&number) {
         seen.push(number);
-        crate::logger::info(&format!("Roblox used Linux system call {number}, which Windows lacks"));
+        crate::logger::info(&format!(
+            "Roblox used Linux system call {number}, which Windows lacks"
+        ));
     }
 }
 
@@ -158,9 +168,20 @@ mod tests {
         unsafe {
             let word = AtomicU32::new(1);
             let address = word.as_ptr() as usize;
-            let short = timespec { tv_sec: 0, tv_nsec: 2_000_000 };
+            let short = timespec {
+                tv_sec: 0,
+                tv_nsec: 2_000_000,
+            };
             let wait = |value, time: *const timespec| {
-                syscall(SYS_futex, address, FUTEX_WAIT as usize, value, time as usize, 0, 0)
+                syscall(
+                    SYS_futex,
+                    address,
+                    FUTEX_WAIT as usize,
+                    value,
+                    time as usize,
+                    0,
+                    0,
+                )
             };
             assert_eq!(wait(2, std::ptr::null()), -1);
             assert_eq!(*__errno_location(), EAGAIN);

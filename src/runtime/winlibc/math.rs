@@ -17,8 +17,13 @@ pub(super) fn from_quad(bits: u128) -> f64 {
         return f64::from_bits(sign | 0x7ff << 52 | fraction);
     }
     // 62 bits, the lowest of which stands for all that were cut off.
-    let mantissa = ((1_u128 << 112 | fraction) >> 51) as u64 | u64::from(fraction & ((1 << 51) - 1) != 0);
-    let size = if exponent == 0 { 0.0 } else { scale(mantissa as f64, exponent - 16_383 - 61) };
+    let mantissa =
+        ((1_u128 << 112 | fraction) >> 51) as u64 | u64::from(fraction & ((1 << 51) - 1) != 0);
+    let size = if exponent == 0 {
+        0.0
+    } else {
+        scale(mantissa as f64, exponent - 16_383 - 61)
+    };
     f64::from_bits(size.to_bits() | sign)
 }
 
@@ -78,7 +83,10 @@ fn split(value: f64) -> (f64, i32) {
     };
     let bits = value.to_bits();
     let exponent = (bits >> 52 & 0x7ff) as i32 - 1022;
-    (f64::from_bits(bits & !(0x7ff << 52) | 1022 << 52), exponent + shift)
+    (
+        f64::from_bits(bits & !(0x7ff << 52) | 1022 << 52),
+        exponent + shift,
+    )
 }
 
 macro_rules! unary {
@@ -151,21 +159,35 @@ pub(super) extern "sysv64" fn fma(a: f64, b: f64, c: f64) -> f64 {
 pub(super) extern "sysv64" fn fmaf(a: f32, b: f32, c: f32) -> f32 {
     a.mul_add(b, c)
 }
-pub(super) extern "sysv64" fn fmal(a: __m128i, b: __m128i, c: __m128i) -> __m128i {
-    put(get(a).mul_add(get(b), get(c)))
+// Android's `long double` has 128 bits, and travels like this type.
+#[allow(improper_ctypes_definitions)]
+mod long_double {
+    use super::*;
+
+    pub(in crate::runtime::winlibc) extern "sysv64" fn fmal(
+        a: __m128i,
+        b: __m128i,
+        c: __m128i,
+    ) -> __m128i {
+        put(get(a).mul_add(get(b), get(c)))
+    }
+    pub(in crate::runtime::winlibc) extern "sysv64" fn powl(a: __m128i, b: __m128i) -> __m128i {
+        put(get(a).powf(get(b)))
+    }
+    pub(in crate::runtime::winlibc) extern "sysv64" fn roundl(value: __m128i) -> __m128i {
+        put(get(value).round())
+    }
+    pub(in crate::runtime::winlibc) extern "sysv64" fn llroundl(value: __m128i) -> i64 {
+        get(value).round() as i64
+    }
+    pub(in crate::runtime::winlibc) unsafe extern "sysv64" fn strtold(
+        text: *const c_char,
+        end: *mut *mut c_char,
+    ) -> __m128i {
+        put(convert::strtod(text, end))
+    }
 }
-pub(super) extern "sysv64" fn powl(a: __m128i, b: __m128i) -> __m128i {
-    put(get(a).powf(get(b)))
-}
-pub(super) extern "sysv64" fn roundl(value: __m128i) -> __m128i {
-    put(get(value).round())
-}
-pub(super) extern "sysv64" fn llroundl(value: __m128i) -> i64 {
-    get(value).round() as i64
-}
-pub(super) unsafe extern "sysv64" fn strtold(text: *const c_char, end: *mut *mut c_char) -> __m128i {
-    put(convert::strtod(text, end))
-}
+pub(super) use long_double::*;
 
 pub(super) unsafe extern "sysv64" fn frexp(value: f64, exponent: *mut c_int) -> f64 {
     let (fraction, power) = split(value);
@@ -200,12 +222,20 @@ pub(super) extern "sysv64" fn logb(value: f64) -> f64 {
 
 pub(super) unsafe extern "sysv64" fn modf(value: f64, whole: *mut f64) -> f64 {
     *whole = value.trunc();
-    let rest = if value.is_infinite() { 0.0 } else { value - value.trunc() };
+    let rest = if value.is_infinite() {
+        0.0
+    } else {
+        value - value.trunc()
+    };
     rest.copysign(value)
 }
 pub(super) unsafe extern "sysv64" fn modff(value: f32, whole: *mut f32) -> f32 {
     *whole = value.trunc();
-    let rest = if value.is_infinite() { 0.0 } else { value - value.trunc() };
+    let rest = if value.is_infinite() {
+        0.0
+    } else {
+        value - value.trunc()
+    };
     rest.copysign(value)
 }
 
@@ -300,7 +330,10 @@ pub(super) struct Quotient {
     rem: c_long,
 }
 pub(super) extern "sysv64" fn ldiv(value: c_long, divisor: c_long) -> Quotient {
-    Quotient { quot: value.wrapping_div(divisor), rem: value.wrapping_rem(divisor) }
+    Quotient {
+        quot: value.wrapping_div(divisor),
+        rem: value.wrapping_rem(divisor),
+    }
 }
 
 #[cfg(test)]
@@ -310,7 +343,15 @@ mod tests {
     #[test]
     fn quads_keep_every_double() {
         let values = [
-            0.0, -0.0, 1.0, -1.5, 0.1, f64::MAX, f64::MIN_POSITIVE, 5e-324, f64::INFINITY,
+            0.0,
+            -0.0,
+            1.0,
+            -1.5,
+            0.1,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            5e-324,
+            f64::INFINITY,
         ];
         for value in values {
             assert_eq!(from_quad(to_quad(value)).to_bits(), value.to_bits());

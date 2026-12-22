@@ -5,14 +5,14 @@
 //! Nightcap clamps a proven overflow to the destination bound and sets
 //! `ERANGE`; glibc's corresponding fortified functions abort instead.
 
-#[cfg(windows)]
-use super::winlibc as libc;
 #[cfg(unix)]
 use super::bionic_stdio::call_vsnprintf;
-#[cfg(windows)]
-use super::winlibc::vsnprintf as call_vsnprintf;
 use super::errno;
 use super::guest_abi::VaList;
+#[cfg(windows)]
+use super::winlibc as libc;
+#[cfg(windows)]
+use super::winlibc::vsnprintf as call_vsnprintf;
 use std::ffi::{c_char, c_int, c_void};
 
 fn clamp(count: usize, bound: usize) -> usize {

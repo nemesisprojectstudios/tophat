@@ -123,112 +123,16 @@ macro_rules! roblox {
     };
 }
 
-const LIMIT_NOTE: &str = if cfg!(windows) {
-    ""
+const LIMIT_NOTE: &str = "Tophat's cap applies too, and replaces this when it is Unlimited.";
+const HEADSET_NOTE: &str = "Tophat does not support headsets.";
+const GAME_MODE_NOTE: &str = if cfg!(windows) {
+    "Keeps Windows from saving power on Roblox. Off leaves that to Windows."
 } else {
-    "Tophat's cap applies too, and replaces this when it is Unlimited."
+    "Asks Feral GameMode for full processor speed. Automatic uses it if installed."
 };
-const HEADSET_NOTE: &str = if cfg!(windows) {
-    ""
-} else {
-    "Tophat does not support headsets."
-};
-
-/// On Windows, Roblox's own app draws. Every flag here is on its allowlist.
 const SLOW_CARDS: &str = "For slow graphics cards";
 
-const WINDOWS: &[Section] = &[
-    Section {
-        title: "Graphics",
-        groups: &[],
-        settings: &[setting(
-            "Graphics backend",
-            "Direct3D 11 runs on most cards. Vulkan can be faster on newer ones.",
-            Place::Tophat("windows.renderer"),
-            Kind::Choice(&[
-                ("Direct3D 11", "d3d11"),
-                ("Vulkan", "vulkan"),
-                ("Roblox decides", "auto"),
-            ]),
-            "d3d11",
-        )],
-    },
-    Section {
-        title: "Performance",
-        groups: &[],
-        settings: &[setting(
-            "Roblox goes first",
-            "Windows gives Roblox the processor before other programs. Helps when others are busy.",
-            Place::Tophat("windows.high_priority"),
-            ON_OFF,
-            "false",
-        )],
-    },
-    Section {
-        title: SLOW_CARDS,
-        groups: &[],
-        settings: &[
-            setting(
-                "Lowest render quality",
-                "Draws less in the distance and simpler lighting.",
-                Place::Flags(&[("DFIntDebugFRMQualityLevelOverride", "1")]),
-                ON_OFF,
-                "false",
-            ),
-            setting(
-                "Low-quality textures",
-                "Saves video memory. Surfaces look blurry.",
-                Place::Flags(&[
-                    ("DFFlagTextureQualityOverrideEnabled", "True"),
-                    ("DFIntTextureQualityOverride", "0"),
-                ]),
-                ON_OFF,
-                "false",
-            ),
-            setting(
-                "No anti-aliasing",
-                "Edges look jagged.",
-                Place::Flags(&[("FIntDebugForceMSAASamples", "1")]),
-                ON_OFF,
-                "false",
-            ),
-            setting(
-                "No grass",
-                "",
-                Place::Flags(&[
-                    ("FIntFRMMinGrassDistance", "0"),
-                    ("FIntFRMMaxGrassDistance", "0"),
-                ]),
-                ON_OFF,
-                "false",
-            ),
-            setting(
-                "Plain grey sky",
-                "",
-                Place::Flags(&[("FFlagDebugSkyGray", "True")]),
-                ON_OFF,
-                "false",
-            ),
-        ],
-    },
-    Section {
-        title: "Connection",
-        groups: &[],
-        settings: &[setting(
-            "Proxy",
-            "An HTTP proxy for downloading Roblox. Roblox itself uses Windows' settings.",
-            Place::Tophat("network.proxy"),
-            Kind::Text("127.0.0.1:8080", |text| {
-                crate::http::parse_proxy(text).is_some()
-            }),
-            "",
-        )],
-    },
-];
-
-pub const TOPHAT: &[Section] = if cfg!(windows) { WINDOWS } else { LINUX };
-
-const LINUX: &[Section] = &[
+pub const TOPHAT: &[Section] = &[
     Section {
         title: "Graphics",
         groups: &[],
@@ -277,7 +181,7 @@ const LINUX: &[Section] = &[
         settings: &[
             setting(
                 "GameMode",
-                "Asks Feral GameMode for full processor speed. Automatic uses it if installed.",
+                GAME_MODE_NOTE,
                 Place::Tophat("performance.gamemode"),
                 Kind::Choice(&[("Automatic", "auto"), ("On", "on"), ("Off", "off")]),
                 "auto",
@@ -300,6 +204,43 @@ const LINUX: &[Section] = &[
                     unit: " MiB",
                 },
                 "0",
+            ),
+        ],
+    },
+    Section {
+        title: SLOW_CARDS,
+        groups: &[],
+        settings: &[
+            setting(
+                "Lowest render quality",
+                "Draws less in the distance and simpler lighting.",
+                Place::Flags(&[("DFIntDebugFRMQualityLevelOverride", "1")]),
+                ON_OFF,
+                "false",
+            ),
+            setting(
+                "No anti-aliasing",
+                "Edges look jagged.",
+                Place::Flags(&[("FIntDebugForceMSAASamples", "1")]),
+                ON_OFF,
+                "false",
+            ),
+            setting(
+                "No grass",
+                "",
+                Place::Flags(&[
+                    ("FIntFRMMinGrassDistance", "0"),
+                    ("FIntFRMMaxGrassDistance", "0"),
+                ]),
+                ON_OFF,
+                "false",
+            ),
+            setting(
+                "Plain grey sky",
+                "",
+                Place::Flags(&[("FFlagDebugSkyGray", "True")]),
+                ON_OFF,
+                "false",
             ),
         ],
     },
@@ -966,15 +907,15 @@ impl Files {
         }
     }
 
-    /// Everything that makes Roblox's own app on Windows draw faster.
+    /// Everything that makes Roblox draw faster.
     pub fn set_fastest(&mut self) {
-        let slow_cards = WINDOWS.iter().filter(|section| section.title == SLOW_CARDS);
+        let slow_cards = TOPHAT.iter().filter(|section| section.title == SLOW_CARDS);
         for setting in slow_cards.flat_map(|section| section.settings) {
             self.set(setting, "true".to_string());
         }
-        let limit = all().find(|setting| setting.label == "Frame-rate limit");
-        if let Some(limit) = limit {
-            // The most Roblox's own menu offers. It starts at 60.
+        let limits = ["Frame-rate cap", "Frame-rate limit"];
+        for limit in all().filter(|setting| limits.contains(&setting.label)) {
+            // The most Roblox's own menu offers.
             self.set(limit, "240".to_string());
         }
     }
@@ -1089,12 +1030,10 @@ impl Files {
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     fn find(label: &str) -> &'static Setting {
         all().find(|setting| setting.label == label).unwrap()
     }
 
-    #[cfg(not(windows))]
     fn files() -> Files {
         Files {
             config: "graphics:\n  vsync: auto # keep\n  frame_rate_limit: 144\n".to_string(),
@@ -1124,9 +1063,9 @@ mod tests {
     }
 
     #[test]
-    fn windows_switches_only_use_flags_roblox_accepts() {
+    fn switches_for_slow_cards_only_use_flags_roblox_accepts() {
         let mut files = Files::default();
-        let settings = || WINDOWS.iter().flat_map(|section| section.settings);
+        let settings = || TOPHAT.iter().flat_map(|section| section.settings);
         for setting in settings() {
             if let Place::Flags(flags) = setting.place {
                 assert!(flags
@@ -1142,8 +1081,6 @@ mod tests {
         }
     }
 
-    // Uses settings that only Linux has.
-    #[cfg(not(windows))]
     #[test]
     fn edits_reach_the_right_file_and_only_there() {
         let mut files = files();
@@ -1167,8 +1104,6 @@ mod tests {
         assert_eq!(flags.len(), 3);
     }
 
-    // Uses settings that only Linux has.
-    #[cfg(not(windows))]
     #[test]
     fn a_profile_brings_every_setting_back() {
         let mut files = files();
@@ -1209,8 +1144,6 @@ mod tests {
         assert_eq!(files.flags().len(), 2);
     }
 
-    // Uses settings that only Linux has.
-    #[cfg(not(windows))]
     #[test]
     fn going_back_to_the_stored_value_is_no_edit() {
         let mut files = files();

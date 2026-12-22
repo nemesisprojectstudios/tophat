@@ -45,7 +45,10 @@ pub(super) unsafe fn scan(input: &[u8], format: &[u8], arguments: VaList) -> (c_
     let mut arguments: VaListTag = *arguments;
     let (mut from, mut at, mut count) = (0, 0, 0);
     let skip_space = |from: &mut usize| {
-        while input.get(*from).is_some_and(|byte| convert::is_space(*byte)) {
+        while input
+            .get(*from)
+            .is_some_and(|byte| convert::is_space(*byte))
+        {
             *from += 1;
         }
     };
@@ -72,7 +75,9 @@ pub(super) unsafe fn scan(input: &[u8], format: &[u8], arguments: VaList) -> (c_
         at += usize::from(ignored);
         let mut width = 0_usize;
         while let Some(digit) = format.get(at).filter(|byte| byte.is_ascii_digit()) {
-            width = width.saturating_mul(10).saturating_add(usize::from(digit - b'0'));
+            width = width
+                .saturating_mul(10)
+                .saturating_add(usize::from(digit - b'0'));
             at += 1;
         }
         let mut size = 4;
@@ -86,7 +91,9 @@ pub(super) unsafe fn scan(input: &[u8], format: &[u8], arguments: VaList) -> (c_
             };
             at += 1;
         }
-        let Some(kind) = format.get(at).copied() else { break };
+        let Some(kind) = format.get(at).copied() else {
+            break;
+        };
         at += 1;
         if kind == b'n' {
             if !ignored {
@@ -221,15 +228,28 @@ mod tests {
             let input = c" -12 ff:1.5 2e3 name=ab]c";
             let format = c"%d %lx:%f %lf name=%7[^]]";
             let count = scan(
-                input.as_ptr(), format.as_ptr(), &raw mut whole, &raw mut wide, &raw mut real,
-                &raw mut double, word.as_mut_ptr(),
+                input.as_ptr(),
+                format.as_ptr(),
+                &raw mut whole,
+                &raw mut wide,
+                &raw mut real,
+                &raw mut double,
+                word.as_mut_ptr(),
             );
-            assert_eq!((count, whole, wide, real, double), (5, -12, 255, 1.5, 2000.0));
+            assert_eq!(
+                (count, whole, wide, real, double),
+                (5, -12, 255, 1.5, 2000.0)
+            );
             assert_eq!(bytes(word.as_ptr()), b"ab");
             assert_eq!(scan(c"".as_ptr(), c"%d".as_ptr(), &raw mut whole), -1);
             assert_eq!(scan(c"x".as_ptr(), c"%d".as_ptr(), &raw mut whole), 0);
             let mut used = 0_i32;
-            let count = scan(c"123456".as_ptr(), c"%3d%*2d%n".as_ptr(), &raw mut whole, &raw mut used);
+            let count = scan(
+                c"123456".as_ptr(),
+                c"%3d%*2d%n".as_ptr(),
+                &raw mut whole,
+                &raw mut used,
+            );
             assert_eq!((count, whole, used), (1, 123, 5));
         }
     }
