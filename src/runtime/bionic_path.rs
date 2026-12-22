@@ -16,7 +16,12 @@ static MAPPINGS: OnceLock<RwLock<Vec<Mapping>>> = OnceLock::new();
 
 // Roblox looks for its certificates in several places. All of them lead to the
 // system's, which are kept up to date.
-const HOST_CA_BUNDLES: [&str; 2] = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"];
+#[cfg(unix)]
+const HOST_CA_BUNDLES: &[&str] = &["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"];
+// Windows keeps only the certificates it has needed so far, so there Roblox's
+// own have to do. Anyone may create such a folder there, too.
+#[cfg(windows)]
+const HOST_CA_BUNDLES: &[&str] = &[];
 const CA_BUNDLE_ALIASES: [&str; 8] = [
     "/data/user/0/com.roblox.client/files/exe/cacert.pem",
     "/data/data/com.roblox.client/files/exe/cacert.pem",
@@ -81,8 +86,6 @@ fn default_mappings() -> Vec<Mapping> {
             register(&super::guest_path(&link), target);
         }
     }
-    // Windows keeps only the certificates it has needed so far, so there
-    // Roblox's own have to do.
     let own_bundle = active.root.join("assets/ssl/cacert.pem");
     if let Some(bundle) = HOST_CA_BUNDLES
         .iter()

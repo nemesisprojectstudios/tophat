@@ -1881,6 +1881,49 @@ mod tests {
         }
     }
 
+    /// The way curl opens a connection.
+    #[test]
+    fn a_connection_can_be_awaited() {
+        unsafe {
+            let listener = socket(AF_INET, SOCK_STREAM, 0);
+            let mut address = [0_u8; 16];
+            address[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
+            address[4..8].copy_from_slice(&[127, 0, 0, 1]);
+            assert_eq!(bind(listener, address.as_ptr().cast(), 16), 0);
+            let mut length = 16;
+            getsockname(listener, address.as_mut_ptr().cast(), &mut length);
+            for is_listening in [false, true] {
+                if is_listening {
+                    assert_eq!(listen(listener, 5), 0);
+                }
+                let client = socket(AF_INET, SOCK_STREAM | O_NONBLOCK, 6);
+                assert_eq!(connect(client, address.as_ptr().cast(), 16), -1);
+                assert_eq!(*__errno_location(), EINPROGRESS);
+                let mut fd = pollfd {
+                    fd: client,
+                    events: POLLOUT,
+                    revents: 0,
+                };
+                assert_eq!(poll(&mut fd, 1, 5000), 1);
+                assert_eq!(fd.revents & (POLLOUT | POLLERR) == POLLOUT, is_listening);
+                let (mut error, mut size) = (0_i32, 4);
+                let pointer = (&raw mut error).cast();
+                assert_eq!(
+                    getsockopt(client, SOL_SOCKET, SO_ERROR, pointer, &mut size),
+                    0
+                );
+                assert_eq!(error, if is_listening { 0 } else { ECONNREFUSED });
+                let mut peer = [0_u8; 16];
+                assert_eq!(
+                    getpeername(client, peer.as_mut_ptr().cast(), &mut length),
+                    if is_listening { 0 } else { -1 }
+                );
+                close(client);
+            }
+            close(listener);
+        }
+    }
+
     #[test]
     fn packets_carry_addresses_and_cut_like_linux() {
         unsafe {
