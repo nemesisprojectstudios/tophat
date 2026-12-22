@@ -114,11 +114,11 @@ Ruststrap wherever possible.
   image. The real payload loaded as three segments (135,839,464 bytes); a
   validation probe applied all 591,816 dynamic relocations with stubbed
   external addresses. Entry-point calls remain pending.
-- [x] Unix executable ELF mapping (`src/runtime/elf_mapper.rs`): reserve a
+- [x] Executable ELF mapping (`src/runtime/elf_mapper.rs`): reserve a
   private span, relocate against the actual load bias, drop the sparse image,
   map file-backed segments, apply bounded logged writes, zero BSS/partial
   pages, reject shared or writable-executable pages, and unmap on drop.
-  Windows returns an explicit unsupported error. The real payload mapped
+  The real payload mapped
   successfully and every mapped segment matched the relocated sparse-image
   hashes. No entry point is called.
 - [x] Relocated ELF runtime metadata (`RuntimeMetadata` in
@@ -276,11 +276,14 @@ scope.
 - [x] Fast flags editor and profiles (`src/ui/flags.rs`, `src/ui/profiles.rs`).
 - [x] Roblox settings editor (`src/roblox_settings.rs`).
 - [x] App menu entry that opens Roblox links on Linux (`src/desktop.rs`).
-- [x] The same on Windows, for Roblox's own app (`src/windows_client.rs`).
+- [x] The same on Windows.
+- [x] The Android client on Windows (`docs/windows.md`), checked under Wine.
+- [ ] A live test on a Windows PC: joining a game, a real graphics driver and
+  the web pages.
 
 ## Explicitly out of scope
 
 - Multi-instance launching (Roblox's terms prohibit it; Mocktail agrees).
 - A plugin/ecosystem system, custom asset packs, theming engines.
-- macOS or mobile targets; Linux and Windows x64 only, aarch64 Linux later
-  if there is demand.
+- macOS or mobile targets; Linux and Windows x64 only. Everything Roblox calls
+  is declared `sysv64`, which other processors do not have.

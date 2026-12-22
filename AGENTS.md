@@ -4,7 +4,7 @@
 
 Tophat is a Rust port of the Mocktail/Nightcap Roblox launcher for Linux
 (<https://github.com/komaruworld/mocktail>, <https://github.com/CoderDayton/nightcap>).
-It aims to run Roblox's Android client on Linux without depending on an
+It runs Roblox's Android client on Linux and Windows without depending on an
 external launcher. It is a sibling project of Ruststrap
 (<https://github.com/nemesisprojectstudios/Ruststrap>), which drives those
 launchers from the outside.
@@ -54,7 +54,11 @@ active-payload `tophat launch` path are implemented. Once a guest has started,
 the probe and `tophat launch` must end with `_exit`: Roblox's worker threads
 cannot be joined, so never finalize or unmap a running guest. This path
 is validated with the real payload; full guest lifecycle coverage and the remaining
-Roblox-specific JNI host bridges are still pending. Owner decisions and the next
+Roblox-specific JNI host bridges are still pending. On Windows the same runtime runs on
+`src/runtime/winlibc/`, a Linux C library on Win32; read `docs/windows.md` before
+changing it. Declare every function Roblox calls or is called through as
+`extern "sysv64"`, never `extern "C"`, and variadic ones with `guest_variadic!`.
+Owner decisions and the next
 steps are in `pickup.md`. The roadmap lives in `docs/roadmap.md`.
 
 ## Binding directives
