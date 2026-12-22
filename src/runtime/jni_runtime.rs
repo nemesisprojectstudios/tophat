@@ -262,6 +262,20 @@ impl JniRuntime {
         Some(text_box)
     }
 
+    pub fn string_array(&self, raw: *mut c_void) -> Vec<String> {
+        let Ok(vm) = self.shared.vm.lock() else {
+            return Vec::new();
+        };
+        let length = vm.array(raw as u64).map_or(0, Array::len);
+        (0..length)
+            .filter_map(|index| vm.object_array_element(raw as u64, index))
+            .filter_map(|element| match vm.resolve_handle(element)? {
+                ResolvedHandle::String(string) => Some(vm.string(string)?.utf8()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn int_field(&self, object: *mut c_void, name: &str) -> Option<i32> {
         let vm = self.shared.vm.lock().ok()?;
         match vm.instance_field_named(object as u64, name)? {
@@ -3369,8 +3383,27 @@ fn dispatch_method(
         let notification = shared.vm.lock().ok().and_then(|vm| {
             super::jni_roblox::notification(&vm, &name, &signature, receiver as u64, args)
         });
-        if let Some((kind, size)) = notification {
+        if let Some((kind, data)) = notification {
+            let size = data.len();
             crate::logger::info(&format!("Roblox notification: {kind} ({size} bytes)"));
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            super::web_pages::notified(&kind, &data);
+            return JValue::zero();
+        }
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        {
+            let page = shared.vm.lock().ok().and_then(|vm| {
+                super::jni_roblox::web_page(&vm, &name, &signature, receiver as u64, args)
+            });
+            if let Some((address, title, is_overlay)) = page {
+                use super::web_pages::{open, titled, Source};
+                let source = if is_overlay {
+                    Source::Overlay
+                } else {
+                    Source::App
+                };
+                open(titled(&address, &title), source);
+            }
         }
         return JValue::zero();
     };

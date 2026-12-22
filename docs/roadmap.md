@@ -221,8 +221,9 @@ Ruststrap wherever possible.
   real payload, touch and gamepads are pending.
 - [ ] Signing in (`src/runtime/client_settings.rs`,
   `src/runtime/browser_tracker.rs`, `src/runtime/message_bus.rs`): current
-  settings, a browser ID and answers to Roblox's app requests. Web views and
-  saved sessions are pending.
+  settings, a browser ID and answers to Roblox's app requests. Verification
+  and captcha pages open through `src/runtime/web_pages.rs`. The real payload
+  and saved sessions are pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without

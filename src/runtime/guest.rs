@@ -953,6 +953,16 @@ impl GuestLibrary {
         Ok(())
     }
 
+    /// Whether `length` bytes at `address` belong to Roblox's code.
+    pub fn is_code(&self, address: u64, length: usize) -> bool {
+        self.callable_ranges.iter().any(|(start, end)| {
+            address >= *start
+                && address
+                    .checked_add(length as u64)
+                    .is_some_and(|last| last <= *end)
+        })
+    }
+
     fn call_void(&self, address: u64) -> Result<(), String> {
         self.ensure_callable(address)?;
         let function: unsafe extern "C" fn() = unsafe { std::mem::transmute(address) };

@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use super::guest::GuestLibrary;
 use super::jni_ffi::{JValue, JniEnv};
 use super::jni_runtime::JniRuntime;
+use super::{web_pages, web_protocol};
 use crate::elfid::ElfFile;
 use crate::logger::{info, warn};
 
@@ -26,6 +27,8 @@ const BUS_CLASS: &str = "com/roblox/universalapp/messagebus/MessageBus";
 const RAW_CALLBACK: &str = "com/roblox/universalapp/messagebus/RawCallback";
 const HANDLER: &str = "com/roblox/universalapp/messagebus/RequestHandlerRaw";
 const ASYNC_HANDLER: &str = "com/roblox/universalapp/messagebus/RequestHandlerAsyncRaw";
+const WEB_PROTOCOL: &str = "com/roblox/protocols/webview/WebViewProtocol";
+const COOKIE_HANDLER: &str = "com/roblox/universalapp/cookie/JNICookieProtocol$OnSetCookieHandler";
 const ENDPOINT: &str = "tophatEndpoint";
 const MAXIMUM_REQUEST: usize = 64 * 1024;
 const INVALID_REQUEST: i32 = 13;
@@ -46,6 +49,8 @@ enum Question {
     /// Answers that never depend on the request.
     Fixed(String),
     OpenWebPage,
+    ChangeWebPage,
+    CloseWebPage,
 }
 
 struct Endpoint {
@@ -117,12 +122,6 @@ fn permissions(method: usize, request: Option<&str>) -> (Value, i32) {
     }
 }
 
-fn web_page_host(request: Option<&str>) -> Option<String> {
-    let request: Value = serde_json::from_str(request?).ok()?;
-    let address = url::Url::parse(request.get("url")?.as_str()?).ok()?;
-    address.host_str().map(str::to_string)
-}
-
 impl Endpoint {
     fn answer(&self, request: Option<&str>) -> (String, i32) {
         let request = request.filter(|request| request.len() <= MAXIMUM_REQUEST);
@@ -136,13 +135,8 @@ impl Endpoint {
                 0,
             ),
             Question::Fixed(answer) => (answer.clone(), 0),
-            Question::OpenWebPage => {
-                warn(&format!(
-                    "Roblox wants to show a web page from {}, which Tophat cannot do yet",
-                    web_page_host(request)
-                        .as_deref()
-                        .unwrap_or("an unknown site")
-                ));
+            // Events, which `reply` handles.
+            Question::OpenWebPage | Question::ChangeWebPage | Question::CloseWebPage => {
                 (String::new(), 0)
             }
         }
@@ -176,8 +170,16 @@ impl Bus {
     unsafe fn reply(&self, env: Env, handler: Object, request: Object, id: Object) -> Option<()> {
         let endpoint = self.endpoint(handler)?;
         endpoint.log_once();
-        let (answer, code) = endpoint.answer(self.jni.string(request).as_deref());
-        if endpoint.question == Question::OpenWebPage {
+        let request = self.jni.string(request);
+        let event = request.as_deref().unwrap_or_default();
+        match endpoint.question {
+            Question::OpenWebPage => web_pages::open_from_bus(event),
+            Question::ChangeWebPage => web_pages::change_from_bus(event),
+            Question::CloseWebPage => web_pages::close(),
+            _ => {}
+        }
+        let (answer, code) = endpoint.answer(request.as_deref());
+        if answer.is_empty() {
             return Some(());
         }
         let string = |text: &str| self.jni.new_string(text).ok();
@@ -305,6 +307,89 @@ fn names<const N: usize>(
     Ok(Some(names))
 }
 
+unsafe extern "C" fn on_set_cookie(_: Env, _: Object, args: *const JValue) -> JValue {
+    if let (Some(bus), false) = (BUS.get(), args.is_null()) {
+        for cookie in bus.jni.string_array((*args).l) {
+            web_pages::store_cookie(&cookie);
+        }
+    }
+    JValue::zero()
+}
+
+/// Connects web pages and names their methods: available, open, change, close.
+fn web_entries(
+    guest: &GuestLibrary,
+    elf: &ElfFile,
+    entries: &Entries,
+) -> Result<Option<(String, [String; 4])>, String> {
+    let getters = [
+        "getProtocolName",
+        "getIsAvailableId",
+        "getOpenWindowId",
+        "getMutateWindowId",
+        "getCloseWindowId",
+        "getHandleWindowCloseId",
+    ];
+    let Some([protocol, available, open, change, close, closed]) =
+        names(guest, elf, WEB_PROTOCOL, getters)?
+    else {
+        return Ok(None);
+    };
+    macro_rules! entry {
+        ($symbol:expr, $type:ty) => {
+            match guest.entry_point(elf, &$symbol)? {
+                Some(address) => unsafe { std::mem::transmute::<u64, $type>(address) },
+                None => {
+                    warn(&format!("Roblox does not export {}; no web pages", $symbol));
+                    return Ok(None);
+                }
+            }
+        };
+    }
+    const ENGINE: &str = "com/roblox/engine/jni/NativeGLInterface";
+    type Three = unsafe extern "C" fn(Env, Object, Object);
+    type Four = unsafe extern "C" fn(Env, Object, Object, Object);
+    type Five = unsafe extern "C" fn(Env, Object, Object, Object, Object);
+    let publish = entry!(format!("{PREFIX}publishRaw"), Four);
+    let focus = entry!(
+        format!(
+            "Java_{}_nativeBroadcastEventWithNamespace",
+            ENGINE.replace('/', "_")
+        ),
+        Five
+    );
+    let page_message = entry!(
+        format!(
+            "Java_{}_signalJavascriptCallback",
+            WEB_PROTOCOL.replace('/', "_")
+        ),
+        Three
+    );
+    let jni = guest.jni();
+    let env = jni.attach_current_thread()?;
+    let id = unsafe {
+        (entries.message_id)(
+            env,
+            guest.class(BUS_CLASS)?,
+            jni.new_string(&protocol)?,
+            jni.new_string(&closed)?,
+        )
+    };
+    web_pages::connect(web_pages::Entries {
+        jni: jni.clone(),
+        bus: jni.singleton_object(BUS_CLASS)?,
+        publish,
+        closed_message: jni
+            .string(id)
+            .ok_or("WebViewProtocol has no close message")?,
+        engine_class: guest.class(ENGINE)?,
+        focus,
+        protocol_class: guest.class(WEB_PROTOCOL)?,
+        page_message,
+    });
+    Ok(Some((protocol, [available, open, change, close])))
+}
+
 /// Must run before Roblox's app starts asking.
 pub fn install(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
     let Some(entries) = entries(guest, elf)? else {
@@ -359,21 +444,18 @@ pub fn install(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
             Question::Fixed(no_token.to_string()),
         ));
     }
-    if let Some([protocol, available, open]) = names(
-        guest,
-        elf,
-        "com/roblox/protocols/webview/WebViewProtocol",
-        ["getProtocolName", "getIsAvailableId", "getOpenWindowId"],
-    )? {
-        let answer = json!({"available": false}).to_string();
-        let protocol_name = protocol.clone();
-        requests.push((
-            Kind::Direct,
-            protocol_name,
-            available,
-            Question::Fixed(answer),
-        ));
-        requests.push((Kind::Event, protocol, open, Question::OpenWebPage));
+    let web = web_entries(guest, elf, &entries)?;
+    if let Some((protocol, methods)) = &web {
+        let [available, open, change, close] = methods.clone();
+        let answer = json!({"available": true}).to_string();
+        for (kind, method, question) in [
+            (Kind::Direct, available, Question::Fixed(answer)),
+            (Kind::Event, open, Question::OpenWebPage),
+            (Kind::Event, change, Question::ChangeWebPage),
+            (Kind::Event, close, Question::CloseWebPage),
+        ] {
+            requests.push((kind, protocol.clone(), method, question));
+        }
     }
 
     let jni = guest.jni();
@@ -385,6 +467,8 @@ pub fn install(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
     jni.register_method_handler(RAW_CALLBACK, "run", one, false, run_callback)?;
     jni.register_method_handler(ASYNC_HANDLER, "run", two, false, run_async)?;
     jni.register_method_handler(HANDLER, "run", direct, false, run_direct)?;
+    let cookies = "([Ljava/lang/String;Ljava/lang/String;)V";
+    jni.register_method_handler(COOKIE_HANDLER, "onSetCookie", cookies, false, on_set_cookie)?;
 
     let (kinds, endpoints): (Vec<_>, Vec<_>) = requests
         .into_iter()
@@ -440,6 +524,15 @@ pub fn install(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
             ));
         }
     }
+    if web.is_some() {
+        web_protocol::start(guest, elf)?;
+        guest.call_if_present(
+            elf,
+            "Java_com_roblox_universalapp_cookie_JNICookieProtocol_updateOnSetCookieHandler",
+            jni.singleton_object("com/roblox/universalapp/cookie/JNICookieProtocol")?,
+            &[jni.singleton_object(COOKIE_HANDLER)?],
+        )?;
+    }
     info(&format!(
         "Answering {} kinds of Roblox app requests",
         kinds.len()
@@ -477,16 +570,5 @@ mod tests {
                 (Some("DENIED"), INVALID_REQUEST)
             );
         }
-    }
-
-    #[test]
-    fn a_web_page_is_named_by_its_host_only() {
-        let request = r#"{"url":"https://www.roblox.com/login?ticket=secret"}"#;
-        assert_eq!(
-            web_page_host(Some(request)).as_deref(),
-            Some("www.roblox.com")
-        );
-        assert_eq!(web_page_host(Some(r#"{"url":5}"#)), None);
-        assert_eq!(web_page_host(None), None);
     }
 }

@@ -244,14 +244,14 @@ fn resolved_dark_theme() -> bool {
 }
 
 /// Names a Roblox app-bridge or data-model notification. The payload can hold
-/// account data, so callers only get its size.
+/// account data, so callers must only log its size.
 pub fn notification(
     vm: &Vm,
     name: &str,
     signature: &str,
     receiver: u64,
     args: *const JValue,
-) -> Option<(String, usize)> {
+) -> Option<(String, String)> {
     if signature != "(Ljava/lang/String;Ljava/lang/String;)V" || args.is_null() {
         return None;
     }
@@ -265,8 +265,35 @@ pub fn notification(
         return None;
     }
     let kind = string_argument(vm, args)?;
-    let size = string_argument(vm, unsafe { args.add(1) }).map_or(0, |data| data.len());
-    Some((kind, size))
+    let data = string_argument(vm, unsafe { args.add(1) }).unwrap_or_default();
+    Some((kind, data))
+}
+
+/// The address and title of a web page a Java call asks for, and whether it is
+/// an overlay.
+#[cfg(target_os = "linux")]
+pub fn web_page(
+    vm: &Vm,
+    name: &str,
+    signature: &str,
+    receiver: u64,
+    args: *const JValue,
+) -> Option<(String, String, bool)> {
+    if signature != "(Ljava/lang/String;Ljava/lang/String;)V" || args.is_null() {
+        return None;
+    }
+    let first = string_argument(vm, args)?;
+    let second = string_argument(vm, unsafe { args.add(1) })?;
+    match name {
+        "openNativeOverlay" => Some((second, first, true)),
+        "openWebActivity"
+            if receiver_class(vm, receiver).as_deref()
+                == Some("com/roblox/client/startup/MainGameActivity") =>
+        {
+            Some((first, second, false))
+        }
+        _ => None,
+    }
 }
 
 pub fn method_result(
@@ -431,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn notifications_need_the_right_listener_and_hide_their_payload() {
+    fn notifications_need_the_right_listener() {
         const SIGNATURE: &str = "(Ljava/lang/String;Ljava/lang/String;)V";
         let mut vm = Vm::new();
         let kind = vm.new_string_utf(b"APP_READY").get() as *mut c_void;
@@ -441,7 +468,7 @@ mod tests {
         let other = vm.singleton_object("java/lang/Object").unwrap();
         let find =
             |name: &str, receiver: u64| notification(&vm, name, SIGNATURE, receiver, args.as_ptr());
-        let ready = Some(("APP_READY".to_string(), 7));
+        let ready = Some(("APP_READY".to_string(), "{\"a\":1}".to_string()));
         assert_eq!(find("onAppBridgeNotification", 0), ready);
         assert_eq!(find("a", listener.get()), ready);
         assert_eq!(find("a", other.get()), None);
