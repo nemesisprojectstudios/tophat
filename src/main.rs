@@ -401,6 +401,11 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
         return Err("no active payload to launch".to_string());
     }
     let mut stop = LaunchStop::install()?;
+    // NVIDIA's driver throws compiled shaders away once its cache is full, and
+    // building them again holds up frames.
+    if std::env::var_os("__GL_SHADER_DISK_CACHE_SIZE").is_none() {
+        std::env::set_var("__GL_SHADER_DISK_CACHE_SIZE", "2147483648");
+    }
     // Roblox needs both later; its library takes longer to load than they do.
     #[cfg(target_os = "linux")]
     std::thread::spawn(|| {

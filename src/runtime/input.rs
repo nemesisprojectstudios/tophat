@@ -6,6 +6,7 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
+use super::display_size;
 use super::gamepads::Pads;
 use super::guest::GuestLibrary;
 use super::jni_ffi::JniEnv;
@@ -36,12 +37,29 @@ pub enum InputEvent {
     },
     /// Notches, positive away from the user.
     Wheel(f32),
+    Touch {
+        finger: u64,
+        /// In Roblox's pixels.
+        position: (f32, f32),
+        action: TouchAction,
+    },
     Key(Key),
     /// Text from an input method.
     Text(String),
     /// An input method's preview, and the cursor in it.
     Preview(String, Option<usize>),
 }
+
+/// Numbered like Android's MotionEvent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TouchAction {
+    Down = 0,
+    Move = 1,
+    Up = 2,
+}
+
+/// Android numbers fingers from zero and Roblox expects few of them.
+const MAX_FINGERS: usize = 10;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Key {
@@ -203,6 +221,7 @@ pub trait Roblox {
     fn mouse_move(&mut self, position: (f32, f32), delta: (f32, f32));
     fn mouse_button(&mut self, position: (f32, f32), pressed: bool, button: i32);
     fn mouse_wheel(&mut self, position: (f32, f32), notches: f32);
+    fn touch(&mut self, pointer: i32, position: (f32, f32), action: i32);
     fn key(&mut self, pressed: bool, scan_code: u32, key_code: i32, repeat: bool);
     fn sync_text(&mut self, text: &str, cursor: i32);
     fn pass_text(&mut self, handle: i64, text: &str, finished: bool, cursor: i32);
@@ -260,6 +279,8 @@ pub struct Input<R> {
     keys: Vec<(u32, u32)>,
     /// Held keys the editor used, whose release Roblox must not see.
     consumed: Vec<u32>,
+    /// Each finger with its last position, at the number Roblox knows it by.
+    fingers: [Option<(u64, (f32, f32))>; MAX_FINGERS],
     editor: Option<TextEditor>,
     editor_changed: bool,
     /// Roblox set or repeated the text of the current box.
@@ -282,6 +303,7 @@ impl<R: Roblox> Input<R> {
             buttons: Vec::new(),
             keys: Vec::new(),
             consumed: Vec::new(),
+            fingers: [None; MAX_FINGERS],
             editor: None,
             editor_changed: false,
             answered: false,
@@ -421,6 +443,11 @@ impl<R: Roblox> Input<R> {
                     self.roblox.mouse_wheel(position, notches);
                 }
             }
+            InputEvent::Touch {
+                finger,
+                position,
+                action,
+            } => self.touch(finger, position, action),
             InputEvent::Key(key) => self.key(&key),
             InputEvent::Text(text) => self.insert(&text),
             InputEvent::Preview(text, cursor) => {
@@ -432,7 +459,26 @@ impl<R: Roblox> Input<R> {
         }
     }
 
+    fn touch(&mut self, finger: u64, position: (f32, f32), action: TouchAction) {
+        let held = |slot: &Option<(u64, (f32, f32))>| slot.is_some_and(|(held, _)| held == finger);
+        let known = self.fingers.iter().position(held);
+        let pointer = match (action, known) {
+            (TouchAction::Down, None) => self.fingers.iter().position(Option::is_none),
+            (TouchAction::Move | TouchAction::Up, known) => known,
+            (TouchAction::Down, Some(_)) => None,
+        };
+        let Some(pointer) = pointer else { return };
+        self.fingers[pointer] = (action != TouchAction::Up).then_some((finger, position));
+        self.roblox.touch(pointer as i32, position, action as i32);
+    }
+
     fn release_held(&mut self) {
+        for (pointer, finger) in std::mem::take(&mut self.fingers).into_iter().enumerate() {
+            if let Some((_, position)) = finger {
+                self.roblox
+                    .touch(pointer as i32, position, TouchAction::Up as i32);
+            }
+        }
         let position = self.position.unwrap_or_default();
         for button in std::mem::take(&mut self.buttons) {
             self.roblox.mouse_button(position, false, button);
@@ -550,6 +596,7 @@ pub struct GuestInput {
     mouse_move: Option<unsafe extern "C" fn(Env, Class, f32, f32, f32, f32)>,
     mouse_button: Option<unsafe extern "C" fn(Env, Class, f32, f32, u8, i32)>,
     mouse_wheel: Option<unsafe extern "C" fn(Env, Class, f32, f32, f32)>,
+    touch: Option<unsafe extern "C" fn(Env, Class, i32, f32, f32, i32, i32, i32)>,
     mouse_locked: Option<unsafe extern "C" fn(Env, Class) -> u8>,
     key: Option<unsafe extern "C" fn(Env, Class, u8, i32, i32, u8)>,
     sync_text: Option<unsafe extern "C" fn(Env, Class, *mut c_void, i32)>,
@@ -609,6 +656,7 @@ impl GuestInput {
             mouse_move: entry!("NativeInputInterface", "nativePassMouseMove"),
             mouse_button: entry!("NativeInputInterface", "nativePassMouseButton"),
             mouse_wheel: entry!("NativeInputInterface", "nativePassMouseWheel"),
+            touch: entry!("NativeInputInterface", "nativePassInput"),
             mouse_locked: entry!(
                 "NativeInputInterface",
                 "nativeGetMainWindowIsMouseLockedCenter"
@@ -735,6 +783,20 @@ impl Roblox for GuestInput {
         }
     }
 
+    fn touch(&mut self, pointer: i32, position: (f32, f32), action: i32) {
+        if let Some(call) = self.touch {
+            let size = display_size::window_size();
+            let (width, height) = (size.width, size.height);
+            let class = self.input_class;
+            unsafe {
+                call(
+                    self.env, class, pointer, position.0, position.1, action, width, height,
+                )
+            };
+            self.check("a touch");
+        }
+    }
+
     fn key(&mut self, pressed: bool, scan_code: u32, key_code: i32, repeat: bool) {
         if let Some(call) = self.key {
             let (class, scan_code) = (self.gl_class, scan_code as i32);
@@ -814,6 +876,10 @@ mod tests {
         fn mouse_wheel(&mut self, _: (f32, f32), notches: f32) {
             self.calls.push(format!("wheel {notches}"));
         }
+        fn touch(&mut self, pointer: i32, position: (f32, f32), action: i32) {
+            self.calls
+                .push(format!("touch {pointer} {position:?} {action}"));
+        }
         fn key(&mut self, pressed: bool, scan_code: u32, key_code: i32, repeat: bool) {
             self.calls
                 .push(format!("key {pressed} {scan_code} {key_code} {repeat}"));
@@ -882,6 +948,33 @@ mod tests {
         input.handle(key(17, false, None));
         input.handle(InputEvent::Pointer(9.0, 9.0));
         assert_eq!(take(&mut input), [""; 0]);
+    }
+
+    #[test]
+    fn fingers_keep_their_number_until_they_lift() {
+        let mut input = input();
+        let touch = |finger, action| InputEvent::Touch {
+            finger,
+            position: (1.0, 2.0),
+            action,
+        };
+        input.handle(touch(70, TouchAction::Move));
+        input.handle(touch(70, TouchAction::Down));
+        input.handle(touch(80, TouchAction::Down));
+        input.handle(touch(70, TouchAction::Up));
+        input.handle(touch(90, TouchAction::Down));
+        input.handle(touch(80, TouchAction::Move));
+        let sent = ["0 (1.0, 2.0) 0", "1 (1.0, 2.0) 0", "0 (1.0, 2.0) 2"];
+        let later = ["0 (1.0, 2.0) 0", "1 (1.0, 2.0) 1"];
+        let expected: Vec<String> = [&sent[..], &later[..]]
+            .concat()
+            .iter()
+            .map(|call| format!("touch {call}"))
+            .collect();
+        assert_eq!(take(&mut input), expected);
+        input.handle(InputEvent::Focus(false));
+        let lifted = ["touch 0 (1.0, 2.0) 2", "touch 1 (1.0, 2.0) 2"];
+        assert_eq!(take(&mut input), lifted);
     }
 
     #[test]

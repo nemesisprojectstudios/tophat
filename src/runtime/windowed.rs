@@ -122,6 +122,9 @@ impl Phase {
         info(&format!(
             "In the {place}: {frames} frame(s), {rate:.1} per second{slowest}"
         ));
+        if let Some(slow) = vulkan::take_slow_frames() {
+            info(&format!("In the {place}: {slow}"));
+        }
     }
 }
 
