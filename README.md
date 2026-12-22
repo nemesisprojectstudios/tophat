@@ -2,7 +2,7 @@
 
 A Rust port of the [Mocktail](https://github.com/komaruworld/mocktail) /
 [Nightcap](https://github.com/CoderDayton/nightcap) Roblox launcher for
-Linux. Long-term goal: run Roblox's Android client on Linux without depending
+Linux. It runs Roblox's Android client on Linux and Windows without depending
 on an external launcher.
 
 **Status: milestone 2 payload pipeline implemented; milestone 3 runtime
@@ -34,7 +34,6 @@ src/
   settings.rs  table of all settings and the files they live in
   roblox_settings.rs  editor for Roblox's own settings file (from Ruststrap)
   updates.rs          looking for new versions
-  windows_client.rs   installing and starting Roblox's own app on Windows
   desktop.rs          app menu entry and Roblox links
   runtime/store.rs    buying Robux in the browser
   history.rs          servers played on last
@@ -45,6 +44,7 @@ src/
   elfid.rs     pure-Rust ELF identity and dynamic-table inspection
   android_reloc.rs  MIT-licensed Android APS2 relocation decoder
   runtime/     paths, launch parsing, command line and Bionic/linker shims
+  runtime/winlibc/    the Linux C library that Roblox expects, on Windows
   logger.rs    rolling log file + in-memory ring (reused from Ruststrap)
   memory.rs    allocator tuning + idle memory release (reused; see docs/memory.md)
   paths.rs     config/data/log directories per OS
@@ -58,6 +58,7 @@ docs/
   roadmap.md   milestones and current status
   credits.md   ported-source and pure-Rust dependency credits
   memory.md    resource-usage guidelines (binding)
+  windows.md   how the Android client runs on Windows
 AGENTS.md      instructions for AI coding agents (binding)
 .github/workflows/
   ci.yml       format + clippy + tests + release build (main, PRs, dispatch)
@@ -68,8 +69,7 @@ AGENTS.md      instructions for AI coding agents (binding)
 ## Using it
 
 Run `tophat` without arguments. The window installs Roblox, starts it and
-changes all settings. On Windows it does so for Roblox's own app, with
-Direct3D 11 or Vulkan.
+changes all settings. It needs a graphics card with Vulkan.
 
 ## Building
 
@@ -78,6 +78,8 @@ cargo build --release          # Linux
 cargo build --release --target x86_64-pc-windows-msvc   # Windows
 cargo test                     # unit tests
 ```
+
+Both need an x86-64 processor and Rust 1.88 or newer.
 
 ## Releases
 
