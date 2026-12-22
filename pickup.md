@@ -44,10 +44,15 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 29. `src/runtime/games.rs` joins and leaves games. Requests come from Roblox's app, from a Play button inside a web page, or from a `roblox://` link given to `tophat launch`, which waits for a signed-in user. Joining and leaving run on their own thread while the main thread keeps serving Roblox. Resizes go to the game while one runs, and quitting leaves it first. Holding the right mouse button in a game locks the mouse to turn the camera.
 30. `src/runtime/audio.rs` plays Roblox's sound. FMOD writes finished blocks to a Java `AudioDevice`; Tophat passes them to PulseAudio's simple client, which PipeWire also serves. Its blocking write paces FMOD as Android's AudioTrack does, so there is no queue or extra thread. Without a server the writes still take their time, and it reconnects every 2 seconds. FMOD's mixing threads flush denormal numbers, as in Nightcap.
 31. Emulated textures stay compressed on GPUs with BC formats: colour as BC7, EAC as BC4 or BC5, encoded by `src/runtime/shaders/etc2_transcode.comp`. They take a quarter of the memory of decoded ones (EAC half). Images with other uses than sampling and copying are still decoded. A budget of about a million blocks a second switches to a quicker encoder while many textures load. The encoder compiles in the background, and the first texture waits for it. Closing the window logs the peak texture memory.
+32. `src/runtime/gamepads.rs` reads controllers from the kernel's `/dev/input`, without a library or thread, and sends Roblox the differences. Controllers can come and go, and let go of everything when the window loses focus. `input.controller_deadzone` is a percentage.
+33. `src/runtime/links.rs` finds the game behind links that follow a friend and private server share links, also from a Play button in a web page. `window.close_on_leave` works.
+34. `src/runtime/performance.rs` and `client_settings_overrides.json` give Roblox desktop settings instead of a phone's: worker threads by CPU core, texture memory by RAM, and the values Roblox serves its desktop app. `graphics.frame_rate_limit` up to 240 is passed on.
+35. `src/runtime/game_mode.rs` uses Feral's GameMode if it is installed (`performance.gamemode`). `overlay.fps` shows a frame counter. `audio.output_device` takes a PulseAudio sink name.
+36. `src/runtime/browser_service.rs` opens the web windows Roblox asks for through its BrowserService. Its scripts only run on roblox.com pages.
 
 ## Validation of this change
 
-- 299 unit tests pass, including race tests that hung on the previous code.
+- 310 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -71,6 +76,8 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - Web pages were checked with a stand-in library and a local HTTPS server in place of www.roblox.com: the page bridge, a captcha that solves itself, hidden verification, changes, closing from both sides, the session cookie, a bad certificate and a foreign address. WebKit's sandbox was off, because the container cannot run it.
 - Games were checked with a stand-in library that only returns once the main thread serves it: joining, a duplicate request, switching, resizing, returning to the app, a request made while leaving, and quitting in a game. Saved sessions were checked against a local server in place of users.roblox.com: a new, a valid, an expired and a signed-out session, and a link. No cookie reached the log.
 - Sound was checked with a stand-in library that plays a tone through a Java `AudioDevice` into PulseAudio: the recording had no gap or irregular wave in 7 seconds. It also ran without a server and across a server restart. The first write waited 0.9 seconds on PulseAudio's null sink; check the delay on real hardware.
+- Controllers were checked with a stand-in library and a shim that imitates a kernel Xbox controller: connecting, buttons, hat, stick, trigger, and focus loss. No real controller was tested, and no other family beyond unit tests.
+- The browser service was checked with a stand-in library and a local HTTPS server: opening, a foreign address, a script and its answer, changes and closing. Resolving friend and share links was only unit-tested, because it needs a signed-in Roblox user.
 - ETC2: 1,200 subresources of random blocks in all ten formats matched Nightcap's CPU decoder exactly (odd sizes, mips, layers, padded rows, secondary and resubmitted command buffers, both copy and submit variants). Vulkan's validation layer reported nothing about the emulation.
 - BC textures: the same 1,200 subresources of random blocks, sampled through the driver, came within 28.9 dB (RGB), 25.2 dB (cutout) and 25.7 dB (RGBA) of Nightcap's CPU decoder, which matches Nightcap's published figures; EAC reached 37.2 dB. The quick encoder loses under 1 dB, and no cutout edge changed. Random noise is the worst case. Speed on real GPUs is unmeasured.
 
@@ -83,15 +90,15 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 
 ## Known gaps
 
-- Sound: the microphone, voice chat and choosing an output device (`MOCKTAIL_AUDIO_OUTPUT_DEVICE`) are missing. `PULSE_SINK` chooses one meanwhile.
+- Sound: the microphone and voice chat are missing.
 - Only Roblox's session cookie is kept between launches, not Nightcap's whole cookie jar. Without a connection at launch, Roblox starts signed out.
-- Links that follow a friend into a game are refused, because Tophat does not look up where the friend plays. `window.close_on_leave` is not supported.
 - Nightcap reads Roblox's memory to learn whether a game turns its camera with the right mouse button. Tophat always assumes so, which is Nightcap's fallback.
 - Java objects and strings are never freed, except the text box descriptions Tophat asks for itself. Measure the growth in a long session.
 - Web pages: buying Robux and a proxy are not handled. The page after a failed load is WebKit's own.
-- Nightcap also bridges `BrowserService` (MemStorage) and haptics; Tophat does not yet.
+- `frame_rate_limit: unlimited` only changes presentation. Nightcap also writes the limit into Roblox's own settings file.
+- `overlay.ping`, `overlay.location` and `integrations.discord_rpc` do nothing yet. Haptics exist only for VR in Nightcap.
 - Text drawing has no fallback fonts beyond Roblox's own, its emoji and egui's, so some scripts show boxes.
-- Input still missing: touch, gamepads, input-method preview text and `input.raw_mouse`.
+- Input still missing: touch, input-method preview text and `input.raw_mouse`.
 - The desktop cursor stays visible unless the mouse is locked. Nightcap hides it because Roblox draws its own; decide after the live test.
 - On X11, synthetic wheel clicks and locked movement arrived twice from winit. Check with a real mouse.
 - The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.

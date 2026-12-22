@@ -19,7 +19,8 @@ const URL: &str = "https://clientsettingscdn.roblox.com/v2/settings/application/
 const TIMEOUT: Duration = Duration::from_secs(20);
 // Nightcap's overrides. Roblox must not compile shaders on several threads with
 // NVIDIA's driver (vendor 4318), its newer HTTP client and default retries
-// misbehave outside Android, and nothing may upload crash reports.
+// misbehave outside Android, and nothing may upload crash reports. The first ones
+// are what Roblox gives its desktop app where the Android values suit phones.
 const OVERRIDES: &str = include_str!("client_settings_overrides.json");
 const FALLBACK: &str = r#"{
   "applicationSettings": {
@@ -108,9 +109,11 @@ pub fn current() -> &'static str {
     })
 }
 
-fn merge(user: &str) -> Result<String, String> {
+fn merge(host: Vec<(&str, String)>, user: &str) -> Result<String, String> {
     let mut merged: Map<String, Value> =
         serde_json::from_str(OVERRIDES).map_err(|error| error.to_string())?;
+    let host = host.into_iter();
+    merged.extend(host.map(|(name, value)| (name.to_string(), Value::String(value))));
     let user: Map<String, Value> = serde_json::from_str(user).map_err(|error| error.to_string())?;
     for (name, value) in user {
         let text = match value {
@@ -131,13 +134,18 @@ pub fn overrides() -> String {
         return json;
     }
     let paths = RuntimePaths::from_environment(&ProcessEnvironment, None);
+    #[cfg(target_os = "linux")]
+    let host = super::performance::settings();
+    #[cfg(not(target_os = "linux"))]
+    let host = Vec::new();
     std::fs::read_to_string(paths.config_root.join("fflags.json"))
         .ok()
         .and_then(|user| {
-            merge(&user)
+            merge(host.clone(), &user)
                 .inspect_err(|error| warn(&format!("fflags.json is ignored: {error}")))
                 .ok()
         })
+        .or_else(|| merge(host, "{}").ok())
         .unwrap_or_else(|| OVERRIDES.to_string())
 }
 
@@ -160,12 +168,16 @@ mod tests {
 
     #[test]
     fn user_flags_win_and_become_text() {
-        let merged = merge(r#"{"FFlagLuaAppChartsAppPage": true, "FIntMine": 5}"#).unwrap();
+        let merged = merge(
+            Vec::new(),
+            r#"{"FFlagLuaAppChartsAppPage": true, "FIntMine": 5}"#,
+        )
+        .unwrap();
         let merged: Map<String, Value> = serde_json::from_str(&merged).unwrap();
         assert_eq!(merged["FFlagLuaAppChartsAppPage"], "True");
         assert_eq!(merged["FIntMine"], "5");
         assert_eq!(merged["FFlagUseCrashpad"], "False");
-        assert!(merge(r#"{"FFlagA": []}"#).is_err());
-        assert!(merge("[]").is_err());
+        assert!(merge(Vec::new(), r#"{"FFlagA": []}"#).is_err());
+        assert!(merge(Vec::new(), "[]").is_err());
     }
 }

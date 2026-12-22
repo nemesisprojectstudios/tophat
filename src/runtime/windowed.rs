@@ -9,6 +9,7 @@ use crate::elfid::ElfFile;
 use crate::logger::{info, warn};
 
 use super::display_size::{self, DisplaySize};
+use super::gamepads::Gamepads;
 use super::games::Games;
 use super::guest::{GuestLibrary, MainThread};
 use super::input::{GuestInput, Input};
@@ -61,10 +62,43 @@ impl SettledSize {
     }
 }
 
+/// Counts frames over half a second.
+struct FrameCounter {
+    frames: u64,
+    since: Instant,
+}
+
+impl FrameCounter {
+    fn new(frames: u64, now: Instant) -> Self {
+        FrameCounter { frames, since: now }
+    }
+
+    /// The new rate, if it is time for one.
+    fn update(&mut self, frames: u64, now: Instant) -> Option<u32> {
+        let elapsed = now.duration_since(self.since);
+        if elapsed < Duration::from_millis(500) {
+            return None;
+        }
+        let shown = frames - std::mem::replace(&mut self.frames, frames);
+        self.since = now;
+        Some((shown as f64 / elapsed.as_secs_f64()).round() as u32)
+    }
+}
+
+/// What config.yaml says about a running game.
+#[derive(Clone, Copy)]
+pub struct Settings {
+    pub close_on_leave: bool,
+    pub shows_frame_rate: bool,
+    /// How far a controller's stick moves before it counts, from 0 to 1.
+    pub stick_deadzone: f32,
+}
+
 pub struct Session<'a> {
     pub elf: &'a ElfFile,
     pub asset_path: &'a str,
     pub app_params: &'a str,
+    pub settings: Settings,
     pub stop_requested: &'a dyn Fn() -> bool,
     /// Ends the process. Used while Roblox's startup cannot be joined.
     pub exit: fn(Result<(), String>) -> !,
@@ -144,19 +178,45 @@ pub fn run(
     // Clicks made while Roblox was starting were not meant for it.
     window.take_events();
     let mut input = Input::new(roblox_input, window.has_focus());
+    let mut gamepads = Gamepads::new(session.settings.stick_deadzone);
     let mut overlay = TextOverlay::new(std::path::Path::new(session.asset_path));
+    let (mut text, mut counted) = (Vec::new(), Vec::new());
+    let mut counter = session
+        .settings
+        .shows_frame_rate
+        .then(|| FrameCounter::new(vulkan::frame_count(), Instant::now()));
     while turn(window)? {
         for event in window.take_events() {
             input.handle(event);
         }
+        let focused = input.has_focus();
+        gamepads.serve(Instant::now(), focused, input.roblox_mut());
         input.apply_text_commands();
         web_pages::serve(Instant::now());
         let app_missed_resize = games.serve()?;
         input.set_playing(games.is_playing());
+        if session.settings.close_on_leave && games.has_ended() {
+            info("Left the game; closing (window.close_on_leave)");
+            break;
+        }
         window.set_mouse_locked(input.update_lock(Instant::now()), input.position());
         window.set_text_area(input.text_area());
+        let mut picture_changed = false;
         if let Some(editor) = input.changed_editor(Instant::now()) {
-            vulkan_text::show(editor.map(|editor| overlay.draw(editor)));
+            text = editor.map_or_else(Vec::new, |editor| overlay.draw(editor));
+            picture_changed = true;
+        }
+        if let Some(rate) = counter
+            .as_mut()
+            .and_then(|counter| counter.update(vulkan::frame_count(), Instant::now()))
+        {
+            let height = display_size::window_size().height as f32;
+            counted = overlay.draw_counter(format!("{rate} FPS"), height);
+            picture_changed = true;
+        }
+        if picture_changed {
+            let picture = [text.as_slice(), &counted].concat();
+            vulkan_text::show((!picture.is_empty()).then_some(picture));
         }
         let resized = resizes.changed(display_size::window_size(), Instant::now());
         if app_missed_resize || (resized && !games.resize()?) {
@@ -209,6 +269,21 @@ fn limit_stop(exit: fn(Result<(), String>) -> !) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_frame_rate_is_counted_twice_a_second() {
+        let start = Instant::now();
+        let mut counter = FrameCounter::new(10, start);
+        assert_eq!(counter.update(20, start + Duration::from_millis(100)), None);
+        assert_eq!(
+            counter.update(82, start + Duration::from_millis(500)),
+            Some(144)
+        );
+        assert_eq!(
+            counter.update(82, start + Duration::from_millis(1000)),
+            Some(0)
+        );
+    }
 
     #[test]
     fn a_resize_is_reported_once_after_it_settles() {

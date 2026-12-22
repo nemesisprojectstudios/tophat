@@ -17,11 +17,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::games;
 use super::jni_ffi::JniEnv;
 use super::jni_runtime::JniRuntime;
-use super::launch::RobloxExperienceLaunchRequest;
-use super::launch_uri::parse_roblox_webview_launch_game;
+use super::links;
 use super::web_window::{self, Command, Event, Page};
 use crate::logger::{info, warn};
 
@@ -51,6 +49,7 @@ pub enum Source {
     App,
     Captcha,
     Overlay,
+    BrowserService,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -306,19 +305,30 @@ pub fn change_from_bus(json: &str) {
     let Ok(change) = serde_json::from_str::<Value>(json) else {
         return;
     };
+    self::change(
+        change["title"].as_str(),
+        change["isVisible"].as_bool(),
+        change["showDomainAsTitle"].as_bool(),
+    );
+}
+
+pub fn change(title: Option<&str>, visible: Option<bool>, domain_as_title: Option<bool>) {
     let state = state();
     let Some(page) = &state.page else { return };
     let commands = [
-        change["title"]
-            .as_str()
-            .map(|title| Command::Title(title.to_string())),
-        change["isVisible"].as_bool().map(Command::Visible),
-        change["showDomainAsTitle"]
-            .as_bool()
-            .map(Command::DomainAsTitle),
+        title.map(|title| Command::Title(title.to_string())),
+        visible.map(Command::Visible),
+        domain_as_title.map(Command::DomainAsTitle),
     ];
     for command in commands.into_iter().flatten() {
         let _ = write(&page.commands, &command);
+    }
+}
+
+/// Runs a script Roblox wrote for its own page.
+pub fn run_script(script: &str) {
+    if let Some(page) = &state().page {
+        let _ = write(&page.commands, &Command::Run(script.to_string()));
     }
 }
 
@@ -379,6 +389,39 @@ pub struct Entries {
 // The Java objects are never freed, and only the main thread makes calls.
 unsafe impl Send for Entries {}
 unsafe impl Sync for Entries {}
+
+pub type Fire = unsafe extern "C" fn(Env, Object, Object, Object);
+
+/// How to answer BrowserService.
+pub struct Store {
+    pub jni: JniRuntime,
+    pub class: Object,
+    pub fire: Fire,
+}
+
+// As for `Entries`.
+unsafe impl Send for Store {}
+unsafe impl Sync for Store {}
+
+static STORE: OnceLock<Store> = OnceLock::new();
+
+pub fn connect_store(store: Store) {
+    let _ = STORE.set(store);
+}
+
+impl Store {
+    fn set(&self, item: &str, value: &str) {
+        let result = self.jni.attach_current_thread().and_then(|env| {
+            let item = self.jni.new_string(item)?;
+            let value = self.jni.new_string(value)?;
+            unsafe { (self.fire)(env, self.class, item, value) };
+            Ok(())
+        });
+        if result.is_err() || self.jni.take_exception() {
+            warn("Cannot answer Roblox's browser service");
+        }
+    }
+}
 
 static ENTRIES: OnceLock<Entries> = OnceLock::new();
 
@@ -452,6 +495,11 @@ pub fn serve(now: Instant) {
             Outcome::Opened(Source::App | Source::Captcha) => entries.set_focus(false),
             Outcome::Closed(Source::App | Source::Captcha) => entries.set_focus(true),
             Outcome::Closed(Source::MessageBus) => entries.publish_closed(),
+            Outcome::Closed(Source::BrowserService) => {
+                if let Some(store) = STORE.get() {
+                    store.set("BrowserService.BrowserWindowClosed", "");
+                }
+            }
             Outcome::Opened(_) | Outcome::Closed(Source::Overlay) => {}
             Outcome::Message { id, message } => {
                 let source = {
@@ -464,14 +512,16 @@ pub fn serve(now: Instant) {
                 };
                 // A page that was replaced has nothing more to say.
                 let Some(source) = source else { continue };
-                let mut launch = RobloxExperienceLaunchRequest::default();
-                if parse_roblox_webview_launch_game(&message, None, &mut launch).is_ok() {
-                    info("A web page asked to join a game");
-                    games::request(launch);
+                if links::open_from_page(&message) {
                     close();
                     continue;
                 }
-                entries.deliver(&message);
+                match STORE.get() {
+                    Some(store) if source == Source::BrowserService => {
+                        store.set("BrowserService.JavaScriptCallback", &message);
+                    }
+                    _ => entries.deliver(&message),
+                }
                 if is_solved(&message) {
                     info("Web page: verification solved");
                     let mut state = state();

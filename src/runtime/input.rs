@@ -6,6 +6,7 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
+use super::gamepads::Pads;
 use super::guest::GuestLibrary;
 use super::jni_ffi::JniEnv;
 use super::jni_runtime::JniRuntime;
@@ -324,6 +325,14 @@ impl<R: Roblox> Input<R> {
         self.locked
     }
 
+    pub fn has_focus(&self) -> bool {
+        self.focused
+    }
+
+    pub fn roblox_mut(&mut self) -> &mut R {
+        &mut self.roblox
+    }
+
     pub fn set_playing(&mut self, playing: bool) {
         self.playing = playing;
     }
@@ -526,6 +535,16 @@ pub struct GuestInput {
     return_pressed: Option<unsafe extern "C" fn(Env, Class, i64)>,
     release_focus: Option<unsafe extern "C" fn(Env, Class, i64)>,
     text_box: Option<unsafe extern "C" fn(Env, Class) -> *mut c_void>,
+    pads: Option<PadCalls>,
+}
+
+struct PadCalls {
+    supported_key: unsafe extern "C" fn(Env, Class, i32, i32, u8, i32),
+    supported_motion: unsafe extern "C" fn(Env, Class, i32, i32, i32, u8, i32),
+    connect: unsafe extern "C" fn(Env, Class, i32, i32),
+    disconnect: unsafe extern "C" fn(Env, Class, i32),
+    button: unsafe extern "C" fn(Env, Class, i32, i32, i32),
+    axis: unsafe extern "C" fn(Env, Class, i32, i32, f32, f32, f32),
 }
 
 impl GuestInput {
@@ -540,6 +559,25 @@ impl GuestInput {
                     )?
                     .map(|address| unsafe { std::mem::transmute(address) })
             };
+        }
+        macro_rules! pad_calls {
+            ($($field:ident: $name:literal),*) => {
+                match ($(entry!("NativeInputInterface", $name)),*) {
+                    ($(Some($field)),*) => Some(PadCalls { $($field),* }),
+                    _ => None,
+                }
+            };
+        }
+        let pads = pad_calls!(
+            supported_key: "nativeSetGamepadSupportedKeyWithGamepadType",
+            supported_motion: "nativeSetGamepadSupportedMotionWithGamepadType",
+            connect: "nativeGamepadConnectEventWithGamepadType",
+            disconnect: "nativeGamepadDisconnectEvent",
+            button: "nativeGamepadButtonEvent",
+            axis: "nativeGamepadAxisEvent"
+        );
+        if pads.is_none() {
+            warn("Roblox does not export its controller functions; controllers will not work");
         }
         Ok(GuestInput {
             jni: guest.jni().clone(),
@@ -562,6 +600,7 @@ impl GuestInput {
             ),
             release_focus: entry!("NativeGLInterface", "nativeReleaseFocus"),
             text_box: entry!("NativeGLInterface", "nativeGetTextBoxInfo"),
+            pads,
         })
     }
 
@@ -574,6 +613,70 @@ impl GuestInput {
 
     fn string(&self, text: &str) -> Option<*mut c_void> {
         self.jni.new_string(text).ok()
+    }
+}
+
+impl Pads for GuestInput {
+    fn supported_key(&mut self, device: i32, key: i32, supported: bool, kind: i32) {
+        if let Some(pads) = &self.pads {
+            let class = self.input_class;
+            unsafe { (pads.supported_key)(self.env, class, device, key, supported.into(), kind) };
+            self.check("controller setup");
+        }
+    }
+
+    fn supported_motion(
+        &mut self,
+        device: i32,
+        axis: i32,
+        direction: i32,
+        supported: bool,
+        kind: i32,
+    ) {
+        if let Some(pads) = &self.pads {
+            let class = self.input_class;
+            let call = pads.supported_motion;
+            unsafe {
+                call(
+                    self.env,
+                    class,
+                    device,
+                    axis,
+                    direction,
+                    supported.into(),
+                    kind,
+                )
+            };
+            self.check("controller setup");
+        }
+    }
+
+    fn connect(&mut self, device: i32, kind: i32) {
+        if let Some(pads) = &self.pads {
+            unsafe { (pads.connect)(self.env, self.input_class, device, kind) };
+            self.check("connecting a controller");
+        }
+    }
+
+    fn disconnect(&mut self, device: i32) {
+        if let Some(pads) = &self.pads {
+            unsafe { (pads.disconnect)(self.env, self.input_class, device) };
+            self.check("disconnecting a controller");
+        }
+    }
+
+    fn button(&mut self, device: i32, key: i32, pressed: bool) {
+        if let Some(pads) = &self.pads {
+            unsafe { (pads.button)(self.env, self.input_class, device, key, pressed.into()) };
+            self.check("a controller button");
+        }
+    }
+
+    fn axis(&mut self, device: i32, axis: i32, [x, y, z]: [f32; 3]) {
+        if let Some(pads) = &self.pads {
+            unsafe { (pads.axis)(self.env, self.input_class, device, axis, x, y, z) };
+            self.check("controller movement");
+        }
     }
 }
 

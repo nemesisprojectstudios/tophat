@@ -70,7 +70,7 @@ mod yamlcfg;
 
 mod ziparchive;
 
-use logger::info;
+use logger::{info, warn};
 
 const USAGE_EXIT_CODE: i32 = 2;
 
@@ -212,26 +212,21 @@ fn cmd_launch(args: &[String]) -> Result<(), String> {
         info("Launch requested: home screen (no URI)");
         return launch_active_payload(home_app_params());
     }
-    let data = gamejoin::get_join_data(uri);
-    // Job IDs and access codes let others in, so they stay out of the log.
-    info(&format!(
-        "Launch URI parsed: type {:?}, place {:?}",
-        data.join_type, data.place_id
-    ));
-    if gamejoin::build_experience_uri(&data).is_none() {
-        info("No joinable experience in this URI; opening home");
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    if !is_headless(&config::load_text()) {
+        match runtime::links::check(uri) {
+            Ok(()) => {
+                info("The game opens once you are signed in");
+                runtime::games::open_when_signed_in(uri.to_string());
+            }
+            Err(error) => warn(&format!("This link opens no game: {error}; opening home")),
+        }
         return launch_active_payload(home_app_params());
     }
     let mut request = runtime::launch::RobloxExperienceLaunchRequest::default();
     let status = runtime::launch_uri::parse_roblox_launch_uri(uri, None, &mut request);
     if !status.is_ok() {
         return Err(format!("{} [{:?}]", status.message(), status.code()));
-    }
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-    if !is_headless(&config::load_text()) {
-        info("The game opens once you are signed in");
-        runtime::games::request_when_signed_in(request);
-        return launch_active_payload(home_app_params());
     }
     launch_active_payload(&request.canonical_json)
 }
@@ -319,6 +314,22 @@ fn runtime_registry() -> &'static runtime::linker::LinkerRegistry {
     Box::leak(Box::new(runtime::linker::LinkerRegistry::new()))
 }
 
+#[cfg(target_os = "linux")]
+fn game_settings() -> runtime::windowed::Settings {
+    let text = config::load_text();
+    let deadzone = yamlcfg::get(&text, "input.controller_deadzone")
+        .and_then(|percent| percent.parse::<u8>().ok())
+        .filter(|percent| *percent <= 50);
+    let enabled = |path: &str| yamlcfg::get(&text, path).as_deref() == Some("true");
+    runtime::windowed::Settings {
+        close_on_leave: enabled("window.close_on_leave"),
+        shows_frame_rate: enabled("overlay.fps"),
+        stick_deadzone: deadzone.map_or(runtime::gamepads::DEFAULT_STICK_DEADZONE, |percent| {
+            f32::from(percent) / 100.0
+        }),
+    }
+}
+
 /// Opens the window from config.yaml, or none when `runtime.headless` is set.
 #[cfg(target_os = "linux")]
 fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
@@ -391,14 +402,19 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
     )?;
     #[cfg(target_os = "linux")]
     if let Some(window) = &mut window {
+        let policy = yamlcfg::get(&config::load_text(), "performance.gamemode");
+        let game_mode = runtime::game_mode::start(policy.as_deref());
         let session = runtime::windowed::Session {
             elf: &elf,
             asset_path: &asset_path,
             app_params,
+            settings: game_settings(),
             stop_requested: &|| LAUNCH_STOP_REQUESTED.load(std::sync::atomic::Ordering::SeqCst),
             exit: exit_after_guest,
         };
-        exit_after_guest(runtime::windowed::run(&mut guest, window, session))
+        let result = runtime::windowed::run(&mut guest, window, session);
+        drop(game_mode);
+        exit_after_guest(result)
     }
     let result = guest
         .start_headless(&elf, &asset_path, app_params)

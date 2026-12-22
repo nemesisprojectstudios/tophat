@@ -52,6 +52,10 @@ window:
 input:
   raw_mouse: false
   system_cursor: false
+  controller_deadzone: 5
+
+audio:
+  output_device: default
 
 overlay:
   fps: false

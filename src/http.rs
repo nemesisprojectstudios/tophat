@@ -61,6 +61,49 @@ impl Http {
         Ok(text)
     }
 
+    /// POSTs JSON as a signed-in user. The error is the HTTP status and the
+    /// token Roblox wants with the next try, if any.
+    #[cfg(target_os = "linux")]
+    pub fn post_with_cookie(
+        &self,
+        url: &str,
+        body: &str,
+        cookie: &str,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, (Option<u16>, Option<String>)> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(timeout)
+            .redirects(0)
+            .user_agent(USER_AGENT)
+            .build();
+        let mut request = agent
+            .post(url)
+            .set("Content-Type", "application/json")
+            .set("Cookie", cookie);
+        if let Some(token) = token {
+            request = request.set("X-CSRF-Token", token);
+        }
+        let response = request.send_string(body).map_err(|error| match error {
+            ureq::Error::Status(status, response) => (
+                Some(status),
+                response.header("X-CSRF-Token").map(str::to_string),
+            ),
+            ureq::Error::Transport(_) => (None, None),
+        })?;
+        let status = response.status();
+        let mut text = String::new();
+        response
+            .into_reader()
+            .take(1024 * 1024)
+            .read_to_string(&mut text)
+            .map_err(|_| (None, None))?;
+        if status != 200 {
+            return Err((Some(status), None));
+        }
+        Ok(text)
+    }
+
     /// GETs a text as a signed-in user. The error is the HTTP status, if any:
     /// the full one could quote the cookie. Redirects are not followed, because
     /// the cookie must not reach another site.
