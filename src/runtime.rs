@@ -87,6 +87,8 @@ pub mod guest_dl;
 pub mod guest_images;
 #[cfg(unix)]
 pub mod guest_lifecycle;
+#[cfg(target_os = "linux")]
+pub mod input;
 #[allow(dead_code)]
 pub mod jni_ffi;
 #[allow(dead_code)]
@@ -98,6 +100,8 @@ pub mod jni_roblox_graph;
 pub mod jni_runtime;
 #[allow(dead_code)]
 pub mod jni_string;
+#[cfg(target_os = "linux")]
+pub mod jni_text_box;
 #[allow(dead_code)]
 pub mod jnivm;
 pub mod launch;
@@ -107,6 +111,8 @@ pub mod linker;
 pub mod paths;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod startup_bridges;
+#[cfg(target_os = "linux")]
+pub mod text_editor;
 #[cfg(target_os = "linux")]
 pub mod vulkan;
 #[cfg(target_os = "linux")]

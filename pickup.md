@@ -1,6 +1,6 @@
 # Tophat pickup
 
-Checkpoint: Roblox renders its login screen. DNS and certificates were just fixed and need a live test.
+Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keyboard and text input need a live test.
 
 ## Owner decisions
 
@@ -33,10 +33,11 @@ Checkpoint: Roblox renders its login screen. DNS and certificates were just fixe
 18. `src/runtime/vulkan_etc2.rs` emulates ETC2 and EAC textures on GPUs without them. Images are stored uncompressed. A compute shader decodes each upload in a companion command buffer submitted right before Roblox's own, so there is no CPU decoding, copying or waiting, and Roblox's compute state is untouched. Transfer-only queues are hidden, because they cannot run the shader. GPUs with ETC2 use the driver's functions directly.
 19. `src/runtime/bionic_dns.rs` converts `getaddrinfo` results to Bionic's layout, flags and error numbers, as Nightcap does. Before, glibc's layout reached Roblox, which then read no address for any server. Crash-upload hosts do not resolve. Roblox's certificate paths lead to the system's CA bundle (`src/runtime/bionic_path.rs`).
 20. Closing the window logs the frame count, average CPU use and peak RAM.
+21. `src/runtime/input.rs` sends mouse, wheel and keyboard input to Roblox from the main thread, locks the mouse when Roblox asks, and releases held input when the window loses focus. `src/runtime/jni_text_box.rs` queues Roblox's keyboard requests, and `src/runtime/text_editor.rs` edits the focused text box, including selection, word movement and the clipboard. Texts are never logged.
 
 ## Validation of this change
 
-- 262 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
+- 274 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -52,6 +53,7 @@ Checkpoint: Roblox renders its login screen. DNS and certificates were just fixe
 - The main loop makes about 8,000 polls a second and used 14% of a core on the cloud VM, where a bare 100 us sleep loop alone costs 11.5%. Measure it on real hardware.
 - Owner test at `6e2e60d` on Arch Linux with Roblox 2.749.1427: headless `tophat launch` ran 2,361 constructors, reported `APP_STARTED` and `APP_READY` about 3 seconds after launch, found every bridge entry point, ran for 38 seconds and exited with code 0 on Ctrl+C.
 - Owner test at `8987f7d` on Hyprland: the window opened and tiled, Roblox reached `APP_READY` in 3 seconds behind it, and closing it exited with code 0. CPU use was not measured.
+- Input was checked with a stand-in library on X11 through `xdotool`: movement, clicks, wheel, keys, typing, paste, Enter, mouse lock and focus loss. Wayland input is untested, because the headless compositor has no input devices.
 - Vulkan was checked with a stand-in library that clears the window through the adapter, on Mesa's software driver under Weston (Wayland) and Xvfb (X11): colour, X11 resize, close, Ctrl+C and clean teardown. NVIDIA's driver is untested.
 - Owner test at `59e91cc` with Roblox 2.749.1427 on an Intel ADL-N GPU: the login screen rendered through Vulkan with correct textures (that GPU has native ETC2) and exited with code 0. Roblox showed a connection error, which led to item 19. It averaged 7.5 frames per second over 97 seconds; whether that is idle pacing or slowness is unknown.
 - ETC2: 1,200 subresources of random blocks in all ten formats matched Nightcap's CPU decoder exactly (odd sizes, mips, layers, padded rows, secondary and resubmitted command buffers, both copy and submit variants). Vulkan's validation layer reported nothing about the emulation.
@@ -61,13 +63,17 @@ Checkpoint: Roblox renders its login screen. DNS and certificates were just fixe
 1. Confirm the connection error is gone. Test Vulkan and ETC2 on the RTX 2060, and explain the 7.5 frames per second.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
 3. Keep emulated textures compressed as BC7/BC4/BC5 (Nightcap's `etc2_transcode.comp`). Decoded ones take 4 to 8 times the video memory of ETC2; EAC takes 4 times. Measure video memory and upload cost first.
-4. Continue in this order: input, login and web views, joining games, audio, then the remaining Nightcap features.
+4. Draw the focused text box's text and cursor over the game, as Nightcap's `vulkan_text_overlay_compositor.cc` does. Roblox expects Android's text field there and draws nothing while the box is edited.
+5. Continue in this order: login and web views, joining games, audio, then the remaining Nightcap features.
 
 ## Known gaps
 
 - Cookies, the user ID and platform headers are not passed to NativeSettings until login exists.
 - `Vm::set_instance_field_named` stores values per class, not per object. This is only correct for classes with a single live object; fix it before starting games, which allocates parameter objects repeatedly.
-- Roblox is told a keyboard and mouse exist, but no input reaches it yet.
+- Input still missing: touch, gamepads, input-method preview text, camera capture while the right button is held in games (`WindowPointerCaptureOwner::Pump`), and `input.raw_mouse`.
+- The desktop cursor stays visible unless the mouse is locked. Nightcap hides it because Roblox draws its own; decide after the live test.
+- On X11, synthetic wheel clicks and locked movement arrived twice from winit. Check with a real mouse.
+- `NativeTextBoxInfo` relies on the per-class field storage below, so two boxes built before one show request would mix.
 - The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.
 - Copying an ETC2 image to a buffer is skipped with a warning, and ETC2 copies to or from other formats are not translated. Nightcap handles both.
 - The surface update only covers Roblox's home app. Games need `nativeAppBridgeV2UpdateSurfaceGameWithPlatformParams`.

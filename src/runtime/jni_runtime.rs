@@ -234,6 +234,22 @@ impl JniRuntime {
         Ok(vm.new_string_utf(value.as_bytes()).get() as *mut c_void)
     }
 
+    /// A Java string with the exact UTF-16 text, unlike modified UTF-8.
+    pub fn new_string(&self, value: &str) -> Result<*mut c_void, String> {
+        let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        let units: Vec<u16> = value.encode_utf16().collect();
+        Ok(vm.new_string_utf16(&units).get() as *mut c_void)
+    }
+
+    /// Clears a pending exception and returns whether there was one.
+    pub fn take_exception(&self) -> bool {
+        self.shared.vm.lock().is_ok_and(|mut vm| {
+            let pending = vm.has_exception();
+            vm.clear_exception();
+            pending
+        })
+    }
+
     pub fn allocate_object(&self, class_name: &str) -> Result<*mut c_void, String> {
         let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
         let class = vm.class_handle(class_name);
@@ -3297,6 +3313,16 @@ fn dispatch_method(
         return unsafe { handler(env, receiver, args) };
     }
     let Some(return_type) = return_kind(&signature) else {
+        #[cfg(target_os = "linux")]
+        {
+            let command = shared.vm.lock().ok().and_then(|vm| {
+                super::jni_text_box::command(&vm, &name, &signature, receiver as u64, args)
+            });
+            if let Some(command) = command {
+                super::jni_text_box::push(command);
+                return JValue::zero();
+            }
+        }
         let notification = shared.vm.lock().ok().and_then(|vm| {
             super::jni_roblox::notification(&vm, &name, &signature, receiver as u64, args)
         });
@@ -3342,6 +3368,11 @@ fn dispatch_new_object(
             Err(_) => return std::ptr::null_mut(),
         }
     };
+    #[cfg(target_os = "linux")]
+    if let (Some((_, signature)), Ok(mut vm)) = (method_info(shared, method), shared.vm.lock()) {
+        let object = JObjectHandle::from_raw(object as u64);
+        super::jni_text_box::constructed(&mut vm, object, &signature, args);
+    }
     if let Some(handler) = method_handler(shared, method, false) {
         unsafe {
             handler(env, object, args);

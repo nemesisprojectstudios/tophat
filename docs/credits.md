@@ -49,6 +49,7 @@ dependency tree:
 | Bionic runtime adapters | Rust C ABI shims in `src/runtime/`; only the system C ABI is delegated to the host libc |
 | Vulkan loader adapter | `src/runtime/vulkan.rs`, using `ash` for its types; the host `libvulkan.so.1` is opened at run time |
 | ETC2/EAC texture emulation | `src/runtime/vulkan_etc2.rs`; the GLSL shader in `src/runtime/shaders/` is ported from Nightcap and committed with its compiled SPIR-V |
+| SDL3 input, utf8proc | `winit` events, `arboard` for the clipboard and `unicode-segmentation` for characters and words |
 | EGL/GLES/OpenSL ES | fail-closed Rust stubs until a real backend is composed; no native graphics/audio dependency |
 
 All crates are pure Rust (flate2 uses the `rust_backend` miniz_oxide

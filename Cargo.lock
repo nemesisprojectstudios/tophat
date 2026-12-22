@@ -3140,6 +3140,7 @@ dependencies = [
 name = "tophat"
 version = "0.0.1"
 dependencies = [
+ "arboard",
  "ash",
  "crc32fast",
  "eframe",
@@ -3158,6 +3159,7 @@ dependencies = [
  "sha2",
  "softbuffer",
  "subtle",
+ "unicode-segmentation",
  "ureq",
  "url",
  "winit",
