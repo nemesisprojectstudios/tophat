@@ -666,10 +666,11 @@ pub fn ensure_start_app_params(
         .ok()
         .and_then(|value| value.parse::<i32>().ok())
         .unwrap_or(0);
+    let account = super::jni_roblox::account();
     let strings = [
         ("appStarterPlace", "rbxasset://places/Mobile.rbxl"),
         ("appStarterScript", "LuaAppStarterScript"),
-        ("username", ""),
+        ("username", account.1.as_str()),
         ("selectedTheme", theme.as_str()),
         ("appParams", app_params),
         ("appParamsJson", app_params),
@@ -715,7 +716,7 @@ pub fn ensure_start_app_params(
     }
 
     for (field, value) in [
-        ("appUserId", FieldValue::Long(0)),
+        ("appUserId", FieldValue::Long(account.0)),
         ("isUnder13", FieldValue::Boolean(false)),
         ("membershipType", FieldValue::Int(membership_type)),
         ("width", FieldValue::Int(window.width)),

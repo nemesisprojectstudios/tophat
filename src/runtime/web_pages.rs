@@ -17,8 +17,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::games;
 use super::jni_ffi::JniEnv;
 use super::jni_runtime::JniRuntime;
+use super::launch::RobloxExperienceLaunchRequest;
+use super::launch_uri::parse_roblox_webview_launch_game;
 use super::web_window::{self, Command, Event, Page};
 use crate::logger::{info, warn};
 
@@ -84,8 +87,6 @@ struct State {
     outcomes: Vec<Outcome>,
     /// The page to close, and when, unless Roblox does it first.
     solved: Option<(u64, Instant)>,
-    /// The signed-in session, only ever kept in memory.
-    session: Option<String>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -93,7 +94,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     last_id: 0,
     outcomes: Vec::new(),
     solved: None,
-    session: None,
 });
 static WAITING: AtomicBool = AtomicBool::new(false);
 
@@ -267,7 +267,7 @@ pub fn open(request: Request, source: Source) {
         visible: request.visible || is_challenge,
         domain_as_title: request.domain_as_title,
         user_agent: user_agent(&version),
-        cookie: state.session.clone(),
+        cookie: super::session::current(),
     };
     let started = start_window(page).and_then(|(commands, child)| {
         let events = commands.try_clone()?;
@@ -346,23 +346,6 @@ pub fn titled(address: &str, title: &str) -> Request {
         title: title.to_string(),
         visible: true,
         domain_as_title: false,
-    }
-}
-
-/// Keeps the session Roblox stores, so its pages open signed in.
-pub fn store_cookie(cookie: &str) {
-    const NAME: &str = ".ROBLOSECURITY=";
-    let Some(start) = cookie.find(NAME) else {
-        return;
-    };
-    let value = &cookie[start + NAME.len()..];
-    let value = value.split(';').next().unwrap_or_default().trim();
-    let is_safe = value.len() <= 16 * 1024
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b',' | b'\\'));
-    if is_safe {
-        state().session = (!value.is_empty()).then(|| value.to_string());
     }
 }
 
@@ -481,6 +464,13 @@ pub fn serve(now: Instant) {
                 };
                 // A page that was replaced has nothing more to say.
                 let Some(source) = source else { continue };
+                let mut launch = RobloxExperienceLaunchRequest::default();
+                if parse_roblox_webview_launch_game(&message, None, &mut launch).is_ok() {
+                    info("A web page asked to join a game");
+                    games::request(launch);
+                    close();
+                    continue;
+                }
                 entries.deliver(&message);
                 if is_solved(&message) {
                     info("Web page: verification solved");

@@ -3,8 +3,8 @@
 //! NativeSettings, storage and app-bridge calls that Roblox expects around its
 //! global initialization, in the order of Nightcap's engine startup.
 //!
-//! Paths are passed as Android paths, which the libc shims translate. The user
-//! ID, account cookies and advertising headers are left out until login exists.
+//! Paths are passed as Android paths, which the libc shims translate. Advertising
+//! headers are left out.
 
 use std::ffi::c_void;
 
@@ -87,11 +87,14 @@ pub fn apply_native_settings(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), 
     )?;
     set("nativeSetPreferencesFile", &["prefs"])?;
     set("nativeInitFastLog", &[])?;
-    if let Some(cookie) = super::browser_tracker::cookie() {
+    if let Some(cookies) = super::session::startup_cookies() {
         set(
             "nativeSetMultipleCookies",
-            &["https://www.roblox.com/", cookie],
+            &["https://www.roblox.com/", &cookies],
         )?;
+    }
+    if let Some(account) = super::session::account() {
+        set("nativeSetUserId", &[&account.id.to_string()])?;
     }
     Ok(())
 }
@@ -130,6 +133,13 @@ pub fn before_global_init(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), Str
 /// Runs right before `nativeAppBridgeAppStart`.
 pub fn before_app_start(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
     super::message_bus::install(guest, elf)?;
+    let getter = format!("{SETTINGS_PREFIX}nativeGetCookiesForDomain");
+    if let Some(address) = guest.entry_point(elf, &getter)? {
+        super::session::connect(super::session::EngineCookies {
+            jni: guest.jni().clone(),
+            get: unsafe { std::mem::transmute::<u64, super::session::CookieGetter>(address) },
+        });
+    }
     let not_first_install = std::ptr::null_mut::<c_void>();
     guest.call_if_present(
         elf,

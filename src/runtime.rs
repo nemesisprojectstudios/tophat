@@ -80,6 +80,8 @@ pub mod elf_mapper;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod errno;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod games;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod graphics_stub;
@@ -115,6 +117,8 @@ pub mod linker;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod message_bus;
 pub mod paths;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod session;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod startup_bridges;
 #[cfg(target_os = "linux")]

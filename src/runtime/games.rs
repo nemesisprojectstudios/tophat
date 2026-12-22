@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Joining and leaving games, ported from Nightcap's
+//! roblox_experience_composition.cc, roblox_fresh_game_launch_controller.cc and
+//! roblox_game_session_native_adapter.cc.
+//!
+//! Roblox's app asks for a game over its message bus, and the launcher starts
+//! it, as the Android app does. Joining and leaving need the main thread to keep
+//! serving Roblox's messages, so both run on a thread of their own.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+use super::guest::GuestLibrary;
+use super::jni_ffi::JniEnv;
+use super::jni_runtime::JniRuntime;
+use super::jnivm::FieldValue;
+use super::launch::{parse_roblox_experience_launch_json, RobloxExperienceLaunchRequest};
+use crate::elfid::ElfFile;
+use crate::logger::{info, warn};
+
+// Roblox's own threads need this much for their thread-local data alone.
+const STACK: usize = 64 * 1024 * 1024;
+const PARAMS_CLASS: &str = "com/roblox/engine/jni/autovalue/AutoValue_StartGameParams";
+const ACTIVITY_CLASS: &str = "com/roblox/client/startup/MainGameActivity";
+
+type Env = *mut JniEnv;
+type Object = *mut c_void;
+
+static REQUESTED: Mutex<Option<RobloxExperienceLaunchRequest>> = Mutex::new(None);
+/// A link Tophat was started with, waiting for a signed-in user.
+static LINKED: Mutex<Option<RobloxExperienceLaunchRequest>> = Mutex::new(None);
+static LAST_FROM_BUS: Mutex<String> = Mutex::new(String::new());
+/// Set when a request arrives or Roblox is back in its app.
+static NEWS: AtomicBool = AtomicBool::new(false);
+static RETURNED: AtomicBool = AtomicBool::new(false);
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Asks for a game. A newer request replaces one that has not started.
+pub fn request(request: RobloxExperienceLaunchRequest) {
+    *lock(&REQUESTED) = Some(request);
+    NEWS.store(true, Ordering::Release);
+}
+
+/// Asks for a game once somebody is signed in.
+pub fn request_when_signed_in(request: RobloxExperienceLaunchRequest) {
+    *lock(&LINKED) = Some(request);
+    NEWS.store(true, Ordering::Release);
+}
+
+pub fn request_from_bus(json: &str) {
+    let mut launch = RobloxExperienceLaunchRequest::default();
+    let status = parse_roblox_experience_launch_json(json, &mut launch);
+    if !status.is_ok() {
+        warn(&format!("Cannot join a game: {}", status.message()));
+        return;
+    }
+    *lock(&LAST_FROM_BUS) = launch.canonical_json.clone();
+    request(launch);
+}
+
+/// Picks up a request Roblox made while it was still leaving a game.
+fn request_missed() {
+    let Some(json) = super::message_bus::last_launch() else {
+        return;
+    };
+    let mut launch = RobloxExperienceLaunchRequest::default();
+    if parse_roblox_experience_launch_json(&json, &mut launch).is_ok()
+        && launch.canonical_json != *lock(&LAST_FROM_BUS)
+    {
+        request_from_bus(&json);
+    }
+}
+
+fn request_linked() {
+    let mut linked = lock(&LINKED);
+    if linked.is_none() {
+        return;
+    }
+    if super::session::known_account().is_none() {
+        NEWS.store(true, Ordering::Release);
+        return;
+    }
+    if let Some(launch) = linked.take() {
+        request(launch);
+    }
+}
+
+/// Roblox left the game by itself and shows its app again.
+pub fn returned_to_app() {
+    RETURNED.store(true, Ordering::Release);
+    NEWS.store(true, Ordering::Release);
+}
+
+/// How the game is joined, as numbered by the Android app.
+fn join_type(request: &RobloxExperienceLaunchRequest) -> i32 {
+    if request.conversation_id > 0 {
+        6
+    } else if request.user_id > 0 {
+        1
+    } else if !request.access_code.is_empty() || !request.link_code.is_empty() {
+        2
+    } else if !request.game_instance_id.is_empty() {
+        3
+    } else if !request.reserved_server_access_code.is_empty() {
+        8
+    } else {
+        0
+    }
+}
+
+struct Calls {
+    jni: JniRuntime,
+    class: Object,
+    asset_path: String,
+    set_background: unsafe extern "C" fn(Env, Object, u8, Object),
+    start: unsafe extern "C" fn(Env, Object, Object) -> i32,
+    update_surface: unsafe extern "C" fn(Env, Object, Object, Object, Object),
+    pause: unsafe extern "C" fn(Env, Object),
+    leave: unsafe extern "C" fn(Env, Object),
+}
+
+// The Java objects are never freed, and each call attaches its own thread.
+unsafe impl Send for Calls {}
+unsafe impl Sync for Calls {}
+
+impl Calls {
+    fn find(
+        guest: &GuestLibrary,
+        elf: &ElfFile,
+        asset_path: &str,
+    ) -> Result<Option<Calls>, String> {
+        const PREFIX: &str = "Java_com_roblox_engine_jni_NativeGLInterface_";
+        macro_rules! entry {
+            ($name:literal) => {{
+                match guest.entry_point(elf, &format!("{PREFIX}{}", $name))? {
+                    Some(address) => address,
+                    None => {
+                        warn(&format!("Roblox does not export {}; no games", $name));
+                        return Ok(None);
+                    }
+                }
+            }};
+        }
+        type SetBackground = unsafe extern "C" fn(Env, Object, u8, Object);
+        type Start = unsafe extern "C" fn(Env, Object, Object) -> i32;
+        type Update = unsafe extern "C" fn(Env, Object, Object, Object, Object);
+        type Simple = unsafe extern "C" fn(Env, Object);
+        let set_background = entry!("setTaskSchedulerBackgroundMode");
+        let start = entry!("nativeAppBridgeV2StartGameWithParam");
+        let update = entry!("nativeAppBridgeV2UpdateSurfaceGameWithPlatformParams");
+        let pause = entry!("nativeAppBridgeV2PauseGame");
+        let leave = entry!("nativeAppBridgeV2LeaveGame");
+        Ok(Some(unsafe {
+            Calls {
+                jni: guest.jni().clone(),
+                class: guest.class("com/roblox/engine/jni/NativeGLInterface")?,
+                asset_path: asset_path.to_string(),
+                set_background: std::mem::transmute::<u64, SetBackground>(set_background),
+                start: std::mem::transmute::<u64, Start>(start),
+                update_surface: std::mem::transmute::<u64, Update>(update),
+                pause: std::mem::transmute::<u64, Simple>(pause),
+                leave: std::mem::transmute::<u64, Simple>(leave),
+            }
+        }))
+    }
+
+    fn check(&self, action: &str) -> Result<(), String> {
+        if self.jni.take_exception() {
+            return Err(format!("Roblox raised an exception while {action}"));
+        }
+        Ok(())
+    }
+
+    fn params(&self, request: &RobloxExperienceLaunchRequest) -> Result<Object, String> {
+        let jni = &self.jni;
+        let params = jni.allocate_object(PARAMS_CLASS)?;
+        let account = super::jni_roblox::account();
+        let object = |object: Object| FieldValue::Object(object as u64);
+        let activity = object(jni.singleton_object(ACTIVITY_CLASS)?);
+        let mut fields = vec![
+            (
+                "surface",
+                object(jni.singleton_object("android/view/Surface")?),
+            ),
+            (
+                "platformParams",
+                object(jni.platform_params(&self.asset_path, false)?),
+            ),
+            ("deviceParams", FieldValue::Object(0)),
+            ("vrContext", activity),
+            ("placeId", FieldValue::Long(request.place_id)),
+            ("userId", FieldValue::Long(request.user_id)),
+            ("conversationId", FieldValue::Long(request.conversation_id)),
+            (
+                "referredByPlayerId",
+                FieldValue::Long(request.referred_by_player_id),
+            ),
+            ("joinRequestType", FieldValue::Int(join_type(request))),
+            ("isUnder13", FieldValue::Boolean(false)),
+        ];
+        for (name, text) in [
+            ("username", &account.1),
+            ("accessCode", &request.access_code),
+            ("callId", &request.call_id),
+            ("linkCode", &request.link_code),
+            (
+                "reservedServerAccessCode",
+                &request.reserved_server_access_code,
+            ),
+            ("gameId", &request.game_instance_id),
+            ("referralPage", &request.referral_page),
+            ("launchData", &request.launch_data),
+            ("gameJoinContext", &request.game_join_context),
+            ("eventId", &request.event_id),
+            ("joinAttemptId", &request.join_attempt_id),
+            ("joinAttemptOrigin", &request.join_attempt_origin),
+            ("isoContext", &request.iso_context),
+            ("gameIdToExclude", &request.game_id_to_exclude),
+        ] {
+            fields.push((name, object(jni.new_string(text)?)));
+        }
+        for (name, value) in fields {
+            jni.set_field(params, PARAMS_CLASS, name, value)?;
+        }
+        Ok(params)
+    }
+
+    fn join(&self, request: &RobloxExperienceLaunchRequest) -> Result<(), String> {
+        let env = self.jni.attach_current_thread()?;
+        let params = self.params(request)?;
+        let reason = self.jni.new_string("ES.onSurfaceCreated")?;
+        unsafe { (self.set_background)(env, self.class, 0, reason) };
+        self.check("coming to the foreground")?;
+        let result = unsafe { (self.start)(env, self.class, params) };
+        info(&format!("Roblox started the game (result {result})"));
+        self.check("joining a game")
+    }
+
+    fn resize(&self) -> Result<(), String> {
+        let env = self.jni.attach_current_thread()?;
+        let surface = self.jni.singleton_object("android/view/Surface")?;
+        let platform = self.jni.platform_params(&self.asset_path, false)?;
+        let activity = self.jni.singleton_object(ACTIVITY_CLASS)?;
+        unsafe { (self.update_surface)(env, self.class, surface, platform, activity) };
+        self.check("resizing the game")
+    }
+
+    fn leave(&self, pause: bool) -> Result<(), String> {
+        let env = self.jni.attach_current_thread()?;
+        if pause {
+            unsafe { (self.pause)(env, self.class) };
+            self.check("pausing a game")?;
+        }
+        unsafe { (self.leave)(env, self.class) };
+        self.check("leaving a game")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Task {
+    Join,
+    Leave,
+}
+
+enum State {
+    App,
+    Working(Task, JoinHandle<Result<(), String>>),
+    Playing,
+}
+
+pub struct Games {
+    calls: Option<Arc<Calls>>,
+    state: State,
+    /// The game being joined or played.
+    active: String,
+    resized: bool,
+}
+
+impl Games {
+    pub fn new(guest: &GuestLibrary, elf: &ElfFile, asset_path: &str) -> Result<Games, String> {
+        Ok(Games {
+            calls: Calls::find(guest, elf, asset_path)?.map(Arc::new),
+            state: State::App,
+            active: String::new(),
+            resized: false,
+        })
+    }
+
+    pub fn is_playing(&self) -> bool {
+        matches!(self.state, State::Playing)
+    }
+
+    fn start(
+        &mut self,
+        task: Task,
+        work: impl FnOnce(&Calls) -> Result<(), String> + Send + 'static,
+    ) {
+        let Some(calls) = self.calls.clone() else {
+            return;
+        };
+        let started = std::thread::Builder::new()
+            .name("roblox-game".to_string())
+            .stack_size(STACK)
+            .spawn(move || work(&calls));
+        match started {
+            Ok(thread) => self.state = State::Working(task, thread),
+            Err(error) => warn(&format!("Cannot start the game thread: {error}")),
+        }
+    }
+
+    /// Tells a running game about the window's new size. Returns false if the
+    /// size is the app's to handle.
+    pub fn resize(&mut self) -> Result<bool, String> {
+        match (&self.state, &self.calls) {
+            (State::App, _) | (_, None) => Ok(false),
+            (State::Working(..), _) => {
+                self.resized = true;
+                Ok(true)
+            }
+            (State::Playing, Some(calls)) => {
+                self.resized = true;
+                calls.resize().map(|()| true)
+            }
+        }
+    }
+
+    /// Moves between Roblox's app and its games, on the main thread. Returns
+    /// true once the app is back and may have missed a resize.
+    pub fn serve(&mut self) -> Result<bool, String> {
+        let is_done = match &self.state {
+            State::Working(_, thread) if !thread.is_finished() => return Ok(false),
+            State::Working(..) => true,
+            _ => false,
+        };
+        if !is_done && !NEWS.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        if is_done {
+            let State::Working(task, thread) = std::mem::replace(&mut self.state, State::App)
+            else {
+                unreachable!("checked above");
+            };
+            let result = thread
+                .join()
+                .unwrap_or_else(|_| Err("the game thread panicked".to_string()));
+            match (task, result) {
+                (Task::Join, Ok(())) => {
+                    self.state = State::Playing;
+                    if std::mem::take(&mut self.resized) {
+                        self.resize()?;
+                    }
+                }
+                (_, Ok(())) => self.active.clear(),
+                (_, Err(error)) => {
+                    warn(&format!("The game could not be joined or left: {error}"));
+                    self.active.clear();
+                }
+            }
+        }
+        NEWS.store(false, Ordering::Release);
+        if RETURNED.swap(false, Ordering::AcqRel) && self.is_playing() {
+            info("Left the game");
+            self.state = State::App;
+            self.active.clear();
+            let app_missed_resize = std::mem::take(&mut self.resized);
+            request_missed();
+            if app_missed_resize {
+                // The app gets its size before another game starts.
+                NEWS.store(true, Ordering::Release);
+                return Ok(true);
+            }
+        }
+        request_linked();
+        let Some(next) = lock(&REQUESTED).take() else {
+            return Ok(false);
+        };
+        if self.calls.is_none() || next.canonical_json == self.active {
+            return Ok(false);
+        }
+        if self.is_playing() {
+            info("Leaving the game for another one");
+            // It is taken again once the game is left.
+            lock(&REQUESTED).get_or_insert(next);
+            NEWS.store(true, Ordering::Release);
+            self.start(Task::Leave, |calls| calls.leave(false));
+            return Ok(false);
+        }
+        info(&format!("Joining place {}", next.place_id));
+        self.active = next.canonical_json.clone();
+        self.start(Task::Join, move |calls| calls.join(&next));
+        Ok(false)
+    }
+
+    /// Leaves the game before Roblox is stopped. `turn` keeps the main thread
+    /// serving Roblox meanwhile.
+    pub fn stop(&mut self, mut turn: impl FnMut()) {
+        if self.is_playing() {
+            info("Leaving the game");
+            self.start(Task::Leave, |calls| calls.leave(true));
+        }
+        let state = std::mem::replace(&mut self.state, State::App);
+        if let State::Working(_, thread) = state {
+            while !thread.is_finished() {
+                turn();
+            }
+            if let Ok(Err(error)) = thread.join() {
+                warn(&error);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_join_type_follows_the_most_specific_field() {
+        let mut request = RobloxExperienceLaunchRequest::default();
+        assert_eq!(join_type(&request), 0);
+        request.reserved_server_access_code = "r".to_string();
+        assert_eq!(join_type(&request), 8);
+        request.game_instance_id = "g".to_string();
+        assert_eq!(join_type(&request), 3);
+        request.link_code = "l".to_string();
+        assert_eq!(join_type(&request), 2);
+        request.user_id = 1;
+        assert_eq!(join_type(&request), 1);
+        request.conversation_id = 1;
+        assert_eq!(join_type(&request), 6);
+    }
+}

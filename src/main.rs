@@ -208,32 +208,32 @@ fn is_headless(config: &str) -> bool {
 
 fn cmd_launch(args: &[String]) -> Result<(), String> {
     let uri = args.first().map(String::as_str).unwrap_or("");
-    let app_params = if uri.is_empty() {
+    if uri.is_empty() {
         info("Launch requested: home screen (no URI)");
-        home_app_params().to_string()
-    } else {
-        let data = gamejoin::get_join_data(uri);
-        info(&format!(
-            "Launch URI parsed: type {:?}, place {:?}, job {:?}, access code {:?}",
-            data.join_type, data.place_id, data.job_id, data.access_code
-        ));
-        match gamejoin::build_experience_uri(&data) {
-            Some(experience) => {
-                info(&format!("Experience URI: {experience}"));
-                let mut request = runtime::launch::RobloxExperienceLaunchRequest::default();
-                let status = runtime::launch_uri::parse_roblox_launch_uri(uri, None, &mut request);
-                if !status.is_ok() {
-                    return Err(format!("{} [{:?}]", status.message(), status.code()));
-                }
-                request.canonical_json
-            }
-            None => {
-                info("No joinable experience in this URI; opening home");
-                home_app_params().to_string()
-            }
-        }
-    };
-    launch_active_payload(&app_params)
+        return launch_active_payload(home_app_params());
+    }
+    let data = gamejoin::get_join_data(uri);
+    // Job IDs and access codes let others in, so they stay out of the log.
+    info(&format!(
+        "Launch URI parsed: type {:?}, place {:?}",
+        data.join_type, data.place_id
+    ));
+    if gamejoin::build_experience_uri(&data).is_none() {
+        info("No joinable experience in this URI; opening home");
+        return launch_active_payload(home_app_params());
+    }
+    let mut request = runtime::launch::RobloxExperienceLaunchRequest::default();
+    let status = runtime::launch_uri::parse_roblox_launch_uri(uri, None, &mut request);
+    if !status.is_ok() {
+        return Err(format!("{} [{:?}]", status.message(), status.code()));
+    }
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    if !is_headless(&config::load_text()) {
+        info("The game opens once you are signed in");
+        runtime::games::request_when_signed_in(request);
+        return launch_active_payload(home_app_params());
+    }
+    launch_active_payload(&request.canonical_json)
 }
 
 #[cfg(unix)]
@@ -363,7 +363,7 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     std::thread::spawn(|| {
         runtime::client_settings::current();
-        runtime::browser_tracker::cookie();
+        runtime::session::startup_cookies();
     });
     #[cfg(target_os = "linux")]
     let mut window = open_game_window()?;

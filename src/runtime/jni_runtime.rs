@@ -284,15 +284,15 @@ impl JniRuntime {
         }
     }
 
-    pub fn set_int_field(
+    pub fn set_field(
         &self,
         object: *mut c_void,
         class_name: &str,
         name: &str,
-        value: i32,
+        value: FieldValue,
     ) -> Result<(), String> {
         let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
-        vm.set_instance_field_named(object as u64, class_name, name, FieldValue::Int(value))
+        vm.set_instance_field_named(object as u64, class_name, name, value)
             .map_err(|code| format!("cannot set {class_name}.{name}: {code}"))
     }
 
@@ -3370,6 +3370,14 @@ fn dispatch_method(
         return unsafe { handler(env, receiver, args) };
     }
     let Some(return_type) = return_kind(&signature) else {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        if matches!(
+            name.as_str(),
+            "gameDidLeave" | "gameActivity_onLuaAppDidReturn"
+        ) {
+            super::games::returned_to_app();
+            return JValue::zero();
+        }
         #[cfg(target_os = "linux")]
         {
             let command = shared.vm.lock().ok().and_then(|vm| {
@@ -3387,7 +3395,10 @@ fn dispatch_method(
             let size = data.len();
             crate::logger::info(&format!("Roblox notification: {kind} ({size} bytes)"));
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-            super::web_pages::notified(&kind, &data);
+            {
+                super::web_pages::notified(&kind, &data);
+                super::session::notified(&kind);
+            }
             return JValue::zero();
         }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

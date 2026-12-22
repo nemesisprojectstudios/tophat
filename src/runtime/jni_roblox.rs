@@ -243,6 +243,15 @@ fn resolved_dark_theme() -> bool {
         != Some("Light")
 }
 
+/// The signed-in user's ID, name and display name, or a guest's.
+pub(super) fn account() -> (i64, String, String) {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    if let Some(account) = super::session::known_account() {
+        return (account.id, account.name, account.display_name);
+    }
+    Default::default()
+}
+
 /// Names a Roblox app-bridge or data-model notification. The payload can hold
 /// account data, so callers must only log its size.
 pub fn notification(
@@ -322,6 +331,13 @@ pub fn method_result_with_args(
             return native_helper_result(vm, receiver);
         }
         if result == "Ljava/lang/String;" {
+            let account = account();
+            match name {
+                "getUsername" | "getLastLoggedInUser" => return string_result(vm, &account.1),
+                "getDisplayName" | "getAlternateName" => return string_result(vm, &account.2),
+                "getLastLoggedInUserId" => return string_result(vm, &account.0.to_string()),
+                _ => {}
+            }
             if name == "getAppVersion" {
                 let value = std::env::var("MOCKTAIL_ROBLOX_VERSION")
                     .unwrap_or_else(|_| "unknown".to_string());
@@ -352,9 +368,7 @@ pub fn method_result_with_args(
                     "/data/user/0/com.roblox.client/files"
                 }
                 "getString" | "optString" | "getProperty" | "getText" | "getCurrentText"
-                | "getPlaceholder" | "getHint" | "getLastRaw" | "getUsername"
-                | "getDisplayName" | "getAlternateName" | "getLastLoggedInUser" => "",
-                "getLastLoggedInUserId" => "0",
+                | "getPlaceholder" | "getHint" | "getLastRaw" => "",
                 "getPlatformName" => "Android",
                 "getFilesDir" => "/data/user/0/com.roblox.client/files",
                 "getPublicIPv4Addresseses" => "127.0.0.1",
@@ -393,6 +407,7 @@ pub fn method_result_with_args(
         ("getOutputSampleRate", "I") => Some(FieldValue::Int(48000)),
         ("getOutputBlockSize", "I") => Some(FieldValue::Int(512)),
         ("getRotation" | "getInt" | "getMode", "I") => Some(FieldValue::Int(0)),
+        ("getUserId", "J") => Some(FieldValue::Long(account().0)),
         ("currentTimeMillis", "J") => Some(FieldValue::Long(current_time_millis())),
         ("nanoTime", "J") => Some(FieldValue::Long(nano_time())),
         (

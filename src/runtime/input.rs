@@ -14,6 +14,9 @@ use super::text_editor::{Change, Clipboard, EditKey, TextBox, TextEditor};
 use crate::elfid::ElfFile;
 use crate::logger::warn;
 
+const RIGHT_BUTTON: i32 = 1;
+// A camera drag ends a little late, so its last movement still counts.
+const DRAG_RELEASE: Duration = Duration::from_millis(50);
 // Roblox only answers whether it wants the mouse locked when asked.
 const LOCK_INTERVAL: Duration = Duration::from_millis(4);
 // Roblox moves the box while it animates or scrolls, also without telling.
@@ -232,10 +235,20 @@ impl Clipboard for SystemClipboard {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Held,
+    Released(Instant),
+}
+
 pub struct Input<R> {
     roblox: R,
     clipboard: Box<dyn Clipboard>,
     focused: bool,
+    playing: bool,
+    /// Turning the camera with the right button held.
+    dragging: Option<Drag>,
+    wants_lock: bool,
     locked: bool,
     lock_checked: Instant,
     position: Option<(f32, f32)>,
@@ -255,6 +268,9 @@ impl<R: Roblox> Input<R> {
             roblox,
             clipboard: Box::new(SystemClipboard(None)),
             focused,
+            playing: false,
+            dragging: None,
+            wants_lock: false,
             locked: false,
             lock_checked: Instant::now(),
             position: None,
@@ -297,9 +313,19 @@ impl<R: Roblox> Input<R> {
     pub fn update_lock(&mut self, now: Instant) -> bool {
         if now.duration_since(self.lock_checked) >= LOCK_INTERVAL {
             self.lock_checked = now;
-            self.locked = self.focused && self.roblox.wants_mouse_locked();
+            self.wants_lock = self.roblox.wants_mouse_locked();
         }
+        if matches!(self.dragging, Some(Drag::Released(at)) if now.duration_since(at) >= DRAG_RELEASE)
+        {
+            self.dragging = None;
+        }
+        let drags = self.dragging.is_some() && self.playing && self.editor.is_none();
+        self.locked = self.focused && (self.wants_lock || drags);
         self.locked
+    }
+
+    pub fn set_playing(&mut self, playing: bool) {
+        self.playing = playing;
     }
 
     pub fn apply_text_commands(&mut self) {
@@ -327,6 +353,7 @@ impl<R: Roblox> Input<R> {
                 self.focused = focused;
                 if !focused {
                     self.locked = false;
+                    self.dragging = None;
                     self.release_held();
                 }
             }
@@ -352,6 +379,13 @@ impl<R: Roblox> Input<R> {
                         self.buttons.swap_remove(index);
                     }
                     _ => return,
+                }
+                if button == RIGHT_BUTTON {
+                    self.dragging = match (pressed, self.locked) {
+                        (true, _) => Some(Drag::Held),
+                        (false, true) => Some(Drag::Released(Instant::now())),
+                        (false, false) => None,
+                    };
                 }
                 let position = self.position.unwrap_or_default();
                 self.roblox.mouse_button(position, pressed, button);
@@ -738,6 +772,22 @@ mod tests {
         assert_eq!(take(&mut input), ["move (5.0, 6.0) (-3.0, 2.0)"]);
         input.handle(InputEvent::Focus(false));
         assert!(!input.locked);
+    }
+
+    #[test]
+    fn turning_the_camera_locks_the_mouse_only_in_a_game() {
+        let mut input = input();
+        let button = |pressed| InputEvent::Button {
+            button: RIGHT_BUTTON,
+            pressed,
+        };
+        input.handle(button(true));
+        assert!(!input.update_lock(Instant::now()));
+        input.set_playing(true);
+        assert!(input.update_lock(Instant::now()));
+        input.handle(button(false));
+        assert!(input.update_lock(Instant::now()));
+        assert!(!input.update_lock(Instant::now() + DRAG_RELEASE));
     }
 
     #[test]

@@ -61,6 +61,37 @@ impl Http {
         Ok(text)
     }
 
+    /// GETs a text as a signed-in user. The error is the HTTP status, if any:
+    /// the full one could quote the cookie. Redirects are not followed, because
+    /// the cookie must not reach another site.
+    #[cfg(target_os = "linux")]
+    pub fn get_with_cookie(
+        &self,
+        url: &str,
+        cookie: &str,
+        timeout: Duration,
+    ) -> Result<String, Option<u16>> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(timeout)
+            .redirects(0)
+            .user_agent(USER_AGENT)
+            .build();
+        let response = agent
+            .get(url)
+            .set("Accept", "application/json")
+            .set("Cookie", cookie)
+            .call()
+            .map_err(|e| Self::status_of(&e))?;
+        let status = response.status();
+        let mut text = String::new();
+        response
+            .into_reader()
+            .take(1024 * 1024)
+            .read_to_string(&mut text)
+            .map_err(|_| None)?;
+        (status == 200).then_some(text).ok_or(Some(status))
+    }
+
     /// POSTs a JSON text and returns the cookies the server sets.
     #[cfg(target_os = "linux")]
     pub fn post_for_cookies(
