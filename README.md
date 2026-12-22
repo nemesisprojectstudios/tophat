@@ -34,6 +34,7 @@ src/
   settings.rs  table of all settings and the files they live in
   roblox_settings.rs  editor for Roblox's own settings file (from Ruststrap)
   desktop.rs          app menu entry and Roblox links
+  runtime/store.rs    buying Robux in the browser
   history.rs          servers played on last
   flags.rs            fast flag import, checks and other launchers' files
   profiles.rs         saved sets of fast flags and settings

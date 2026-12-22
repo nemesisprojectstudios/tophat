@@ -11,6 +11,39 @@ use md5::{Digest, Md5};
 
 pub const USER_AGENT: &str = concat!("Tophat/", env!("CARGO_PKG_VERSION"));
 
+/// The host and port of an HTTP proxy, from `host:port`.
+pub fn parse_proxy(text: &str) -> Option<(String, u16)> {
+    let text = text.trim();
+    let text = text.strip_prefix("http://").unwrap_or(text);
+    let (host, port) = text.trim_end_matches('/').rsplit_once(':')?;
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-._[]:".contains(c);
+    let port = port.parse().ok().filter(|port| *port != 0)?;
+    (!host.is_empty() && host.chars().all(is_plain)).then(|| (host.to_string(), port))
+}
+
+/// The proxy from config.yaml. Read once, so a change needs a restart.
+pub fn proxy() -> Option<&'static (String, u16)> {
+    static PROXY: std::sync::OnceLock<Option<(String, u16)>> = std::sync::OnceLock::new();
+    let read = || {
+        let value = crate::yamlcfg::get(&crate::config::load_text(), "network.proxy")?;
+        let proxy = parse_proxy(&value);
+        if proxy.is_none() && !value.is_empty() {
+            logger::warn("network.proxy is not host:port; connecting without a proxy");
+        }
+        proxy
+    };
+    PROXY.get_or_init(read).as_ref()
+}
+
+fn agent_builder() -> ureq::AgentBuilder {
+    let builder = ureq::AgentBuilder::new().user_agent(USER_AGENT);
+    let address = proxy().map(|(host, port)| format!("http://{host}:{port}"));
+    match address.map(ureq::Proxy::new) {
+        Some(Ok(proxy)) => builder.proxy(proxy),
+        _ => builder,
+    }
+}
+
 pub struct Http {
     agent: ureq::Agent,
 }
@@ -32,9 +65,8 @@ impl Http {
 
     pub fn new() -> Http {
         Http {
-            agent: ureq::AgentBuilder::new()
+            agent: agent_builder()
                 .timeout_connect(Duration::from_secs(15))
-                .user_agent(USER_AGENT)
                 .build(),
         }
     }
@@ -72,11 +104,7 @@ impl Http {
         token: Option<&str>,
         timeout: Duration,
     ) -> Result<String, (Option<u16>, Option<String>)> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(timeout)
-            .redirects(0)
-            .user_agent(USER_AGENT)
-            .build();
+        let agent = agent_builder().timeout(timeout).redirects(0).build();
         let mut request = agent
             .post(url)
             .set("Content-Type", "application/json")
@@ -114,11 +142,7 @@ impl Http {
         cookie: &str,
         timeout: Duration,
     ) -> Result<String, Option<u16>> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(timeout)
-            .redirects(0)
-            .user_agent(USER_AGENT)
-            .build();
+        let agent = agent_builder().timeout(timeout).redirects(0).build();
         let response = agent
             .get(url)
             .set("Accept", "application/json")
@@ -326,6 +350,26 @@ pub fn to_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_is_a_host_and_a_port() {
+        let proxy = |host: &str, port| Some((host.to_string(), port));
+        assert_eq!(parse_proxy("127.0.0.1:8080"), proxy("127.0.0.1", 8080));
+        assert_eq!(
+            parse_proxy(" http://a.example:3128/ "),
+            proxy("a.example", 3128)
+        );
+        for wrong in [
+            "",
+            "host",
+            "host:0",
+            ":80",
+            "user:pw@host:80",
+            "socks5://h:1",
+        ] {
+            assert_eq!(parse_proxy(wrong), None, "{wrong}");
+        }
+    }
 
     #[test]
     fn hex_is_uppercase() {

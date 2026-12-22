@@ -341,6 +341,7 @@ pub fn notified(kind: &str, data: &str) {
     let (request, source) = match kind {
         "OPEN_CUSTOM_WEBVIEW" => (parse_request(data), Source::App),
         "OPEN_CAPTCHA_VIEW" => (parse_captcha(data), Source::Captcha),
+        "PURCHASE_ROBUX" => (Some(titled(super::store::PAGE, "Robux")), Source::App),
         "VIEW_PROFILE" => (Some(titled(data, "Profile")), Source::App),
         _ => return,
     };

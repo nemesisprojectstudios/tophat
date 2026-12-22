@@ -86,6 +86,18 @@ pub fn apply_native_settings(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), 
         &[&format!("{EXTERNAL}/files")],
     )?;
     set("nativeSetPreferencesFile", &["prefs"])?;
+    if let Some((host, port)) = crate::http::proxy() {
+        guest.call_if_present(
+            elf,
+            &format!("{SETTINGS_PREFIX}nativeSetHttpClientProxy"),
+            class,
+            &[
+                guest.jni().new_string_utf(host)?,
+                usize::from(*port) as *mut c_void,
+            ],
+        )?;
+        crate::logger::info("Roblox connects to its websites through your proxy");
+    }
     set("nativeInitFastLog", &[])?;
     if let Some(cookies) = super::session::startup_cookies() {
         set(

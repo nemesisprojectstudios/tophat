@@ -245,6 +245,7 @@ pub fn run(
         let focused = input.has_focus();
         gamepads.serve(Instant::now(), focused, input.roblox_mut());
         input.apply_text_commands();
+        input.roblox_mut().serve_purchases();
         web_pages::serve(Instant::now());
         if games.serve()? {
             calls.restart_app(session.asset_path, session.app_params)?;

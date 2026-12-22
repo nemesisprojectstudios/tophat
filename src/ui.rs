@@ -221,6 +221,15 @@ fn control(ui: &mut Ui, setting: &Setting, value: &str) -> Option<String> {
             let changed = ui.checkbox(&mut is_on, "").changed();
             changed.then(|| if is_on { on } else { off }.to_string())
         }
+        Kind::Text(example, is_valid) => {
+            let mut text = value.to_string();
+            let is_wrong = !text.is_empty() && !is_valid(&text);
+            let field = egui::TextEdit::singleline(&mut text)
+                .hint_text(example)
+                .desired_width(180.0)
+                .text_color_opt(is_wrong.then_some(ERROR));
+            ui.add(field).changed().then_some(text)
+        }
         Kind::Choice(options) => {
             let selected = options.iter().find(|(_, option)| *option == value);
             let mut chosen = value;

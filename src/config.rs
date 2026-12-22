@@ -83,6 +83,10 @@ overlay:
 assets:
   overlay: true
 
+network:
+  # an HTTP proxy for websites, as host:port; games themselves do not use it
+  proxy: ''
+
 games:
   auto_rejoin: false
   history: true

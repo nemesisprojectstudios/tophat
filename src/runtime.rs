@@ -146,6 +146,8 @@ pub mod startup_bridges;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod stats_overlay;
 #[cfg(target_os = "linux")]
+pub mod store;
+#[cfg(target_os = "linux")]
 pub mod text_editor;
 #[cfg(target_os = "linux")]
 pub mod text_overlay;

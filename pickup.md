@@ -91,9 +91,15 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 67. NVIDIA's shader cache may grow to 2 GB, as in Nightcap. The effect is not measured.
 68. Touch goes to `nativePassInput`. Checked on real Roblox with clicks sent as taps, not with a touch screen. `isTouchDevice` stays false, so games do not show their phone controls.
 
+69. `network.proxy` is one HTTP proxy for Tophat's own requests, Roblox's websites (`nativeSetHttpClientProxy`) and web pages. Checked on real Roblox, except the web pages. Games use UDP and go without it. Nightcap's SOCKS5, passwords and system proxy are not ported.
+70. `src/runtime/store.rs` opens Roblox's page for Robux in the browser when a game asks Google Play, and ends the game's prompt with `nativeInGamePurchaseFinishedV2`. The call was checked on real Roblox with a made-up purchase, the request from a game was not seen.
+71. Text boxes use the system's fonts, found with `fc-match`, for characters that Roblox's and egui's fonts lack. Checked on real Roblox with Chinese, Korean and Thai.
+72. Confirmed on the RTX 2060: joining a past server, links from the browser, the menus after a game, sound, ping and GameMode. GameMode hardly changed the frame rate there.
+73. `libroblox.so` (x86-64) uses `%fs` almost only for stack protector checks at `%fs:0x28` (2,909 loads), which matters for Windows, where programs do not own `%fs`.
+
 ## Validation of this change
 
-- 359 unit tests pass, including race tests that hung on the previous code.
+- 362 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -141,10 +147,9 @@ Map the Roblox hosts to a local HTTPS server that answers 401 for `users.roblox.
 - Only Roblox's session cookie is kept between launches, not Nightcap's whole cookie jar. Without a connection at launch, Roblox starts signed out.
 - Nightcap reads Roblox's memory to learn whether a game turns its camera with the right mouse button. Tophat always assumes so, which is Nightcap's fallback.
 - Java objects and strings are never freed (few in the menus, not measured in a long game), except the text box descriptions Tophat asks for itself. Measure the growth in a long session.
-- Web pages: buying Robux and a proxy are not handled. The page after a failed load is WebKit's own.
+- Web pages: the page after a failed load is WebKit's own.
 - Two runs on an RTX 2060 (Hyprland, 240 Hz): sign-in, saved session, joining, sound and leaving worked, with 235 frames per second in a game. Their problems were slow startup (item 47), text boxes (item 48), slow menus before and after a game (item 49) and a stray overlay (item 50). The first two and the last are reproduced and fixed on real Roblox. The menus after a game are not reproduced, because that needs an account; the frame count of the second run fits item 49.
 - Haptics exist only for VR in Nightcap.
-- Text drawing has no fallback fonts beyond Roblox's own, its emoji and egui's, so some scripts show boxes.
 - On X11, synthetic wheel clicks and locked movement arrived twice from winit. Check with a real mouse.
 - The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.
 - Copying an ETC2 image to a buffer is skipped with a warning, and ETC2 copies to or from other formats are not translated. Nightcap handles both.
