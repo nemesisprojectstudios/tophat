@@ -271,8 +271,8 @@ scope.
 
 ## Milestone 4 — Desktop experience
 
-- [ ] Minimal UI (egui/glow only if a window is genuinely needed; see
-  memory.md for the UI rules).
+- [x] Window (egui/glow): install, play and all settings (`src/ui.rs`,
+  `src/settings.rs`).
 - [ ] FastFlags editor (port from Ruststrap's `fastflags.rs`).
 - [ ] Roblox user settings editor (port from Ruststrap's `gbs.rs`).
 - [ ] Protocol handler / file associations where the platform allows.

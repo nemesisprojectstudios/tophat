@@ -68,6 +68,9 @@ overlay:
 
 assets:
   overlay: true
+
+games:
+  auto_rejoin: false
 ";
 
 pub fn config_file() -> PathBuf {

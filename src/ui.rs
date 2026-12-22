@@ -2,31 +2,129 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! egui UI, layout reused from Ruststrap's src/ui.rs (nav panel + pages +
-//! bottom action bar, uniform button sizes, scrollable pages).
-//!
-//! Pages: Home (status + log), Fast Flags (fflags.json editor), Settings
-//! (Nightcap config.yaml options), About.
+//! Tophat's window: starts and installs Roblox, and edits every setting in
+//! `settings.rs`. A navigation panel, pages and a bottom action bar, as in
+//! Ruststrap. One accent color marks state and nothing else.
 
-use eframe::egui;
-use serde_json::Value;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime};
 
-use crate::config;
-use crate::logger;
-use crate::memory;
-use crate::paths;
-use crate::yamlcfg;
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Stroke,
+    TextStyle, Ui,
+};
+
+use crate::settings::{self, Files, Kind, Section, Setting};
+use crate::{config, install, logger, memory, paths, progress, roblox_settings};
+
+const BACKGROUND: Color32 = Color32::from_rgb(0x19, 0x1a, 0x1b);
+const PANEL: Color32 = Color32::from_rgb(0x12, 0x13, 0x14);
+const CONTROL: Color32 = Color32::from_rgb(0x2b, 0x2d, 0x2f);
+const CONTROL_HOVERED: Color32 = Color32::from_rgb(0x38, 0x3b, 0x3d);
+const FIELD: Color32 = Color32::from_rgb(0x0f, 0x10, 0x11);
+const LINE: Color32 = Color32::from_rgb(0x2e, 0x30, 0x32);
+const BORDER: Color32 = Color32::from_rgb(0x6c, 0x70, 0x74);
+const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe7, 0xe8);
+const MUTED: Color32 = Color32::from_rgb(0xa3, 0xa7, 0xab);
+const ACCENT: Color32 = Color32::from_rgb(0x2c, 0x7a, 0x4b);
+const ACCENT_TEXT: Color32 = Color32::from_rgb(0x7c, 0xc9, 0x98);
+const WARNING: Color32 = Color32::from_rgb(0xe3, 0xb3, 0x5a);
+const ERROR: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x80);
+
+const BUTTON: egui::Vec2 = egui::vec2(132.0, 34.0);
+const CONTROL_COLUMN: f32 = 260.0;
+const CONTENT_WIDTH: f32 = 760.0;
+const LOG_BYTES: u64 = 64 * 1024;
+const POLL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
-    Home,
-    FastFlags,
-    Settings,
+    Play,
+    Tophat,
+    Roblox,
+    Flags,
+    Log,
     About,
 }
 
-/// Every button uses this size so the layout stays uniform.
-const BUTTON_SIZE: [f32; 2] = [150.0, 32.0];
+const PAGES: [(Page, &str); 6] = [
+    (Page::Play, "Play"),
+    (Page::Tophat, "Tophat settings"),
+    (Page::Roblox, "Roblox settings"),
+    (Page::Flags, "Fast flags"),
+    (Page::Log, "Log"),
+    (Page::About, "About"),
+];
+
+enum Message {
+    Installed(Result<String, String>),
+    Import(Option<PathBuf>),
+    Export(Option<PathBuf>),
+}
+
+enum Notice {
+    Done(String),
+    Failed(String),
+}
+
+fn style(context: &egui::Context) {
+    context.set_theme(egui::ThemePreference::Dark);
+    context.all_styles_mut(|style| {
+        let font = |size| FontId::new(size, FontFamily::Proportional);
+        style.text_styles = [
+            (TextStyle::Heading, font(24.0)),
+            (TextStyle::Body, font(15.0)),
+            (TextStyle::Button, font(15.0)),
+            (TextStyle::Small, font(13.0)),
+            (TextStyle::Monospace, FontId::monospace(13.0)),
+        ]
+        .into();
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(12.0, 7.0);
+        style.spacing.interact_size.y = 32.0;
+        style.spacing.icon_width = 20.0;
+        style.spacing.icon_width_inner = 12.0;
+        style.spacing.slider_width = 130.0;
+        style.spacing.combo_width = 170.0;
+        // egui's scroll fade paints a band over the content.
+        style.spacing.scroll.fade.strength = 0.0;
+        let visuals = &mut style.visuals;
+        visuals.panel_fill = BACKGROUND;
+        visuals.window_fill = BACKGROUND;
+        visuals.window_stroke = Stroke::new(1.0, LINE);
+        visuals.extreme_bg_color = FIELD;
+        visuals.faint_bg_color = PANEL;
+        visuals.weak_text_color = Some(MUTED);
+        visuals.warn_fg_color = WARNING;
+        visuals.error_fg_color = ERROR;
+        visuals.hyperlink_color = ACCENT_TEXT;
+        visuals.selection.bg_fill = ACCENT;
+        visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        visuals.slider_trailing_fill = true;
+        style.spacing.window_margin = Margin::same(20);
+        let visuals = &mut style.visuals;
+        visuals.window_shadow = egui::Shadow::NONE;
+        visuals.popup_shadow = egui::Shadow::NONE;
+        let widgets = &mut visuals.widgets;
+        for (widget, fill, border, text) in [
+            (&mut widgets.noninteractive, BACKGROUND, LINE, TEXT),
+            (&mut widgets.inactive, CONTROL, BORDER, TEXT),
+            (&mut widgets.hovered, CONTROL_HOVERED, MUTED, Color32::WHITE),
+            (&mut widgets.active, CONTROL, ACCENT_TEXT, Color32::WHITE),
+            (&mut widgets.open, CONTROL_HOVERED, MUTED, Color32::WHITE),
+        ] {
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke = Stroke::new(1.0, border);
+            widget.fg_stroke = Stroke::new(1.5, text);
+            widget.corner_radius = CornerRadius::same(4);
+            widget.expansion = 0.0;
+        }
+    });
+}
 
 pub fn run() {
     // the graphics driver's set-up peak is handed back while the first
@@ -35,21 +133,16 @@ pub fn run() {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([820.0, 580.0])
-            .with_min_inner_size([660.0, 460.0]),
+            .with_app_id("tophat")
+            .with_inner_size([960.0, 680.0])
+            .with_min_inner_size([720.0, 460.0]),
         ..Default::default()
     };
     let result = eframe::run_native(
         "Tophat",
         options,
-        Box::new(|cc| {
-            cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
-            cc.egui_ctx.all_styles_mut(|style| {
-                style.spacing.button_padding = egui::vec2(10.0, 6.0);
-                // egui's scroll fade paints a translucent band over scrolled
-                // content; clean clip edges instead.
-                style.spacing.scroll.fade.strength = 0.0;
-            });
+        Box::new(|creation| {
+            style(&creation.egui_ctx);
             Ok(Box::new(TophatApp::new()))
         }),
     );
@@ -60,654 +153,847 @@ pub fn run() {
     }
 }
 
-/// Typed view of the Nightcap config.yaml options the Settings page exposes.
-/// Empty strings mean "backend default" (key removed on save).
-#[derive(Default, Clone)]
-struct ConfigEdits {
-    fps_limit: String,
-    vsync: String,
-    graphics: String,
-    gamemode: String,
-    theme: String,
-    discord_rpc: bool,
-    hidpi: bool,
-    multithreaded: bool,
-    memory_limit_mb: u32,
-    overlay_fps: bool,
-    overlay_ping: bool,
-    overlay_location: bool,
-    assets_overlay: bool,
-    system_cursor: bool,
-    raw_mouse: bool,
-    close_on_leave: bool,
+fn button(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(text).min_size(BUTTON))
 }
 
-fn yaml_bool(value: Option<String>) -> bool {
-    value.is_some_and(|v| v.eq_ignore_ascii_case("true"))
+/// A button on its own line, with its text centered like in a row of them.
+fn alone<T>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> T) -> T {
+    ui.horizontal(add).inner
 }
 
-impl ConfigEdits {
-    fn load() -> ConfigEdits {
-        let text = config::load_text();
-        let get = |path: &str| yamlcfg::get(&text, path);
-        ConfigEdits {
-            fps_limit: get("graphics.frame_rate_limit").unwrap_or_default(),
-            vsync: get("graphics.vsync").unwrap_or_default(),
-            graphics: get("graphics.backend").unwrap_or_default(),
-            gamemode: get("performance.gamemode").unwrap_or_default(),
-            theme: get("appearance.theme").unwrap_or_default(),
-            discord_rpc: yaml_bool(get("integrations.discord_rpc.enabled")),
-            hidpi: yaml_bool(get("window.high_dpi")),
-            multithreaded: yaml_bool(get("performance.multithreaded_rendering")),
-            memory_limit_mb: get("performance.memory_limit_mb")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0),
-            overlay_fps: yaml_bool(get("overlay.fps")),
-            overlay_ping: yaml_bool(get("overlay.ping")),
-            overlay_location: yaml_bool(get("overlay.location")),
-            assets_overlay: yaml_bool(get("assets.overlay")),
-            system_cursor: yaml_bool(get("input.system_cursor")),
-            raw_mouse: yaml_bool(get("input.raw_mouse")),
-            close_on_leave: yaml_bool(get("window.close_on_leave")),
+fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let text = RichText::new(text).color(Color32::WHITE);
+    let look = egui::Button::new(text).fill(ACCENT);
+    ui.add(look.stroke(Stroke::new(1.0, ACCENT)).min_size(BUTTON))
+}
+
+fn muted(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).small().color(MUTED));
+}
+
+/// A number without needless digits, as it goes into a file.
+fn number_text(value: f64) -> String {
+    let text = format!("{value:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The control for one setting. Returns the new value once it changes.
+fn control(ui: &mut Ui, setting: &Setting, value: &str) -> Option<String> {
+    let number = value.replace(',', ".").parse::<f64>().unwrap_or(0.0);
+    match setting.kind {
+        Kind::Switch(on, off) => {
+            let mut is_on = value.eq_ignore_ascii_case(on);
+            let changed = ui.checkbox(&mut is_on, "").changed();
+            changed.then(|| if is_on { on } else { off }.to_string())
+        }
+        Kind::Choice(options) => {
+            let selected = options.iter().find(|(_, option)| *option == value);
+            let mut chosen = value;
+            egui::ComboBox::from_id_salt(setting.label)
+                .selected_text(selected.map_or(value, |(name, _)| name))
+                .show_ui(ui, |ui| {
+                    for (name, option) in options {
+                        ui.selectable_value(&mut chosen, option, *name);
+                    }
+                });
+            (chosen != value).then(|| chosen.to_string())
+        }
+        Kind::Slider {
+            maximum,
+            step,
+            lowest,
+        } => {
+            let mut number = number.clamp(0.0, maximum);
+            let slider = egui::Slider::new(&mut number, 0.0..=maximum)
+                .step_by(step)
+                .custom_formatter(move |number, _| match lowest {
+                    Some(name) if number == 0.0 => name.to_string(),
+                    _ => number_text(number),
+                });
+            let changed = ui.add(slider).changed();
+            changed.then(|| number_text(number))
+        }
+        Kind::Number {
+            maximum,
+            step,
+            zero,
+            unit,
+        } => {
+            let mut number = number.clamp(0.0, maximum);
+            let field = egui::DragValue::new(&mut number)
+                .range(0.0..=maximum)
+                .speed(step)
+                .custom_formatter(move |number, _| match zero {
+                    Some((_, name)) if number == 0.0 => name.to_string(),
+                    _ => number_text(number) + unit,
+                })
+                .custom_parser(move |text| {
+                    let digits = |c: &char| c.is_ascii_digit() || matches!(c, '.' | ',');
+                    let digits: String = text.trim().chars().take_while(digits).collect();
+                    let is_zero = zero.is_some_and(|(_, name)| name.eq_ignore_ascii_case(text));
+                    if is_zero {
+                        return Some(0.0);
+                    }
+                    digits.replace(',', ".").parse().ok()
+                });
+            let field = ui.add_sized([110.0, 32.0], field);
+            let changed = field.on_hover_text("Drag, or click to type").changed();
+            changed.then(|| match zero {
+                Some((stored, _)) if number == 0.0 => stored.to_string(),
+                _ => number_text(number),
+            })
         }
     }
+}
 
-    /// Writes the edits into config.yaml, preserving comments and unknown
-    /// keys. Refuses to create the file: run `tophat init` first.
-    fn save(&self) -> Result<(), String> {
-        if !config::config_file().exists() {
-            return Err("no config.yaml yet; run `tophat init` first".to_string());
-        }
-        let mut text = config::load_text();
-        let mut set = |path: &str, value: &str| {
-            if value.is_empty() {
-                text = yamlcfg::remove(&text, path);
-            } else {
-                text = yamlcfg::set(&text, path, value);
-            }
+fn setting_row(ui: &mut Ui, files: &mut Files, setting: &'static Setting) {
+    const GAP: f32 = 2.0;
+    let value = files.get(setting);
+    let is_edited = files.is_edited(setting);
+    let width = ui.available_width();
+    let text_width = width - CONTROL_COLUMN - 16.0;
+    let height = |style: TextStyle, text: &str| {
+        let font = style.resolve(ui.style());
+        let text = text.to_string();
+        ui.painter().layout(text, font, TEXT, text_width).size().y
+    };
+    let mut text_height = height(TextStyle::Body, setting.label);
+    if !setting.hint.is_empty() {
+        text_height += GAP + height(TextStyle::Small, setting.hint);
+    }
+    let size = egui::vec2(width, text_height.max(34.0) + 16.0);
+    let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+
+    let text = egui::Rect::from_min_size(
+        egui::pos2(row.left(), row.center().y - text_height / 2.0),
+        egui::vec2(text_width, text_height),
+    );
+    let texts = &mut ui.new_child(egui::UiBuilder::new().max_rect(text));
+    texts.spacing_mut().item_spacing.y = GAP;
+    let label = texts.label(setting.label);
+    if !setting.hint.is_empty() {
+        muted(texts, setting.hint);
+    }
+
+    let mut controls = row;
+    controls.set_left(row.right() - CONTROL_COLUMN);
+    let layout = Layout::left_to_right(Align::Center);
+    let builder = egui::UiBuilder::new().max_rect(controls).layout(layout);
+    let ui = &mut ui.new_child(builder);
+    let control = ui.scope(|ui| control(ui, setting, &value));
+    control.response.labelled_by(label.id);
+    if let Some(value) = control.inner {
+        files.set(setting, value);
+    }
+    let undo = egui::Button::new(RichText::new("Undo").small().color(ACCENT_TEXT));
+    if is_edited
+        && ui
+            .add(undo.frame(false))
+            .on_hover_text("Go back to the saved value")
+            .clicked()
+    {
+        files.undo(setting);
+    }
+}
+
+/// Rows whose name or explanation contains `search`. Returns whether any did.
+fn sections(ui: &mut Ui, files: &mut Files, sections: &'static [Section], search: &str) -> bool {
+    let mut has_any = false;
+    for section in sections {
+        let matches = |setting: &&Setting| {
+            [setting.label, setting.hint, section.title]
+                .iter()
+                .any(|text| text.to_lowercase().contains(search))
         };
-        set("graphics.frame_rate_limit", &self.fps_limit);
-        set("graphics.vsync", &self.vsync);
-        set("graphics.backend", &self.graphics);
-        set("performance.gamemode", &self.gamemode);
-        set("appearance.theme", &self.theme);
-        set(
-            "integrations.discord_rpc.enabled",
-            if self.discord_rpc { "true" } else { "false" },
-        );
-        set("window.high_dpi", if self.hidpi { "true" } else { "false" });
-        set(
-            "performance.multithreaded_rendering",
-            if self.multithreaded { "true" } else { "false" },
-        );
-        if self.memory_limit_mb == 0 {
-            set("performance.memory_limit_mb", "");
-        } else {
-            let mb = self.memory_limit_mb.to_string();
-            set("performance.memory_limit_mb", &mb);
+        let shown: Vec<_> = section.settings.iter().filter(matches).collect();
+        if shown.is_empty() {
+            continue;
         }
-        set(
-            "overlay.fps",
-            if self.overlay_fps { "true" } else { "false" },
-        );
-        set(
-            "overlay.ping",
-            if self.overlay_ping { "true" } else { "false" },
-        );
-        set(
-            "overlay.location",
-            if self.overlay_location {
-                "true"
-            } else {
-                "false"
-            },
-        );
-        set(
-            "assets.overlay",
-            if self.assets_overlay { "true" } else { "false" },
-        );
-        set(
-            "input.system_cursor",
-            if self.system_cursor { "true" } else { "false" },
-        );
-        set(
-            "input.raw_mouse",
-            if self.raw_mouse { "true" } else { "false" },
-        );
-        set(
-            "window.close_on_leave",
-            if self.close_on_leave { "true" } else { "false" },
-        );
-        config::save_text(&text)
+        ui.add_space(if has_any { 20.0 } else { 8.0 });
+        has_any = true;
+        ui.label(RichText::new(section.title).size(18.0));
+        ui.add_space(2.0);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for setting in shown {
+                let line = Stroke::new(1.0, LINE);
+                let top = ui.cursor().top();
+                ui.painter().hline(ui.max_rect().x_range(), top, line);
+                setting_row(ui, files, setting);
+            }
+        });
     }
+    has_any
+}
+
+/// The end of a log other processes write to.
+fn log_tail(file: &Path) -> String {
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(file)?;
+        let start = file.metadata()?.len().saturating_sub(LOG_BYTES);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.take(LOG_BYTES).read_to_end(&mut bytes)?;
+        if start > 0 {
+            let line = bytes.iter().position(|byte| *byte == b'\n');
+            bytes.drain(..line.map_or(0, |end| end + 1));
+        }
+        Ok(bytes)
+    };
+    String::from_utf8_lossy(&read().unwrap_or_default()).into_owned()
+}
+
+/// What the last game was like, as the log reports it when a game ends.
+fn last_game(log: &str) -> Option<&str> {
+    log.lines()
+        .rev()
+        .find_map(|line| line.split_once("In the game: "))
+        .map(|(_, report)| report)
 }
 
 struct TophatApp {
     page: Page,
-    edits: ConfigEdits,
-    dirty: bool,
-    fflags: serde_json::Map<String, Value>,
-    flag_edits: std::collections::HashMap<String, String>,
-    flag_selected: std::collections::HashSet<String>,
-    flag_search: String,
-    flag_dirty: bool,
-    add_open: bool,
-    add_name: String,
-    add_value: String,
-    add_error: Option<String>,
+    files: Files,
+    search: String,
+    notice: Option<Notice>,
+    installed: Option<String>,
+    is_installing: bool,
+    game: Option<Child>,
+    link: String,
+    log: String,
+    log_changed: Option<SystemTime>,
+    polled: Option<Instant>,
+    new_flag: (String, String),
+    has_dialog: bool,
+    is_closing: bool,
+    sender: mpsc::Sender<Message>,
+    messages: mpsc::Receiver<Message>,
 }
 
 impl TophatApp {
     fn new() -> TophatApp {
-        TophatApp {
-            page: Page::Home,
-            edits: ConfigEdits::load(),
-            dirty: false,
-            fflags: load_fflags(),
-            flag_edits: Default::default(),
-            flag_selected: Default::default(),
-            flag_search: String::new(),
-            flag_dirty: false,
-            add_open: false,
-            add_name: String::new(),
-            add_value: String::new(),
-            add_error: None,
+        let (sender, messages) = mpsc::channel();
+        let mut app = TophatApp {
+            page: Page::Play,
+            files: Files::default(),
+            search: String::new(),
+            notice: None,
+            installed: install::installed_version(),
+            is_installing: false,
+            game: None,
+            link: String::new(),
+            log: String::new(),
+            log_changed: None,
+            polled: None,
+            new_flag: Default::default(),
+            has_dialog: false,
+            is_closing: false,
+            sender,
+            messages,
+        };
+        let loaded = config::init().and_then(|()| app.files.reload());
+        app.report(loaded.map(|()| None));
+        app
+    }
+
+    /// Shows a result in the bottom bar.
+    fn report(&mut self, result: Result<Option<&str>, String>) {
+        match result {
+            Ok(None) => {}
+            Ok(Some(done)) => self.notice = Some(Notice::Done(done.to_string())),
+            Err(error) => {
+                logger::error(&error);
+                self.notice = Some(Notice::Failed(error));
+            }
         }
     }
 
-    fn save_all(&mut self) {
-        if self.dirty {
-            match self.edits.save() {
-                Ok(()) => {
-                    self.dirty = false;
-                    logger::info("Config saved");
-                }
-                Err(e) => logger::error(&format!("Failed to save config: {e}")),
-            }
-        }
-        if self.flag_dirty {
-            match save_fflags(&self.fflags) {
-                Ok(()) => {
-                    self.flag_dirty = false;
-                    logger::info("Fast flags saved");
-                }
-                Err(e) => logger::error(&format!("Failed to save fast flags: {e}")),
-            }
-        }
+    fn save(&mut self) -> bool {
+        let result = self.files.save();
+        let is_saved = result.is_ok();
+        let done = if self.game.is_some() {
+            "Saved. Applies when Roblox starts again."
+        } else {
+            "Saved."
+        };
+        self.report(result.map(|()| Some(done)));
+        is_saved
     }
 
-    fn home_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Tophat");
-        ui.add_space(8.0);
-        ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-        ui.add_space(8.0);
-        let busy_note = "Roblox runtime port pending (milestone 3)";
-        ui.horizontal(|ui| {
-            ui.add_enabled(
-                false,
-                egui::Button::new("Launch Player").min_size(BUTTON_SIZE.into()),
-            );
-            ui.add_enabled(
-                false,
-                egui::Button::new("Launch Studio").min_size(BUTTON_SIZE.into()),
-            );
+    fn launch(&mut self, link: &str) {
+        let started = std::env::current_exe().and_then(|tophat| {
+            let mut command = Command::new(tophat);
+            command
+                .arg("launch")
+                .args((!link.is_empty()).then_some(link));
+            command.stdin(Stdio::null()).spawn()
         });
-        ui.weak(busy_note);
+        match started {
+            Ok(game) => {
+                self.game = Some(game);
+                self.notice = None;
+            }
+            Err(error) => self.report(Err(format!("Cannot start Roblox: {error}"))),
+        }
+    }
 
-        ui.add_space(16.0);
-        ui.separator();
-        ui.add_space(8.0);
-        ui.heading("Log");
-        egui::ScrollArea::vertical()
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .max_height(300.0)
-            .show(ui, |ui| {
-                for line in logger::recent() {
-                    ui.monospace(line);
+    fn install(&mut self, context: &egui::Context) {
+        self.is_installing = true;
+        self.notice = None;
+        let (sender, context) = (self.sender.clone(), context.clone());
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(install::install)
+                .unwrap_or_else(|_| Err("The installation crashed; see the log".to_string()));
+            let _ = sender.send(Message::Installed(result));
+            context.request_repaint();
+        });
+    }
+
+    /// The desktop's dialog blocks until the user picks a file.
+    fn pick_file(&mut self, context: &egui::Context, saves: bool) {
+        self.has_dialog = true;
+        let (sender, context) = (self.sender.clone(), context.clone());
+        std::thread::spawn(move || {
+            let picked = std::panic::catch_unwind(|| {
+                let dialog = rfd::FileDialog::new().add_filter("Roblox settings", &["xml"]);
+                if saves {
+                    dialog
+                        .set_file_name("GlobalBasicSettings_13.xml")
+                        .save_file()
+                } else {
+                    dialog.pick_file()
                 }
             });
+            let picked = picked.unwrap_or(None);
+            let _ = sender.send(match saves {
+                true => Message::Export(picked),
+                false => Message::Import(picked),
+            });
+            context.request_repaint();
+        });
     }
 
-    fn settings_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Settings");
-        ui.add_space(8.0);
-        if !config::config_file().exists() {
-            ui.weak("No config.yaml yet; run `tophat init` first.");
+    fn import(&mut self, source: &Path) -> Result<(), String> {
+        let text = std::fs::read_to_string(source)
+            .map_err(|error| error.to_string())
+            .and_then(roblox_settings::check)
+            .map_err(|error| format!("{}: {error}", source.display()))?;
+        let file = Files::roblox_file();
+        if file.exists() {
+            let backup = file.with_extension("xml.bak");
+            let _ = std::fs::remove_file(&backup);
+            std::fs::copy(&file, &backup).map_err(|error| format!("cannot back up: {error}"))?;
         }
-        let edits = &mut self.edits;
-        let dirty = &mut self.dirty;
-        edit_combo(
-            ui,
-            "fps-limit",
-            "Frame-rate cap",
-            &mut edits.fps_limit,
-            &[
-                ("Roblox default", ""),
-                ("Match display", "display"),
-                ("Unlimited", "unlimited"),
-            ],
-            dirty,
-        );
-        edit_combo(
-            ui,
-            "vsync",
-            "VSync",
-            &mut edits.vsync,
-            &[
-                ("Backend default", ""),
-                ("Auto", "auto"),
-                ("On", "on"),
-                ("Off", "off"),
-            ],
-            dirty,
-        );
-        edit_combo(
-            ui,
-            "graphics",
-            "Graphics backend",
-            &mut edits.graphics,
-            &[
-                ("Backend default", ""),
-                ("Vulkan", "direct-vulkan"),
-                ("OpenGL", "opengl"),
-            ],
-            dirty,
-        );
-        edit_combo(
-            ui,
-            "gamemode",
-            "GameMode",
-            &mut edits.gamemode,
-            &[
-                ("Backend default", ""),
-                ("Auto", "auto"),
-                ("On", "on"),
-                ("Off", "off"),
-            ],
-            dirty,
-        );
-        edit_combo(
-            ui,
-            "theme",
-            "Theme",
-            &mut edits.theme,
-            &[
-                ("Backend default", ""),
-                ("Roblox account", "roblox"),
-                ("Dark", "dark"),
-                ("Light", "light"),
-                ("System", "system"),
-            ],
-            dirty,
-        );
-        bool_row(ui, "Discord RPC", &mut edits.discord_rpc, dirty);
-        bool_row(ui, "HiDPI", &mut edits.hidpi, dirty);
-        bool_row(
-            ui,
-            "Multithreaded rendering",
-            &mut edits.multithreaded,
-            dirty,
-        );
-        ui.horizontal(|ui| {
-            ui.label("Memory limit (MiB, 0 = off)");
-            if ui
-                .add(egui::Slider::new(&mut edits.memory_limit_mb, 0..=16384))
-                .changed()
-            {
-                *dirty = true;
-            }
-        });
-        ui.separator();
-        bool_row(ui, "FPS overlay", &mut edits.overlay_fps, dirty);
-        bool_row(ui, "Ping overlay", &mut edits.overlay_ping, dirty);
-        bool_row(
-            ui,
-            "Server location overlay",
-            &mut edits.overlay_location,
-            dirty,
-        );
-        bool_row(
-            ui,
-            "Custom assets overlay",
-            &mut edits.assets_overlay,
-            dirty,
-        );
-        bool_row(ui, "System cursor theme", &mut edits.system_cursor, dirty);
-        bool_row(ui, "Raw mouse input", &mut edits.raw_mouse, dirty);
-        bool_row(ui, "Close on leave", &mut edits.close_on_leave, dirty);
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add_sized(BUTTON_SIZE, egui::Button::new("Save settings"))
-                .clicked()
-            {
-                self.save_all();
-            }
-            if ui
-                .add_sized(BUTTON_SIZE, egui::Button::new("Open config folder"))
-                .clicked()
-            {
-                open_folder(paths::get().config_root.clone());
-            }
-        });
+        roblox_settings::save(&file, &text)?;
+        self.files.reload()
     }
 
-    fn fast_flags_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Fast Flags");
-        ui.label("Stored in fflags.json next to config.yaml. Applies on next launch.");
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Search:");
-            ui.text_edit_singleline(&mut self.flag_search);
-            if ui
-                .add_sized(BUTTON_SIZE, egui::Button::new("Add flag..."))
-                .clicked()
-            {
-                self.add_error = None;
-                self.add_open = true;
-            }
-            let have_selection = !self.flag_selected.is_empty();
-            if ui
-                .add_enabled(
-                    have_selection,
-                    egui::Button::new(format!("Delete selected ({})", self.flag_selected.len()))
-                        .min_size(BUTTON_SIZE.into()),
-                )
-                .clicked()
-            {
-                for key in self.flag_selected.drain() {
-                    self.fflags.remove(&key);
-                    self.flag_edits.remove(&key);
-                }
-                self.flag_dirty = true;
-            }
-            if ui
-                .add_enabled(
-                    self.flag_dirty,
-                    egui::Button::new("Save flags").min_size(BUTTON_SIZE.into()),
-                )
-                .clicked()
-            {
-                self.save_all();
-            }
-        });
-
-        if self.add_open {
-            let mut open = self.add_open;
-            egui::Window::new("Add flag")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .show(ui.ctx(), |ui| {
-                    ui.label("Name:");
-                    ui.text_edit_singleline(&mut self.add_name);
-                    ui.label("Value:");
-                    ui.text_edit_singleline(&mut self.add_value);
-                    if let Some(error) = &self.add_error {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                    if ui.button("Add").clicked() {
-                        let name = self.add_name.trim().to_string();
-                        if name.is_empty() {
-                            self.add_error = Some("name must not be empty".to_string());
-                        } else if self.fflags.contains_key(&name) {
-                            self.add_error = Some("flag already exists".to_string());
-                        } else {
-                            self.fflags
-                                .insert(name.clone(), Value::String(self.add_value.clone()));
-                            self.flag_dirty = true;
-                            self.add_open = false;
-                            self.add_name.clear();
-                            self.add_value.clear();
-                            logger::info(&format!("Added flag {name}"));
+    fn poll(&mut self, context: &egui::Context) {
+        while let Ok(message) = self.messages.try_recv() {
+            match message {
+                Message::Installed(result) => {
+                    self.is_installing = false;
+                    self.installed = install::installed_version();
+                    let done = result.map(|version| format!("Installed Roblox {version}."));
+                    match done {
+                        Ok(done) => self.report(Ok(Some(&done))),
+                        Err(error) => {
+                            self.report(Err(format!("Cannot install Roblox: {error}")));
                         }
+                    }
+                }
+                Message::Import(picked) => {
+                    self.has_dialog = false;
+                    if let Some(source) = picked {
+                        let result = self.import(&source);
+                        let done =
+                            "Imported. The old settings are in GlobalBasicSettings_13.xml.bak.";
+                        self.report(result.map(|()| Some(done)));
+                    }
+                }
+                Message::Export(picked) => {
+                    self.has_dialog = false;
+                    if let Some(target) = picked {
+                        let result =
+                            roblox_settings::load(&Files::roblox_file()).and_then(|text| {
+                                std::fs::write(&target, text)
+                                    .map_err(|error| format!("{}: {error}", target.display()))
+                            });
+                        self.report(result.map(|()| Some("Exported.")));
+                    }
+                }
+            }
+        }
+        if let Some(Ok(Some(status))) = self.game.as_mut().map(Child::try_wait) {
+            self.game = None;
+            if !status.success() {
+                let error = format!("Roblox ended with an error ({status}). The log says more.");
+                self.report(Err(error));
+            }
+            let reloaded = self.files.reload();
+            self.report(reloaded.map(|()| None));
+        }
+        if self.game.is_some() || self.is_installing || self.page == Page::Log {
+            context.request_repaint_after(POLL);
+        }
+        let shows_log = matches!(self.page, Page::Play | Page::Log);
+        if shows_log && self.polled.is_none_or(|last| last.elapsed() >= POLL) {
+            self.polled = Some(Instant::now());
+            let file = logger::file_path().unwrap_or_default();
+            let changed = file.metadata().and_then(|data| data.modified()).ok();
+            if changed != self.log_changed {
+                self.log_changed = changed;
+                self.log = log_tail(&file);
+            }
+        }
+        // Roblox may have changed its file meanwhile.
+        if context.input(|input| input.events.contains(&egui::Event::WindowFocused(true))) {
+            let reloaded = self.files.reload();
+            self.report(reloaded.map(|()| None));
+        }
+    }
+
+    fn play_page(&mut self, ui: &mut Ui) {
+        ui.heading("Play Roblox");
+        ui.add_space(8.0);
+        let supported = install::supported_version().unwrap_or_default();
+        let installed = self.installed.clone();
+        if self.is_installing {
+            self.install_progress(ui);
+        } else if let Some(version) = &installed {
+            if self.game.is_some() {
+                ui.label("Roblox is running.");
+                muted(ui, "Settings you change now apply the next time it starts.");
+            } else {
+                ui.label(format!("Version {version} is installed."));
+                ui.add_space(8.0);
+                if alone(ui, |ui| primary_button(ui, "Play")).clicked() {
+                    self.launch("");
+                }
+                ui.add_space(24.0);
+                let label = ui.label("Open a game link");
+                ui.horizontal(|ui| {
+                    let field = egui::TextEdit::singleline(&mut self.link)
+                        .desired_width(420.0)
+                        .margin(Margin::symmetric(8, 8))
+                        .hint_text("https://www.roblox.com/games/…");
+                    ui.add(field).labelled_by(label.id);
+                    let has_link = !self.link.trim().is_empty();
+                    if ui
+                        .add_enabled(has_link, egui::Button::new("Open").min_size(BUTTON))
+                        .clicked()
+                    {
+                        let link = self.link.trim().to_string();
+                        self.launch(&link);
                     }
                 });
-            self.add_open = open;
+                muted(
+                    ui,
+                    "Game pages, private servers and links that join a friend.",
+                );
+            }
+            if *version != supported {
+                ui.add_space(24.0);
+                ui.label(format!("Version {supported} is available."));
+                if self.game.is_none() && alone(ui, |ui| button(ui, "Update Roblox")).clicked() {
+                    self.install(ui.ctx());
+                }
+            }
+        } else {
+            ui.label("Roblox is not installed yet.");
+            muted(
+                ui,
+                format!(
+                    "Downloads version {supported}, about 240 MB, and checks Roblox's signature."
+                ),
+            );
+            ui.add_space(8.0);
+            if alone(ui, |ui| primary_button(ui, "Install Roblox")).clicked() {
+                self.install(ui.ctx());
+            }
         }
+        if let Some(report) = last_game(&self.log) {
+            ui.add_space(24.0);
+            ui.label(RichText::new("Last game").size(18.0));
+            ui.label(report);
+        }
+        ui.add_space(24.0);
+        ui.label(RichText::new("Good to know").size(18.0));
+        ui.label("F11 switches fullscreen while playing.");
+        ui.label("Unofficial clients carry some ban risk.");
+    }
 
-        egui::ScrollArea::vertical()
-            .id_salt("fflags")
+    fn install_progress(&self, ui: &mut Ui) {
+        const MEGABYTE: u64 = 1_000_000;
+        let current = progress::snapshot();
+        let stage = current
+            .as_ref()
+            .map_or("Starting", |now| now.stage.as_str());
+        ui.label(format!("{stage}…"));
+        let bar = match &current {
+            Some(now) if now.total > 0 => {
+                let done = format!("{} of {} MB", now.done / MEGABYTE, now.total / MEGABYTE);
+                egui::ProgressBar::new(now.done as f32 / now.total as f32).text(done)
+            }
+            Some(now) if now.done > 0 => {
+                egui::ProgressBar::new(0.0).text(format!("{} MB", now.done / MEGABYTE))
+            }
+            _ => {
+                ui.spinner();
+                return;
+            }
+        };
+        ui.add(bar.desired_width(420.0).fill(ACCENT));
+    }
+
+    fn roblox_page(&mut self, ui: &mut Ui) {
+        ui.heading("Roblox settings");
+        muted(
+            ui,
+            "Saved in Roblox's own settings file, the one its in-game menu changes.",
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let can_pick = !self.has_dialog && self.game.is_none();
+            if button(ui, "Reload").clicked() {
+                self.files.discard();
+                let reloaded = self.files.reload();
+                self.report(reloaded.map(|()| Some("Reloaded.")));
+            }
+            for (name, saves) in [("Import XML", false), ("Export XML", true)] {
+                let button = egui::Button::new(name).min_size(BUTTON);
+                if ui.add_enabled(can_pick, button).clicked() {
+                    self.pick_file(ui.ctx(), saves);
+                }
+            }
+            if button(ui, "Open folder").clicked() {
+                open(Files::roblox_file().parent().unwrap_or(Path::new(".")));
+            }
+        });
+        let file = Files::roblox_file();
+        let mut read_only = roblox_settings::is_read_only(&file);
+        let text = "Read-only: keep Roblox from changing these settings";
+        let is_there = file.exists();
+        if ui
+            .add_enabled(is_there, egui::Checkbox::new(&mut read_only, text))
+            .changed()
+        {
+            let result = roblox_settings::set_read_only(&file, read_only);
+            self.report(result.map(|()| None));
+        }
+        muted(
+            ui,
+            if is_there {
+                "While this is on, changes you make in Roblox's own menu are lost when it closes."
+            } else {
+                "Available after the first save."
+            },
+        );
+        sections(ui, &mut self.files, settings::ROBLOX, "");
+    }
+
+    fn flags_page(&mut self, ui: &mut Ui) {
+        ui.heading("Fast flags");
+        muted(
+            ui,
+            "Roblox's hidden switches. A wrong one can break the game; remove it to go back.",
+        );
+        ui.add_space(8.0);
+        let (name, value) = &mut self.new_flag;
+        let mut adds = false;
+        ui.horizontal(|ui| {
+            let field = |text| egui::TextEdit::singleline(text).margin(Margin::symmetric(8, 8));
+            let label = ui.label("Name");
+            ui.add(field(name).desired_width(280.0))
+                .labelled_by(label.id);
+            let label = ui.label("Value");
+            let entered = ui
+                .add(field(value).desired_width(120.0))
+                .labelled_by(label.id);
+            adds = entered.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            adds |= button(ui, "Add flag").clicked();
+        });
+        let name = self.new_flag.0.trim().to_string();
+        let is_valid = name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+        if !is_valid {
+            ui.colored_label(ERROR, "A name has only letters, digits and underscores.");
+        } else if adds && !name.is_empty() {
+            let value = self.new_flag.1.trim().to_string();
+            self.files.set_flag(&name, Some(value));
+            self.new_flag = Default::default();
+        }
+        ui.add_space(8.0);
+        let flags = self.files.flags();
+        if flags.is_empty() {
+            muted(ui, "No flags yet.");
+        }
+        for (name, value) in flags {
+            ui.horizontal(|ui| {
+                let width = ui.available_width() - CONTROL_COLUMN - 16.0;
+                let text = egui::Label::new(RichText::new(&name).monospace()).truncate();
+                let layout = Layout::left_to_right(Align::Center);
+                let label = ui
+                    .allocate_ui_with_layout(egui::vec2(width, 34.0), layout, |ui| {
+                        ui.set_min_width(width);
+                        ui.add(text)
+                    })
+                    .inner;
+                let mut edited = value.clone();
+                let field = egui::TextEdit::singleline(&mut edited)
+                    .desired_width(150.0)
+                    .margin(Margin::symmetric(8, 8));
+                if ui.add(field).labelled_by(label.id).changed() {
+                    self.files.set_flag(&name, Some(edited));
+                }
+                if ui.button("Remove").clicked() {
+                    self.files.set_flag(&name, None);
+                }
+            });
+        }
+    }
+
+    fn log_page(&mut self, ui: &mut Ui) {
+        ui.heading("Log");
+        ui.horizontal(|ui| {
+            if button(ui, "Copy").clicked() {
+                ui.ctx().copy_text(self.log.clone());
+                self.report(Ok(Some("Copied.")));
+            }
+            if button(ui, "Open folder").clicked() {
+                open(&paths::get().logs);
+            }
+        });
+        ui.add_space(4.0);
+        egui::ScrollArea::both()
+            .id_salt("log")
+            .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::Grid::new("fflags-grid")
-                    .striped(true)
-                    .num_columns(3)
-                    .show(ui, |ui| {
-                        let search = self.flag_search.to_ascii_lowercase();
-                        let mut keys: Vec<String> = self
-                            .fflags
-                            .keys()
-                            .filter(|k| {
-                                search.is_empty() || k.to_ascii_lowercase().contains(&search)
-                            })
-                            .cloned()
-                            .collect();
-                        keys.sort();
-                        for key in keys {
-                            let mut selected = self.flag_selected.contains(&key);
-                            if ui.checkbox(&mut selected, "").changed() {
-                                if selected {
-                                    self.flag_selected.insert(key.clone());
-                                } else {
-                                    self.flag_selected.remove(&key);
-                                }
-                            }
-                            ui.label(&key);
-                            let current = self
-                                .flag_edits
-                                .get(&key)
-                                .cloned()
-                                .or_else(|| self.fflags.get(&key).map(value_to_string))
-                                .unwrap_or_default();
-                            let mut edit = current;
-                            if ui.text_edit_singleline(&mut edit).changed() {
-                                self.flag_edits.insert(key.clone(), edit);
-                                self.flag_dirty = true;
-                            }
-                            ui.end_row();
-                        }
-                    });
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for line in self.log.lines() {
+                    let color = match line {
+                        line if line.contains("[ERROR]") => ERROR,
+                        line if line.contains("[WARN]") => WARNING,
+                        _ => TEXT,
+                    };
+                    let text = RichText::new(line).monospace().color(color);
+                    ui.add(egui::Label::new(text).extend());
+                }
             });
     }
 
-    fn about_page(&self, ui: &mut egui::Ui) {
-        ui.heading("Tophat");
+    fn about_page(&self, ui: &mut Ui) {
+        ui.heading("About");
+        ui.label(format!("Tophat {}", env!("CARGO_PKG_VERSION")));
+        ui.label("Runs Roblox's Android app on Linux. A Rust port of Nightcap, which builds on Mocktail.");
         ui.add_space(8.0);
-        ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-        ui.label("A Rust port of the Nightcap Roblox launcher for Linux.");
+        ui.hyperlink_to(
+            "Tophat on GitHub",
+            "https://github.com/nemesisprojectstudios/tophat",
+        );
+        ui.hyperlink_to(
+            "Nightcap on GitHub",
+            "https://github.com/CoderDayton/nightcap",
+        );
+        ui.hyperlink_to(
+            "Mocktail on GitHub",
+            "https://github.com/komaruworld/mocktail",
+        );
         ui.add_space(8.0);
-        if ui.button("Nightcap on GitHub").clicked() {
-            open_url("https://github.com/CoderDayton/nightcap");
+        muted(
+            ui,
+            "Apache-2.0. Parts from Ruststrap are MPL-2.0. Not made or endorsed by Roblox.",
+        );
+    }
+
+    fn navigation(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        let search = egui::TextEdit::singleline(&mut self.search)
+            .hint_text("Find a setting")
+            .desired_width(f32::INFINITY)
+            .margin(Margin::symmetric(8, 8));
+        ui.add(search);
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (page, name) in PAGES {
+            let is_open = self.page == page && self.search.is_empty();
+            let text = RichText::new(name).color(if is_open { Color32::WHITE } else { TEXT });
+            let fill = if is_open { CONTROL } else { PANEL };
+            let entry = egui::Button::new(text)
+                .fill(fill)
+                .stroke(Stroke::NONE)
+                .min_size(egui::vec2(ui.available_width(), 36.0))
+                .right_text("");
+            let entry = ui.add(entry);
+            if is_open {
+                let mut mark = entry.rect;
+                mark.set_width(3.0);
+                ui.painter().rect_filled(mark, 0.0, ACCENT_TEXT);
+            }
+            if entry.clicked() {
+                self.page = page;
+                self.search.clear();
+            }
         }
-        ui.add_space(8.0);
-        ui.weak("New Tophat code is Apache-2.0; foundations reused from Ruststrap remain MPL-2.0.");
     }
-}
 
-fn value_to_string(value: &Value) -> String {
-    match value {
-        Value::String(inner) => inner.clone(),
-        other => other.to_string(),
-    }
-}
-
-fn fflags_file() -> std::path::PathBuf {
-    paths::get().config_root.join("fflags.json")
-}
-
-fn load_fflags() -> serde_json::Map<String, Value> {
-    let path = fflags_file();
-    match std::fs::read_to_string(&path) {
-        Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
-        Err(_) => Default::default(),
-    }
-}
-
-fn save_fflags(flags: &serde_json::Map<String, Value>) -> Result<(), String> {
-    let path = fflags_file();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    }
-    let strings: serde_json::Map<String, Value> = flags
-        .iter()
-        .map(|(key, value)| (key.clone(), Value::String(value_to_string(value))))
-        .collect();
-    let contents =
-        serde_json::to_string_pretty(&Value::Object(strings)).map_err(|e| e.to_string())?;
-    std::fs::write(&path, contents).map_err(|e| format!("write {}: {e}", path.display()))
-}
-
-fn bool_row(ui: &mut egui::Ui, label: &str, value: &mut bool, dirty: &mut bool) {
-    if ui.checkbox(value, label).changed() {
-        *dirty = true;
-    }
-}
-
-/// Labeled combo for a ConfigEdits string field; empty value = backend default.
-fn edit_combo(
-    ui: &mut egui::Ui,
-    id: &str,
-    label: &str,
-    value: &mut String,
-    options: &[(&'static str, &'static str)],
-    dirty: &mut bool,
-) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        let selected = options
-            .iter()
-            .find(|(_, v)| *v == value.as_str())
-            .map(|(text, _)| (*text).to_string())
-            .unwrap_or_else(|| value.clone());
-        let changed = egui::ComboBox::from_id_salt(id)
-            .selected_text(selected)
-            .width(140.0)
-            .show_ui(ui, |ui| {
-                for (text, val) in options {
-                    ui.selectable_value(value, val.to_string(), *text);
+    fn action_bar(&mut self, ui: &mut Ui) {
+        let count = self.files.edit_count();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if count > 0 {
+                if primary_button(ui, "Save changes").clicked() {
+                    self.save();
                 }
-            })
-            .response
-            .changed();
-        if changed {
-            *dirty = true;
-        }
-    });
-}
+                if button(ui, "Discard").clicked() {
+                    self.files.discard();
+                }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                match (&self.notice, count) {
+                    (Some(Notice::Failed(error)), _) => {
+                        ui.add(egui::Label::new(RichText::new(error).color(ERROR)).truncate());
+                    }
+                    (_, 1) => drop(ui.label("1 unsaved change")),
+                    (_, 2..) => drop(ui.label(format!("{count} unsaved changes"))),
+                    (Some(Notice::Done(done)), 0) => drop(ui.label(done)),
+                    (None, 0) => {}
+                }
+            });
+        });
+    }
 
-fn open_folder(path: std::path::PathBuf) {
-    std::fs::create_dir_all(&path).ok();
-    let result = if cfg!(windows) {
-        std::process::Command::new("explorer")
-            .arg(&path)
-            .spawn()
-            .map(|_| ())
-    } else {
-        std::process::Command::new("xdg-open")
-            .arg(&path)
-            .spawn()
-            .map(|_| ())
-    };
-    if let Err(e) = result {
-        logger::error(&format!("Cannot open {}: {e}", path.display()));
+    /// Asks about unsaved changes before the window closes.
+    fn guard_close(&mut self, context: &egui::Context) {
+        let wants_close = context.input(|input| input.viewport().close_requested());
+        if wants_close && self.files.edit_count() > 0 {
+            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.is_closing = true;
+        }
+        if !self.is_closing {
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::unique("unsaved")).show(context, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new("Save your changes?").size(18.0));
+            ui.label("Some settings are not saved yet.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Save").clicked() {
+                    self.is_closing = false;
+                    if self.save() {
+                        context.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                if button(ui, "Don't save").clicked() {
+                    self.files.discard();
+                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if button(ui, "Keep editing").clicked() {
+                    self.is_closing = false;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.is_closing = false;
+        }
+    }
+
+    fn page(&mut self, ui: &mut Ui) {
+        ui.set_max_width(CONTENT_WIDTH.min(ui.available_width()));
+        let search = self.search.trim().to_lowercase();
+        if !search.is_empty() {
+            ui.heading("Settings found");
+            let in_tophat = sections(ui, &mut self.files, settings::TOPHAT, &search);
+            let in_roblox = sections(ui, &mut self.files, settings::ROBLOX, &search);
+            if !in_tophat && !in_roblox {
+                ui.label(format!("No setting matches “{}”.", self.search.trim()));
+            }
+            return;
+        }
+        match self.page {
+            Page::Play => self.play_page(ui),
+            Page::Tophat => {
+                ui.heading("Tophat settings");
+                muted(ui, "How Tophat runs Roblox. Saved in config.yaml.");
+                if alone(ui, |ui| button(ui, "Open folder")).clicked() {
+                    open(&paths::get().config_root);
+                }
+                sections(ui, &mut self.files, settings::TOPHAT, "");
+            }
+            Page::Roblox => self.roblox_page(ui),
+            Page::Flags => self.flags_page(ui),
+            Page::Log => self.log_page(ui),
+            Page::About => self.about_page(ui),
+        }
+        ui.add_space(16.0);
     }
 }
 
-fn open_url(url: &str) {
-    let result = if cfg!(windows) {
-        std::process::Command::new("explorer")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
+fn open(folder: &Path) {
+    std::fs::create_dir_all(folder).ok();
+    let program = if cfg!(windows) {
+        "explorer"
     } else {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
+        "xdg-open"
     };
-    if let Err(e) = result {
-        logger::error(&format!("Cannot open {url}: {e}"));
+    if let Err(error) = Command::new(program).arg(folder).spawn() {
+        logger::error(&format!("Cannot open {}: {error}", folder.display()));
     }
 }
 
 impl eframe::App for TophatApp {
-    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::left("nav").resizable(false).show(root, |ui| {
-            ui.add_space(12.0);
-            ui.heading("Tophat");
-            ui.add_space(12.0);
-            for (page, label) in [
-                (Page::Home, "Home"),
-                (Page::FastFlags, "Fast Flags"),
-                (Page::Settings, "Settings"),
-                (Page::About, "About"),
-            ] {
-                let fill = if self.page == page {
-                    ui.visuals().selection.bg_fill
-                } else {
-                    ui.visuals().widgets.inactive.bg_fill
-                };
-                if ui
-                    .add_sized(BUTTON_SIZE, egui::Button::new(label).fill(fill))
-                    .clicked()
-                {
-                    self.page = page;
-                }
-                ui.add_space(2.0);
-            }
-        });
-
-        egui::Panel::bottom("actions")
-            .exact_size(56.0)
+    fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
+        let context = root.ctx().clone();
+        self.poll(&context);
+        let saves = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+        if context.input_mut(|input| input.consume_shortcut(&saves)) && self.files.edit_count() > 0
+        {
+            self.save();
+        }
+        let frame = |fill, margin| egui::Frame::new().fill(fill).inner_margin(margin);
+        egui::Panel::left("navigation")
+            .resizable(false)
+            .exact_size(200.0)
+            .frame(frame(PANEL, Margin::same(12)))
+            .show(root, |ui| self.navigation(ui));
+        if self.files.edit_count() > 0 || self.notice.is_some() {
+            egui::Panel::bottom("actions")
+                .exact_size(58.0)
+                .frame(frame(PANEL, Margin::symmetric(24, 12)))
+                .show(root, |ui| self.action_bar(ui));
+        }
+        egui::CentralPanel::default()
+            .frame(frame(BACKGROUND, Margin::symmetric(24, 20)))
             .show(root, |ui| {
-                ui.add_space(4.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let dirty = self.dirty || self.flag_dirty;
-                    if ui
-                        .add_enabled(
-                            dirty,
-                            egui::Button::new("Save all").min_size(BUTTON_SIZE.into()),
-                        )
-                        .clicked()
-                    {
-                        self.save_all();
-                    }
-                    if ui
-                        .add_sized(BUTTON_SIZE, egui::Button::new("Exit"))
-                        .clicked()
-                    {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
+                if self.page == Page::Log && self.search.is_empty() {
+                    self.log_page(ui);
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page as u8)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.page(ui));
             });
+        self.guard_close(&context);
+    }
+}
 
-        egui::CentralPanel::default_margins().show(root, |ui| {
-            if let Some(p) = crate::progress::snapshot() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(&p.stage);
-                    if p.total > 0 {
-                        ui.add(
-                            egui::ProgressBar::new(p.done as f32 / p.total.max(1) as f32)
-                                .show_percentage()
-                                .desired_width(220.0),
-                        );
-                        ui.label(format!("{}/{}", p.done, p.total));
-                    }
-                });
-                ui.add_space(8.0);
-            }
-            egui::ScrollArea::vertical()
-                .id_salt("page")
-                .auto_shrink([false, false])
-                .show(ui, |ui| match self.page {
-                    Page::Home => self.home_page(ui),
-                    Page::FastFlags => self.fast_flags_page(ui),
-                    Page::Settings => self.settings_page(ui),
-                    Page::About => self.about_page(ui),
-                });
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_game_is_found_in_the_log() {
+        let log = "[INFO] In the game: 5 frame(s)\n[INFO] In the game: 9 frame(s)\n[INFO] In the menus: 1\n";
+        assert_eq!(last_game(log), Some("9 frame(s)"));
+        assert_eq!(last_game("[INFO] In the menus: 1"), None);
+    }
+
+    #[test]
+    fn numbers_are_written_as_short_as_possible() {
+        assert_eq!(number_text(0.30000000000000004), "0.3");
+        assert_eq!(number_text(120.0), "120");
+        assert_eq!(number_text(0.0), "0");
     }
 }

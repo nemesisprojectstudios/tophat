@@ -14,10 +14,12 @@ use eframe::egui::{Align, Color32, FontFamily, FontId};
 use eframe::epaint::text::{Fonts, TextOptions};
 use serde_json::Value;
 
+use super::display_size::DisplaySize;
 use super::text_editor::{TextBox, TextEditor, TextStyle};
 
 const DEFAULT_COLOR: [u8; 4] = [212, 216, 225, 255];
 const SELECTION_COLOR: [u8; 4] = [65, 132, 228, 112];
+const PANEL_COLOR: [u8; 4] = [18, 20, 23, 200];
 const DEFAULT_SCALE: f32 = 0.795;
 const EMOJI_FONT: &str = "TwemojiMozilla.ttf";
 // Laying out a whole pasted book for every key press would stall the game.
@@ -140,20 +142,45 @@ impl TextOverlay {
         (Fonts::new(TextOptions::default(), definitions), scale)
     }
 
-    /// One line in the window's lower left corner.
-    pub fn draw_counter(&mut self, text: String, window_height: f32) -> Vec<Rectangle> {
+    /// A line on a dark panel, in the window's lower left corner.
+    pub fn draw_counter(&mut self, text: String, window: DisplaySize) -> Vec<Rectangle> {
+        self.draw_label(text, [20.0, window.height as f32 - 42.0, 400.0, 28.0], 0)
+    }
+
+    /// A line on a dark panel at the top, below Roblox's own buttons.
+    pub fn draw_notice(&mut self, text: String, window: DisplaySize) -> Vec<Rectangle> {
+        self.draw_label(text, [20.0, 72.0, window.width as f32 - 40.0, 28.0], 2)
+    }
+
+    fn draw_label(&mut self, text: String, area: [f32; 4], alignment: i32) -> Vec<Rectangle> {
         let text_box = TextBox {
             text,
-            area: [12.0, window_height - 40.0, 200.0, 28.0],
+            area,
             style: TextStyle {
                 font_size: 24.0,
                 font: 4,
                 color: -1,
+                x_alignment: alignment,
+                y_alignment: 1,
                 ..Default::default()
             },
             ..Default::default()
         };
-        self.draw_text(&TextEditor::new(text_box), false)
+        let drawn = self.draw_text(&TextEditor::new(text_box), false);
+        let left = drawn.iter().map(|part| part.position[0]).min();
+        let right = drawn
+            .iter()
+            .map(|part| part.position[0] + part.size[0] as i16)
+            .max();
+        let (Some(left), Some(right)) = (left, right) else {
+            return drawn;
+        };
+        let panel = Rectangle {
+            position: [left - 10, area[1] as i16 - 4],
+            size: [(right - left + 20) as u16, area[3] as u16 + 8],
+            color: PANEL_COLOR,
+        };
+        [&[panel][..], &drawn].concat()
     }
 
     /// The text, selection and cursor of a focused box, in window pixels.

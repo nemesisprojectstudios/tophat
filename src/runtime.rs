@@ -136,6 +136,8 @@ pub mod paths;
 #[cfg(target_os = "linux")]
 pub mod performance;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod server_info;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod session;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod startup_bridges;

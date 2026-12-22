@@ -7,6 +7,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::Duration;
+
+use crate::roblox_settings::{self, Property};
 
 /// The display's rate in frames per second, which is the limit by default.
 static DISPLAY_RATE: OnceLock<u32> = OnceLock::new();
@@ -59,12 +62,18 @@ fn settings_for(
     memory: u64,
     frame_rate_limit: Option<&str>,
     display_rate: Option<u32>,
+    keeps_workers: bool,
 ) -> Vec<(&'static str, String)> {
+    let (minimum, asynchronous) = if keeps_workers {
+        (cores, cores)
+    } else {
+        (0, cores.min(3))
+    };
     let mut settings = vec![
-        ("FIntTaskSchedulerThreadMin", "0".to_string()),
+        ("FIntTaskSchedulerThreadMin", minimum.to_string()),
         (
             "FIntTaskSchedulerAsyncTasksMinimumThreadCount",
-            cores.min(3).to_string(),
+            asynchronous.to_string(),
         ),
         ("FIntTaskSchedulerAutoThreadLimit", cores.to_string()),
         (
@@ -96,35 +105,65 @@ fn frame_rate_cap(limit: Option<&str>) -> Option<u32> {
     }
 }
 
-/// Roblox's settings file with another frame rate limit, or none if it does not
-/// look as expected.
-fn with_frame_rate_cap(text: &str, cap: u32) -> Option<String> {
-    const OPEN: &str = "<int name=\"FramerateCap\">";
-    if let Some((before, rest)) = text.split_once(OPEN) {
-        let after = &rest[rest.find("</int>")?..];
-        return Some(format!("{before}{OPEN}{cap}{after}"));
-    }
-    let (before, after) = text.split_once("<Properties>\n")?;
-    Some(format!("{before}<Properties>\n{OPEN}{cap}</int>\n{after}"))
+const MEMORY_CHECK: Duration = Duration::from_millis(500);
+
+/// RAM and swap in use, from `/proc/self/status`.
+fn committed_memory(status: &str) -> Option<u64> {
+    let field = |name: &str| -> Option<u64> {
+        let line = status.lines().find_map(|line| line.strip_prefix(name))?;
+        let kibibytes: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kibibytes * 1024)
+    };
+    Some(field("VmRSS:")? + field("VmSwap:").unwrap_or(0))
 }
 
-/// Must run before Roblox reads its settings file. It has none until its first
-/// run ends.
+/// Closes Roblox when it grows past `performance.memory_limit_mb`, before the
+/// whole desktop starts to swap.
+pub fn limit_memory() {
+    let config = crate::config::load_text();
+    let limit = crate::yamlcfg::get(&config, "performance.memory_limit_mb")
+        .and_then(|limit| limit.parse::<u64>().ok())
+        .filter(|limit| *limit > 0);
+    let Some(limit) = limit else {
+        return;
+    };
+    std::thread::spawn(move || loop {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        if committed_memory(&status).is_some_and(|used| used / MEBIBYTE >= limit) {
+            crate::logger::error(&format!(
+                "Roblox used more than {limit} MB of RAM; closing (performance.memory_limit_mb)"
+            ));
+            unsafe { libc::_exit(137) };
+        }
+        std::thread::sleep(MEMORY_CHECK);
+    });
+}
+
+const FRAME_RATE_CAP: Property = Property {
+    kind: "int",
+    name: "FramerateCap",
+    axis: None,
+};
+
+/// Must run before Roblox reads its settings file.
 pub fn write_frame_rate_cap(android_data_root: &Path) {
     let config = crate::config::load_text();
     let limit = crate::yamlcfg::get(&config, "graphics.frame_rate_limit");
     let Some(cap) = frame_rate_cap(limit.as_deref()) else {
         return;
     };
-    let file = android_data_root.join("files/appData/GlobalBasicSettings_13.xml");
-    let Ok(text) = std::fs::read_to_string(&file) else {
-        return;
-    };
-    let is_written = with_frame_rate_cap(&text, cap).is_some_and(|new| {
-        new == text || super::client_settings::replace_file(&file, &new).is_ok()
+    let file = roblox_settings::file_in(android_data_root);
+    let written = roblox_settings::load(&file).and_then(|text| {
+        let new = FRAME_RATE_CAP.set(&text, &cap.to_string());
+        if new == text {
+            return Ok(());
+        }
+        roblox_settings::save(&file, &new)
     });
-    if !is_written {
-        crate::logger::warn("Cannot set the frame rate limit in Roblox's settings");
+    if let Err(error) = written {
+        crate::logger::warn(&format!(
+            "Cannot set the frame rate limit in Roblox's settings: {error}"
+        ));
     }
 }
 
@@ -138,7 +177,10 @@ pub fn settings() -> Vec<(&'static str, String)> {
         memory / MEBIBYTE
     ));
     let display_rate = DISPLAY_RATE.get().copied();
-    settings_for(cores, memory, limit.as_deref(), display_rate)
+    let keeps_workers = crate::yamlcfg::get(&config, "performance.multithreaded_rendering")
+        .as_deref()
+        == Some("true");
+    settings_for(cores, memory, limit.as_deref(), display_rate, keeps_workers)
 }
 
 #[cfg(test)]
@@ -159,19 +201,22 @@ mod tests {
         for other in [None, Some("display"), Some("144")] {
             assert_eq!(frame_rate_cap(other), None);
         }
-        let file = |line: &str| format!("<roblox>\n<Properties>\n{line}</Properties>\n");
-        let capped = file("<int name=\"FramerateCap\">360</int>\n");
-        let old = file("<int name=\"FramerateCap\">-1</int>\n");
-        for text in [file(""), old, capped.clone()] {
-            assert_eq!(with_frame_rate_cap(&text, 360).as_ref(), Some(&capped));
-        }
-        assert_eq!(with_frame_rate_cap("broken", 360), None);
+    }
+
+    #[test]
+    fn the_memory_limit_counts_ram_and_swap() {
+        let status = "Name:\ttophat\nVmRSS:\t  2048 kB\nVmSwap:\t    1024 kB\nThreads:\t3\n";
+        assert_eq!(committed_memory(status), Some(3 * MEBIBYTE));
+        assert_eq!(committed_memory("VmRSS: 1024 kB\n"), Some(MEBIBYTE));
+        assert_eq!(committed_memory("VmSwap: 1024 kB\n"), None);
+        let own = std::fs::read_to_string("/proc/self/status").unwrap();
+        assert!(committed_memory(&own).unwrap() > 0);
     }
 
     #[test]
     fn only_a_rate_the_scheduler_knows_is_set() {
         let rate = |limit| {
-            settings_for(6, 0, limit, Some(165))
+            settings_for(6, 0, limit, Some(165), false)
                 .into_iter()
                 .find(|(name, _)| *name == "DFIntTaskSchedulerTargetFps")
                 .map(|(_, value)| value)
