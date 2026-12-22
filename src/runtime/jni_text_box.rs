@@ -11,12 +11,13 @@ use std::sync::Mutex;
 use super::jni_ffi::JValue;
 use super::jni_roblox::{receiver_class, string_argument, ENGINE_CALLBACK_CLASS};
 use super::jnivm::{Array, FieldValue, JObjectHandle, Vm};
-use super::text_editor::TextBox;
+use super::text_editor::{TextBox, TextStyle};
 
 const INFO_CLASS: &str = "com/roblox/engine/jni/model/NativeTextBoxInfo";
 const SHOW_SIGNATURE: &str = "(JZ[BLcom/roblox/engine/jni/model/NativeTextBoxInfo;)V";
 // Newer Roblox versions append arguments to this constructor.
 const INFO_SIGNATURE: &str = "(FFFFFZIIIIIIZZ";
+const PADDING: [&str; 4] = ["paddingLeft", "paddingTop", "paddingRight", "paddingBottom"];
 
 #[derive(Debug, PartialEq)]
 pub enum TextCommand {
@@ -63,11 +64,25 @@ pub fn constructed(vm: &mut Vm, object: JObjectHandle, signature: &str, args: *c
         ("y", float(1)),
         ("width", float(2)),
         ("height", float(3)),
+        ("fontSize", float(4)),
         ("multiline", boolean(5)),
+        ("xAlignment", int(6)),
+        ("yAlignment", int(7)),
+        ("textColor", int(8)),
+        ("font", int(9)),
         ("textInputType", int(10)),
         ("manualFocusRelease", boolean(12)),
+        ("textWrapped", boolean(13)),
     ] {
         let _ = vm.set_instance_field_named(object.get(), INFO_CLASS, name, value);
+    }
+    let appended = signature[INFO_SIGNATURE.len()..].trim_end_matches(")V");
+    let first = INFO_SIGNATURE.len() - 1 + usize::from(appended.starts_with('Z'));
+    if appended.ends_with("FFFF") {
+        for (index, name) in PADDING.into_iter().enumerate() {
+            let value = float(first + index);
+            let _ = vm.set_instance_field_named(object.get(), INFO_CLASS, name, value);
+        }
     }
 }
 
@@ -81,8 +96,19 @@ fn shown(vm: &Vm, args: *const JValue) -> Option<TextCommand> {
         return None;
     };
     let text = String::from_utf8(text.iter().map(|byte| *byte as u8).collect()).ok()?;
+    (handle > 0).then(|| {
+        TextCommand::Show(TextBox {
+            handle,
+            text,
+            ..described(vm, info)
+        })
+    })
+}
+
+/// The box a `NativeTextBoxInfo` describes, without its handle and text.
+pub fn described(vm: &Vm, info: u64) -> TextBox {
     let float = |name| match vm.instance_field_named(info, name) {
-        Some(FieldValue::Float(value)) => value,
+        Some(FieldValue::Float(value)) if value.is_finite() => value,
         _ => 0.0,
     };
     let boolean = |name| {
@@ -91,20 +117,27 @@ fn shown(vm: &Vm, args: *const JValue) -> Option<TextCommand> {
             Some(FieldValue::Boolean(true))
         )
     };
-    let input_type = match vm.instance_field_named(info, "textInputType") {
+    let int = |name| match vm.instance_field_named(info, name) {
         Some(FieldValue::Int(value)) => value,
         _ => 0,
     };
-    (handle > 0).then(|| {
-        TextCommand::Show(TextBox {
-            handle,
-            text,
-            multiline: boolean("multiline"),
-            manual_focus_release: boolean("manualFocusRelease"),
-            input_type,
-            area: [float("x"), float("y"), float("width"), float("height")],
-        })
-    })
+    TextBox {
+        handle: 0,
+        text: String::new(),
+        multiline: boolean("multiline"),
+        manual_focus_release: boolean("manualFocusRelease"),
+        input_type: int("textInputType"),
+        area: ["x", "y", "width", "height"].map(float),
+        style: TextStyle {
+            font_size: float("fontSize"),
+            font: int("font"),
+            color: int("textColor"),
+            x_alignment: int("xAlignment"),
+            y_alignment: int("yAlignment"),
+            wrapped: boolean("textWrapped"),
+            padding: PADDING.map(float),
+        },
+    }
 }
 
 /// The request behind a Java method call, if it is one.
@@ -141,13 +174,17 @@ mod tests {
         let mut vm = Vm::new();
         let class = vm.class_handle(INFO_CLASS);
         let info = vm.allocate_object(class).unwrap();
-        let mut fields = [JValue::zero(); 15];
+        let mut fields = [JValue::zero(); 19];
         fields[0].f = 10.0;
         fields[2].f = 200.0;
+        fields[4].f = 20.0;
         fields[5].z = 1;
+        fields[7].i = 1;
+        fields[9].i = 47;
         fields[10].i = 5;
         fields[12].z = 1;
-        constructed(&mut vm, info, "(FFFFFZIIIIIIZZZ)V", fields.as_ptr());
+        fields[15].f = 8.0;
+        constructed(&mut vm, info, "(FFFFFZIIIIIIZZZFFFF)V", fields.as_ptr());
 
         let text = vm.new_array(Array::Byte("né".bytes().map(|byte| byte as i8).collect()));
         let mut args = [JValue::zero(); 4];
@@ -164,6 +201,13 @@ mod tests {
                 manual_focus_release: true,
                 input_type: 5,
                 area: [10.0, 0.0, 200.0, 0.0],
+                style: TextStyle {
+                    font_size: 20.0,
+                    font: 47,
+                    y_alignment: 1,
+                    padding: [8.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
             }))
         );
     }

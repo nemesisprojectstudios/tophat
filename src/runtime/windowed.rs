@@ -11,8 +11,9 @@ use crate::logger::{info, warn};
 use super::display_size::{self, DisplaySize};
 use super::guest::{GuestLibrary, MainThread, NativeCalls};
 use super::input::{GuestInput, Input};
-use super::vulkan;
+use super::text_overlay::TextOverlay;
 use super::window::GameWindow;
+use super::{vulkan, vulkan_text};
 
 // Roblox posts main-thread work without any signal to wait for, so it has to be
 // polled. The default 50 us timer slack would stretch every rest by half.
@@ -140,6 +141,7 @@ pub fn run(
     // Clicks made while Roblox was starting were not meant for it.
     window.take_events();
     let mut input = Input::new(roblox_input, window.has_focus());
+    let mut overlay = TextOverlay::new(std::path::Path::new(session.asset_path));
     while turn(window)? {
         for event in window.take_events() {
             input.handle(event);
@@ -147,6 +149,9 @@ pub fn run(
         input.apply_text_commands();
         window.set_mouse_locked(input.update_lock(Instant::now()), input.position());
         window.set_text_area(input.text_area());
+        if let Some(editor) = input.changed_editor(Instant::now()) {
+            vulkan_text::show(editor.map(|editor| overlay.draw(editor)));
+        }
         if resizes.changed(display_size::window_size(), Instant::now()) {
             calls.update_surface(session.asset_path)?;
         }

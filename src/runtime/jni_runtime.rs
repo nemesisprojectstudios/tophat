@@ -241,6 +241,47 @@ impl JniRuntime {
         Ok(vm.new_string_utf16(&units).get() as *mut c_void)
     }
 
+    /// The text of a Java string.
+    pub fn string(&self, raw: *mut c_void) -> Option<String> {
+        let vm = self.shared.vm.lock().ok()?;
+        match vm.resolve_handle(raw as u64)? {
+            ResolvedHandle::String(string) => Some(vm.string(string)?.utf8()),
+            _ => None,
+        }
+    }
+
+    /// Reads and frees the `NativeTextBoxInfo` Roblox returned.
+    #[cfg(target_os = "linux")]
+    pub fn take_text_box(&self, info: *mut c_void) -> Option<super::text_editor::TextBox> {
+        if info.is_null() {
+            return None;
+        }
+        let mut vm = self.shared.vm.lock().ok()?;
+        let text_box = super::jni_text_box::described(&vm, info as u64);
+        vm.discard_object(info as u64);
+        Some(text_box)
+    }
+
+    pub fn int_field(&self, object: *mut c_void, name: &str) -> Option<i32> {
+        let vm = self.shared.vm.lock().ok()?;
+        match vm.instance_field_named(object as u64, name)? {
+            FieldValue::Int(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn set_int_field(
+        &self,
+        object: *mut c_void,
+        class_name: &str,
+        name: &str,
+        value: i32,
+    ) -> Result<(), String> {
+        let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        vm.set_instance_field_named(object as u64, class_name, name, FieldValue::Int(value))
+            .map_err(|code| format!("cannot set {class_name}.{name}: {code}"))
+    }
+
     /// Clears a pending exception and returns whether there was one.
     pub fn take_exception(&self) -> bool {
         self.shared.vm.lock().is_ok_and(|mut vm| {
@@ -3097,7 +3138,7 @@ mod tests {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum ParameterKind {
     Boolean,
     Byte,
@@ -3127,10 +3168,8 @@ fn parameter_kinds(parameters: &str) -> Option<Vec<ParameterKind>> {
     let mut kinds = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
-        while index < bytes.len() && bytes[index] == b'[' {
-            index += 1;
-        }
-        let kind = match bytes.get(index).copied()? {
+        let element = index + bytes[index..].iter().position(|byte| *byte != b'[')?;
+        let kind = match bytes[element] {
             b'Z' => ParameterKind::Boolean,
             b'B' => ParameterKind::Byte,
             b'C' => ParameterKind::Char,
@@ -3139,16 +3178,20 @@ fn parameter_kinds(parameters: &str) -> Option<Vec<ParameterKind>> {
             b'J' => ParameterKind::Long,
             b'F' => ParameterKind::Float,
             b'D' => ParameterKind::Double,
-            b'L' => {
-                let end = bytes[index + 1..].iter().position(|byte| *byte == b';')? + index + 1;
-                index = end + 1;
-                ParameterKind::Object
-            }
+            b'L' => ParameterKind::Object,
             _ => return None,
         };
-        if !matches!(kind, ParameterKind::Object) {
-            index += 1;
-        }
+        let length = match kind {
+            ParameterKind::Object => bytes[element..].iter().position(|byte| *byte == b';')? + 1,
+            _ => 1,
+        };
+        // An array of numbers is an object like any other array.
+        let kind = if element > index {
+            ParameterKind::Object
+        } else {
+            kind
+        };
+        index = element + length;
         kinds.push(kind);
         if kinds.len() > 256 {
             return None;
@@ -4336,5 +4379,16 @@ mod env_lookup_tests {
         assert!(shared_from_env(first_env).is_some());
         drop(first);
         assert!(shared_from_env(first_env).is_none());
+    }
+
+    #[test]
+    fn arrays_are_passed_as_whole_handles() {
+        use ParameterKind::{Byte, Int, Long, Object};
+        assert_eq!(
+            parameter_kinds("J[BLjava/lang/String;B[[I[Ljava/lang/String;I"),
+            Some(vec![Long, Object, Object, Byte, Object, Object, Int])
+        );
+        assert_eq!(parameter_kinds("I["), None);
+        assert_eq!(parameter_kinds("Ljava/lang/String"), None);
     }
 }

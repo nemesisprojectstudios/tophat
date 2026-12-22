@@ -24,6 +24,30 @@ pub struct TextBox {
     pub input_type: i32,
     /// Left, top, width and height in window pixels.
     pub area: [f32; 4],
+    pub style: TextStyle,
+}
+
+/// How Roblox draws the box's text when it is not being edited.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextStyle {
+    pub font_size: f32,
+    /// Roblox's font number.
+    pub font: i32,
+    /// Alpha, red, green and blue.
+    pub color: i32,
+    /// 0 is left, 1 right and 2 center.
+    pub x_alignment: i32,
+    /// 0 is top, 1 center and 2 bottom.
+    pub y_alignment: i32,
+    pub wrapped: bool,
+    /// Left, top, right and bottom.
+    pub padding: [f32; 4],
+}
+
+impl TextBox {
+    pub fn is_password(&self) -> bool {
+        PASSWORD_TYPES.contains(&self.input_type)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +111,19 @@ impl TextEditor {
         self.text_box.text[..self.cursor].encode_utf16().count() as i32
     }
 
-    fn selection(&self) -> (usize, usize) {
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Takes over a new place and look without touching the text.
+    pub fn restyle(&mut self, area: [f32; 4], style: TextStyle) -> bool {
+        let changed = self.text_box.area != area || self.text_box.style != style;
+        self.text_box.area = area;
+        self.text_box.style = style;
+        changed
+    }
+
+    pub fn selection(&self) -> (usize, usize) {
         (self.cursor.min(self.anchor), self.cursor.max(self.anchor))
     }
 
@@ -199,8 +235,7 @@ impl TextEditor {
                 self.move_to(self.text_box.text.len(), true)
             }
             EditKey::Copy | EditKey::Cut => {
-                let is_password = PASSWORD_TYPES.contains(&self.text_box.input_type);
-                if !has_selection || is_password {
+                if !has_selection || self.text_box.is_password() {
                     return Change::None;
                 }
                 clipboard.write(&self.text_box.text[begin..end]);

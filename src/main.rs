@@ -359,6 +359,12 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
         return Err("no active payload to launch".to_string());
     }
     let mut stop = LaunchStop::install()?;
+    // Roblox needs both later; its library takes longer to load than they do.
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(|| {
+        runtime::client_settings::current();
+        runtime::browser_tracker::cookie();
+    });
     #[cfg(target_os = "linux")]
     let mut window = open_game_window()?;
     std::env::set_var("MOCKTAIL_ROBLOX_VERSION", &active.version_name);

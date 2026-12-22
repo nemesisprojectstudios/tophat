@@ -62,6 +62,10 @@ pub mod bionic_stdio;
 #[cfg(unix)]
 #[allow(dead_code)]
 pub mod bionic_sysconf;
+#[cfg(target_os = "linux")]
+pub mod browser_tracker;
+#[allow(dead_code)]
+pub mod client_settings;
 #[allow(dead_code)]
 pub mod command_line;
 #[cfg(all(unix, target_pointer_width = "64"))]
@@ -108,15 +112,21 @@ pub mod launch;
 pub mod launch_uri;
 #[allow(dead_code)]
 pub mod linker;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod message_bus;
 pub mod paths;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod startup_bridges;
 #[cfg(target_os = "linux")]
 pub mod text_editor;
 #[cfg(target_os = "linux")]
+pub mod text_overlay;
+#[cfg(target_os = "linux")]
 pub mod vulkan;
 #[cfg(target_os = "linux")]
 pub mod vulkan_etc2;
+#[cfg(target_os = "linux")]
+pub mod vulkan_text;
 #[cfg(target_os = "linux")]
 pub mod window;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

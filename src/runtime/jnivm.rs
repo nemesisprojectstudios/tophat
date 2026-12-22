@@ -117,7 +117,7 @@ pub struct FieldDescriptor {
 #[derive(Clone, Debug)]
 pub struct Object {
     pub class: JObjectHandle,
-    pub fields: HashMap<JFieldId, FieldValue>,
+    pub fields: HashMap<String, FieldValue>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -215,7 +215,6 @@ pub struct Vm {
     fields: HashMap<JFieldId, FieldDescriptor>,
     field_keys: HashMap<(String, String, String, bool), JFieldId>,
     static_fields: HashMap<JFieldId, FieldValue>,
-    named_fields: HashMap<(String, String), FieldValue>,
     named_static_fields: HashMap<(String, String), FieldValue>,
     pending_exception: Option<JObjectHandle>,
     attachments: HashMap<ThreadId, JniEnvHandle>,
@@ -238,7 +237,6 @@ impl Vm {
             fields: HashMap::new(),
             field_keys: HashMap::new(),
             static_fields: HashMap::new(),
-            named_fields: HashMap::new(),
             named_static_fields: HashMap::new(),
             pending_exception: None,
             attachments: HashMap::new(),
@@ -469,6 +467,11 @@ impl Vm {
         Ok(handle)
     }
 
+    /// Frees an object that nothing refers to any more.
+    pub fn discard_object(&mut self, raw: u64) {
+        self.objects.remove(&JObjectHandle::from_raw(raw));
+    }
+
     pub fn singleton_object(&mut self, class_name: &str) -> Option<JObjectHandle> {
         if let Some(object) = self.singletons.get(class_name) {
             return Some(*object);
@@ -555,35 +558,33 @@ impl Vm {
         Some((object, descriptor))
     }
 
+    /// Objects made here rather than by Roblox's constructors carry no values of
+    /// their own, so a missing one comes from the class's prepared singleton.
+    fn stored_field(&self, object: JObjectHandle, name: &str) -> Option<FieldValue> {
+        let object = self.objects.get(&object)?;
+        object.fields.get(name).copied().or_else(|| {
+            let prepared = self.singletons.get(self.class_name(object.class)?)?;
+            self.objects.get(prepared)?.fields.get(name).copied()
+        })
+    }
+
     pub fn instance_field(&self, raw: u64, field: JFieldId) -> Option<FieldValue> {
         let (object, descriptor) = self.field_object(raw, field)?;
         let default = FieldValue::for_signature(&descriptor.signature);
-        if let Some(value) = self
-            .named_fields
-            .get(&(descriptor.class_name.clone(), descriptor.name.clone()))
-            .filter(|value| std::mem::discriminant(*value) == std::mem::discriminant(&default))
-        {
-            return Some(*value);
-        }
-        if let Some(value) = self.objects.get(&object)?.fields.get(&field) {
-            return Some(*value);
-        }
-        Some(default)
+        let stored = self
+            .stored_field(object, &descriptor.name)
+            .filter(|value| std::mem::discriminant(value) == std::mem::discriminant(&default));
+        Some(stored.unwrap_or(default))
     }
 
     pub fn instance_field_named(&self, raw: u64, name: &str) -> Option<FieldValue> {
         let ResolvedHandle::Object(object) = self.resolve_handle(raw)? else {
             return None;
         };
-        let class_name = self
-            .class_name(self.objects.get(&object)?.class)?
-            .to_string();
-        if let Some(value) = self
-            .named_fields
-            .get(&(class_name.clone(), name.to_string()))
-        {
-            return Some(*value);
+        if let Some(value) = self.stored_field(object, name) {
+            return Some(value);
         }
+        let class_name = self.class_name(self.objects.get(&object)?.class)?;
         let field = self.fields.iter().find(|(_, descriptor)| {
             !descriptor.is_static && descriptor.class_name == class_name && descriptor.name == name
         })?;
@@ -612,8 +613,11 @@ impl Vm {
                 return Err(JNI_EINVAL);
             }
         }
-        self.named_fields
-            .insert((class_name.to_string(), name.to_string()), value);
+        self.objects
+            .get_mut(&object)
+            .ok_or(JNI_EINVAL)?
+            .fields
+            .insert(name.to_string(), value);
         Ok(())
     }
 
@@ -629,24 +633,15 @@ impl Vm {
                 return Err(JNI_EINVAL);
             }
         }
-        if std::mem::discriminant(
-            &self
-                .objects
-                .get(&object)
-                .and_then(|object| object.fields.get(&field))
-                .copied()
-                .unwrap_or_else(|| FieldValue::for_signature(&descriptor.signature)),
-        ) != std::mem::discriminant(&value)
-        {
+        let expected = FieldValue::for_signature(&descriptor.signature);
+        if std::mem::discriminant(&expected) != std::mem::discriminant(&value) {
             return Err(JNI_EINVAL);
         }
         self.objects
             .get_mut(&object)
             .ok_or(JNI_EINVAL)?
             .fields
-            .insert(field, value);
-        self.named_fields
-            .insert((descriptor.class_name, descriptor.name), value);
+            .insert(descriptor.name, value);
         Ok(())
     }
 

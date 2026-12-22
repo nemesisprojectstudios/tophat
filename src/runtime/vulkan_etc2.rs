@@ -1206,7 +1206,7 @@ unsafe extern "system" fn queue_submit2(
     submit(queue, count, host.as_ptr(), fence)
 }
 
-unsafe extern "system" fn destroy_device(
+pub(super) unsafe extern "system" fn destroy_device(
     device: vk::Device,
     allocator: *const vk::AllocationCallbacks,
 ) {
