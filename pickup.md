@@ -107,6 +107,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 
 80. The slow frame line now also has the main thread's work and gaps, the overlay and the drawing thread's processor time, each next to its usual value. "Main thread's work" includes waiting for the picture, so compare it with the usual value. On the software GPU, slow frames only came from startup, with or without the overlay.
 81. `src/updates.rs` looks for updates on request. A copy built in a Git checkout asks `origin` for `main`; others ask GitHub's releases, which a private repository does not show.
+82. On Windows 10 (19045) with a GeForce GT 720, Tophat downloaded and installed 0.751.0.7511602 and started the real app twice with Direct3D 11 requested (91 s and 191 s, exit code 0). The log does not show the frame rate, whether a game was joined, or which renderer Roblox used. Vulkan and Roblox links are not tested there yet.
 
 ## Validation of this change
 
