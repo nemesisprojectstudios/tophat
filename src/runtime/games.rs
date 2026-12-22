@@ -441,7 +441,7 @@ impl Games {
     }
 
     /// Moves between Roblox's app and its games, on the main thread. Returns
-    /// true once the app is back and may have missed a resize.
+    /// true once the app is back and has to be restarted.
     pub fn serve(&mut self) -> Result<bool, String> {
         self.rejoin();
         let is_done = match &self.state {
@@ -483,13 +483,11 @@ impl Games {
             self.has_ended = true;
             self.state = State::App;
             self.active.clear();
-            let app_missed_resize = std::mem::take(&mut self.resized);
+            self.resized = false;
             request_missed();
-            if app_missed_resize {
-                // The app gets its size before another game starts.
-                NEWS.store(true, Ordering::Release);
-                return Ok(true);
-            }
+            // The app is restarted before another game starts.
+            NEWS.store(true, Ordering::Release);
+            return Ok(true);
         }
         request_linked();
         let Some(next) = lock(&REQUESTED).take() else {
@@ -540,6 +538,7 @@ impl Games {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::c_char;
 
     #[test]
     fn only_a_broken_connection_rejoins() {
@@ -548,6 +547,16 @@ mod tests {
         assert!(!is_disconnect(&received(267)));
         assert!(!is_disconnect("[FLog::Network] Joining"));
         assert!(is_disconnect("Lost connection to x: ID_CONNECTION_LOST"));
+    }
+
+    #[test]
+    fn roblox_logs_a_broken_connection_with_a_format() {
+        let print: unsafe extern "C" fn(i32, *const c_char, *const c_char, ...) -> i32 =
+            crate::runtime::android_stub::__android_log_print;
+        let (tag, format) = (c"rbx".as_ptr(), c"%s: %d".as_ptr());
+        let reason = c"Disconnect reason received".as_ptr();
+        unsafe { print(4, tag, format, reason, 277i32) };
+        assert!(DISCONNECTED.swap(false, Ordering::AcqRel));
     }
 
     #[test]

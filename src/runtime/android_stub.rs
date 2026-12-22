@@ -216,7 +216,25 @@ pub unsafe extern "C" fn __android_log_assert(
     libc::abort()
 }
 
-pub extern "C" fn __android_log_print(
+/// Roblox writes most of its log this way. Longer lines are cut off.
+#[cfg(target_os = "linux")]
+pub unsafe extern "C" fn __android_log_print(
+    _priority: i32,
+    _tag: *const c_char,
+    format: *const c_char,
+    arguments: ...
+) -> i32 {
+    if format.is_null() {
+        return 0;
+    }
+    let mut line = [0 as c_char; 2048];
+    super::bionic_locale::bionic_vsnprintf_ffi(line.as_mut_ptr(), line.len(), format, arguments);
+    observe_log(line.as_ptr());
+    0
+}
+
+#[cfg(not(target_os = "linux"))]
+pub unsafe extern "C" fn __android_log_print(
     _priority: i32,
     _tag: *const c_char,
     _format: *const c_char,
@@ -335,7 +353,7 @@ mod tests {
         unsafe { AConfiguration_delete(configuration) };
 
         assert_eq!(
-            __android_log_print(0, c"tag".as_ptr(), c"message".as_ptr()),
+            unsafe { __android_log_print(0, c"tag".as_ptr(), c"message".as_ptr()) },
             0
         );
         assert_eq!(

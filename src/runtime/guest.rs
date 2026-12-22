@@ -49,6 +49,7 @@ const NATIVE_GL_CLASS: &str = "com/roblox/engine/jni/NativeGLInterface";
 const NATIVE_GL_PREFIX: &str = "Java_com_roblox_engine_jni_NativeGLInterface_";
 
 type NoArgument = unsafe extern "C" fn(*mut JniEnv, *mut c_void);
+type StartApp = unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void);
 type UpdateSurface = unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, *mut c_void);
 type SetBackground = unsafe extern "C" fn(*mut JniEnv, *mut c_void, u8, *mut c_void);
 
@@ -60,6 +61,7 @@ pub struct NativeCalls {
     pause: Option<u64>,
     destroy: Option<u64>,
     update_surface: Option<u64>,
+    start: Option<u64>,
 }
 
 impl NativeCalls {
@@ -112,6 +114,25 @@ impl NativeCalls {
         unsafe { function(env, self.class, surface, platform) };
         if self.jni.has_exception()? {
             return Err("the surface update left a pending JNI exception".to_string());
+        }
+        Ok(())
+    }
+
+    /// Wakes Roblox's app after a game. It draws again by itself, but ignores
+    /// all input until it was paused and started once more.
+    pub fn restart_app(&self, asset_path: &str, app_params: &str) -> Result<(), String> {
+        let Some(address) = self.start.filter(|_| self.pause.is_some()) else {
+            return Ok(());
+        };
+        self.call(self.pause)?;
+        self.set_background(true, "ASMA.stop")?;
+        self.set_background(false, "ASMA.start")?;
+        let env = self.jni.attach_current_thread()?;
+        let params = self.jni.start_app_params(app_params, asset_path, false)?;
+        let function: StartApp = unsafe { std::mem::transmute(address) };
+        unsafe { function(env, self.class, params) };
+        if self.jni.has_exception()? {
+            return Err("restarting the app left a pending JNI exception".to_string());
         }
         Ok(())
     }
@@ -536,6 +557,7 @@ impl GuestLibrary {
             pause: find("nativeAppBridgeV2PauseApp")?,
             destroy: find("nativeAppBridgeV2DestroyApp")?,
             update_surface: find("nativeAppBridgeV2UpdateSurfaceAppWithPlatformParams")?,
+            start: find("nativeAppBridgeV2StartAppWithParams")?,
         })
     }
 

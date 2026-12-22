@@ -68,9 +68,14 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 49. `FIntRenderThrottleTimeout` is 0. Roblox otherwise draws its menus once a second until its scripts report ready or 10 seconds pass, at startup and probably again after each game.
 50. The unreadable overlay at the top left was Roblox's own hint that its menu moved. It is marked as seen in `appStorage.json`.
 
+51. After a game Roblox's app draws but ignores input until it is paused and started again (`NativeCalls::restart_app`). Starting it alone, updating its surface, cycling the task scheduler and `setActive` do not help. Reproduced with a refused join on the stand-in server: press Cancel in the error window.
+52. `dispatch_method` gives handlers the object itself. Roblox opened its sound device through one reference and wrote through another, so all sound was dropped and FMOD spun; the voice chat had the same fault.
+53. `__android_log_print` formats its line. Roblox logs almost everything through it, so the ping, the server's city and rejoining never saw anything before.
+54. The settings window has egui's `clipboard` feature, for copy and paste.
+
 ## Validation of this change
 
-- 341 unit tests pass, including race tests that hung on the previous code.
+- 343 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -103,7 +108,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 
 ## Remaining increments
 
-1. Confirm on the RTX 2060 that the menus react after leaving a game.
+1. Confirm on the RTX 2060 that the menus react after leaving a game, that sound plays and that the ping shows.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
 3. Measure how long the texture encoder takes on the RTX 2060, and adjust `BLOCKS_PER_SECOND` in `vulkan_etc2.rs`.
 4. Continue with the remaining Nightcap features.

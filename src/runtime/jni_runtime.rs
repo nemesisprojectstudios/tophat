@@ -3103,6 +3103,42 @@ mod tests {
     }
 
     #[test]
+    fn a_handler_knows_an_object_by_any_reference() {
+        unsafe extern "C" fn itself(
+            _: *mut JniEnv,
+            receiver: *mut c_void,
+            _: *const JValue,
+        ) -> JValue {
+            JValue { l: receiver }
+        }
+        let runtime = JniRuntime::new().unwrap();
+        let env = runtime.attach_current_thread().unwrap();
+        runtime
+            .register_method_handler("example/Test", "answer", "()I", false, itself)
+            .unwrap();
+        let object = runtime.allocate_object("example/Test").unwrap();
+        let method = {
+            let mut vm = runtime.shared.vm.lock().unwrap();
+            let method = vm.get_method_id("example/Test", "answer", "()I").unwrap();
+            method.get() as *mut c_void
+        };
+        let call = |object| unsafe {
+            dispatch_method(
+                &runtime.shared,
+                env,
+                object,
+                method,
+                false,
+                std::ptr::null(),
+            )
+            .l
+        };
+        let other = unsafe { new_global_ref_ffi(env, object) };
+        assert_ne!(other, object);
+        assert_eq!(call(other), call(object));
+    }
+
+    #[test]
     fn a_handler_serves_only_its_class() {
         unsafe extern "C" fn other(_: *mut JniEnv, _: *mut c_void, _: *const JValue) -> JValue {
             JValue { i: 7 }
@@ -3355,26 +3391,28 @@ fn method_info(shared: &JniShared, method: *mut c_void) -> Option<(String, Strin
     Some((descriptor.name.clone(), descriptor.signature.clone()))
 }
 
+/// Also returns the receiver itself, because Roblox reaches one object through
+/// several references and handlers keep state for each object.
 fn method_handler(
     shared: &JniShared,
     receiver: *mut c_void,
     method: *mut c_void,
     is_static: bool,
-) -> Option<MethodHandler> {
-    let class = {
+) -> Option<(MethodHandler, *mut c_void)> {
+    let (class, receiver) = {
         let vm = shared.vm.lock().ok()?;
         if is_static {
-            class_handle(&vm, receiver as u64)?
+            (class_handle(&vm, receiver as u64)?, receiver)
         } else {
-            vm.object_class(receiver as u64)?
+            let ResolvedHandle::Object(object) = vm.resolve_handle(receiver as u64)? else {
+                return None;
+            };
+            (vm.object_class(object.get())?, object.get() as *mut c_void)
         }
     };
-    shared
-        .method_handlers
-        .lock()
-        .ok()?
-        .get(&(class.get(), method as u64, is_static))
-        .copied()
+    let handlers = shared.method_handlers.lock().ok()?;
+    let handler = handlers.get(&(class.get(), method as u64, is_static))?;
+    Some((*handler, receiver))
 }
 
 fn getter_field_name(name: &str) -> String {
@@ -3512,7 +3550,7 @@ fn dispatch_method(
     let Some((name, signature)) = method_info(shared, method) else {
         return JValue::zero();
     };
-    if let Some(handler) = method_handler(shared, receiver, method, is_static) {
+    if let Some((handler, receiver)) = method_handler(shared, receiver, method, is_static) {
         return unsafe { handler(env, receiver, args) };
     }
     if name == "getBytes" && signature.ends_with(")[B") {
@@ -3609,7 +3647,7 @@ fn dispatch_new_object(
         let object = JObjectHandle::from_raw(object as u64);
         super::jni_text_box::constructed(&mut vm, object, &signature, args);
     }
-    if let Some(handler) = method_handler(shared, object, method, false) {
+    if let Some((handler, object)) = method_handler(shared, object, method, false) {
         unsafe {
             handler(env, object, args);
         }
