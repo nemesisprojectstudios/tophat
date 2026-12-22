@@ -9,6 +9,8 @@
 use std::collections::HashMap;
 
 #[cfg(unix)]
+use super::android_assets;
+#[cfg(unix)]
 use super::android_media;
 #[cfg(unix)]
 use super::android_stub;
@@ -1102,12 +1104,30 @@ impl LinkerRegistry {
         register_android_symbol!(self, AConfiguration_getScreenHeightDp);
         register_android_symbol!(self, AConfiguration_getScreenWidthDp);
         register_android_symbol!(self, AConfiguration_getScreenSize);
-        register_android_symbol!(self, AAssetManager_fromJava);
-        register_android_symbol!(self, AAssetManager_open);
-        register_android_symbol!(self, AAsset_close);
-        register_android_symbol!(self, AAsset_getBuffer);
-        register_android_symbol!(self, AAsset_getLength);
-        register_android_symbol!(self, AAsset_openFileDescriptor);
+        macro_rules! register_asset {
+            ($($name:literal => $function:ident),+ $(,)?) => {
+                $(self.register_synthetic_symbol(
+                    "libandroid.so",
+                    $name,
+                    android_assets::$function as *const () as usize,
+                );)+
+            };
+        }
+        register_asset! {
+            "AAssetManager_fromJava" => AAssetManager_fromJava,
+            "AAssetManager_open" => AAssetManager_open,
+            "AAsset_close" => AAsset_close,
+            "AAsset_read" => AAsset_read,
+            "AAsset_seek" => AAsset_seek,
+            "AAsset_seek64" => AAsset_seek,
+            "AAsset_getBuffer" => AAsset_getBuffer,
+            "AAsset_getLength" => AAsset_getLength,
+            "AAsset_getLength64" => AAsset_getLength,
+            "AAsset_getRemainingLength" => AAsset_getRemainingLength,
+            "AAsset_getRemainingLength64" => AAsset_getRemainingLength,
+            "AAsset_openFileDescriptor" => AAsset_openFileDescriptor,
+            "AAsset_openFileDescriptor64" => AAsset_openFileDescriptor,
+        }
         self.register_synthetic_symbol(
             "liblog.so",
             "__android_log_assert",

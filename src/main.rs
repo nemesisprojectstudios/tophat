@@ -308,6 +308,11 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
         return Err("no active payload to launch".to_string());
     }
     let mut stop = LaunchStop::install()?;
+    std::env::set_var("MOCKTAIL_ROBLOX_VERSION", &active.version_name);
+    std::env::set_var(
+        "MOCKTAIL_ROBLOX_VERSION_CODE",
+        active.version_code.to_string(),
+    );
     runtime::paths::export_runtime_path_environment(&paths)?;
     runtime::paths::prepare_managed_payload_working_directory(&paths, &active)?;
     let library = active.roblox_library.clone();
@@ -966,6 +971,10 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             }
             if active.active {
                 println!("active payload: {}", active.root.display());
+                println!(
+                    "active version: {} (code {})",
+                    active.version_name, active.version_code
+                );
                 println!("library: {}", active.roblox_library.display());
                 println!("assets: {}", active.assets_content.display());
             } else {

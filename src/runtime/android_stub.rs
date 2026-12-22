@@ -159,8 +159,6 @@ struct Configuration;
 
 static LANGUAGE: &[u8] = b"en\0";
 static COUNTRY: &[u8] = b"US\0";
-static FALLBACK_ASSET_MANAGER: u8 = 0;
-
 pub extern "C" fn AConfiguration_new() -> *mut c_void {
     Box::into_raw(Box::new(Configuration)).cast()
 }
@@ -207,42 +205,6 @@ pub unsafe extern "C" fn AConfiguration_getScreenSize(
     if !height.is_null() {
         *height = size.height;
     }
-}
-
-pub extern "C" fn AAssetManager_fromJava(_env: *mut c_void, manager: *mut c_void) -> *mut c_void {
-    if manager.is_null() {
-        (&FALLBACK_ASSET_MANAGER as *const u8).cast_mut().cast()
-    } else {
-        manager
-    }
-}
-
-pub extern "C" fn AAssetManager_open(
-    _manager: *mut c_void,
-    _filename: *const c_char,
-    _mode: i32,
-) -> *mut c_void {
-    errno::set(libc::ENOSYS);
-    std::ptr::null_mut()
-}
-
-pub extern "C" fn AAsset_close(_asset: *mut c_void) {}
-
-pub extern "C" fn AAsset_getBuffer(_asset: *mut c_void) -> *const c_void {
-    std::ptr::null()
-}
-
-pub extern "C" fn AAsset_getLength(_asset: *mut c_void) -> i64 {
-    0
-}
-
-pub unsafe extern "C" fn AAsset_openFileDescriptor(
-    _asset: *mut c_void,
-    _start: *mut i64,
-    _length: *mut i64,
-) -> i32 {
-    errno::set(libc::ENOSYS);
-    -1
 }
 
 // The headless logger ignores variadic arguments on the supported C ABIs.
@@ -351,22 +313,6 @@ mod tests {
         assert_eq!((width, height), (size.width, size.height));
         unsafe { AConfiguration_delete(configuration) };
 
-        let manager = AAssetManager_fromJava(std::ptr::null_mut(), std::ptr::null_mut());
-        assert!(!manager.is_null());
-        assert!(AAssetManager_open(manager, c"asset".as_ptr(), 0).is_null());
-        assert_eq!(errno::last(), libc::ENOSYS);
-        assert!(AAsset_getBuffer(std::ptr::null_mut()).is_null());
-        assert_eq!(AAsset_getLength(std::ptr::null_mut()), 0);
-        assert_eq!(
-            unsafe {
-                AAsset_openFileDescriptor(
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            },
-            -1
-        );
         assert_eq!(
             __android_log_print(0, c"tag".as_ptr(), c"message".as_ptr()),
             0

@@ -200,6 +200,11 @@ Ruststrap wherever possible.
   those values across object signatures while preserving primitive type checks.
   Identity, attestation, audio and graphics fields remain unset. Synthetic
   tests cover graph links, field-ID lookup and display values.
+- [x] Startup bridges (`src/runtime/startup_bridges.rs`,
+  `src/runtime/android_assets.rs`): NativeSettings, storage, base-URL and
+  first-install calls in Nightcap's order, a payload-backed `AAssetManager`
+  with an overlay folder, and notification listeners. Checked with a stand-in
+  library; real-payload validation remains pending.
 - [ ] Runtime composition: spawn the Android runtime against a staged
   payload. `tophat runtime load <library.so>` maps and relocates the real
   Roblox payload with the filtered host resolver and reports metadata without

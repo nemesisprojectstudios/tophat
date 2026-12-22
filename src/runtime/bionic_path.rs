@@ -92,6 +92,15 @@ fn translate_with(mappings: &[(Vec<u8>, Vec<u8>)], path: &[u8]) -> Vec<u8> {
     }
 }
 
+/// Host location of a path as the guest names it.
+pub fn host_location(android_path: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let mappings = mappings()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    std::ffi::OsString::from_vec(translate_with(&mappings, android_path.as_bytes())).into()
+}
+
 fn host_path(path: *const c_char) -> Option<CString> {
     if path.is_null() {
         return None;

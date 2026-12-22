@@ -23,11 +23,14 @@ Checkpoint: guest thread, lock and exit fixes on top of `dc57917`.
 8. `tophat launch` resolves and activates the active payload, passes canonical launch JSON for joinable URIs, keeps the guest alive until SIGINT/SIGTERM, and then exits. A second signal quits a stuck launch. Home launch uses the default headless parameters.
 9. Guest `thread_local` destructors are owned by Tophat (`src/runtime/bionic_pthread.rs`): they run newest first, before pthread key destructors, on return and on `pthread_exit`, and are skipped if their guest was unloaded.
 10. Failed compare-and-swap calls in the once, rwlock, semaphore, mutex and condition-variable shims refresh the expected value. Before, racing threads could spin forever.
+11. The startup bridges in `src/runtime/startup_bridges.rs` run in Nightcap's order: NativeSettings (reapplied after client settings), asset manager, storage manager, base-URL protocol and `setIsFirstInstall`. Missing entry points are logged and skipped. `tophat launch` publishes the payload's real version to the guest.
+12. `src/runtime/android_assets.rs` serves `AAssetManager` from the payload, with `TOPHAT_ASSET_OVERLAY_DIR` on top. Before, every open failed.
+13. App-bridge and data-model notifications reach their listeners and are logged by type and size only, because payloads can hold account data.
 
 ## Validation of this change
 
-- 240 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
-- A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time.
+- 244 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
+- A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
 | Call | Before | After |
@@ -44,6 +47,11 @@ Checkpoint: guest thread, lock and exit fixes on top of `dc57917`.
 
 1. Run the real-payload startup probe and a signal-driven `tophat launch` on the owner's machine.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
-3. Add the remaining Nightcap NativeSettings and app-bridge notification-listener startup bridges.
-4. Implement the window, surface and lifecycle callbacks, and replace the blocking wait in `tophat launch` with the main-thread message pump.
-5. Continue in this order: Vulkan rendering, input, login and web views, joining games, audio, then the remaining Nightcap features.
+3. Implement the window, surface and lifecycle callbacks, and replace the blocking wait in `tophat launch` with the main-thread message pump.
+4. Continue in this order: Vulkan rendering, input, login and web views, joining games, audio, then the remaining Nightcap features.
+
+## Known gaps
+
+- Cookies, the user ID and platform headers are not passed to NativeSettings until login exists.
+- `Vm::set_instance_field_named` stores values per class, not per object. This is only correct for classes with a single live object; fix it before starting games, which allocates parameter objects repeatedly.
+- `JNIAppLifecycleNativeAdapter.setActive`, `nativeOnFragmentStart` and the display refresh rate need a window, as in Nightcap.

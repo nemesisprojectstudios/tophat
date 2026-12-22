@@ -13,6 +13,8 @@
 pub const DEFAULT_HEADLESS_APP_PARAMS: &str = "{\"launchMode\":\"headless\",\"placeId\":0}";
 
 #[cfg(unix)]
+pub mod android_assets;
+#[cfg(unix)]
 #[allow(dead_code)]
 pub mod android_media;
 #[cfg(unix)]
@@ -98,6 +100,8 @@ pub mod launch_uri;
 #[allow(dead_code)]
 pub mod linker;
 pub mod paths;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod startup_bridges;
 
 #[cfg(test)]
 use std::collections::HashMap;

@@ -20,6 +20,8 @@ use crate::integrity::GUEST_SPLIT_APK_FILE;
 #[derive(Default, Debug)]
 pub struct ActivePayloadPaths {
     pub active: bool,
+    pub version_name: String,
+    pub version_code: i64,
     pub root: PathBuf,
     pub roblox_library: PathBuf,
     pub base_apk: PathBuf,
@@ -350,6 +352,8 @@ impl RuntimePaths {
         }
 
         result.active = true;
+        result.version_name = version_name.unwrap_or_default().to_string();
+        result.version_code = version_code;
         result.root = canonical_root;
         result.roblox_library = library;
         result.base_apk = base_apk;
@@ -888,6 +892,8 @@ mod tests {
         assert!(active.base_apk.ends_with("base.apk"));
         assert!(active.arch_split_apk.ends_with(GUEST_SPLIT_APK_FILE));
         assert!(active.root.ends_with(&payload_id));
+        assert_eq!(active.version_name, "2.749.0");
+        assert_eq!(active.version_code, 749);
     }
 
     #[test]

@@ -272,6 +272,19 @@ impl JniRuntime {
             .map(|object| object.get() as *mut c_void)
     }
 
+    pub fn device_params(&self) -> Result<*mut c_void, String> {
+        let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        super::jni_roblox_graph::ensure_device_params(&mut vm)
+            .map(|object| object.get() as *mut c_void)
+    }
+
+    pub fn singleton_object(&self, class_name: &str) -> Result<*mut c_void, String> {
+        let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
+        vm.singleton_object(class_name)
+            .map(|object| object.get() as *mut c_void)
+            .ok_or_else(|| format!("cannot allocate {class_name}"))
+    }
+
     pub fn has_exception(&self) -> Result<bool, String> {
         let vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
         Ok(vm.has_exception())
@@ -3277,6 +3290,12 @@ fn dispatch_method(
         return unsafe { handler(env, receiver, args) };
     }
     let Some(return_type) = return_kind(&signature) else {
+        let notification = shared.vm.lock().ok().and_then(|vm| {
+            super::jni_roblox::notification(&vm, &name, &signature, receiver as u64, args)
+        });
+        if let Some((kind, size)) = notification {
+            crate::logger::info(&format!("Roblox notification: {kind} ({size} bytes)"));
+        }
         return JValue::zero();
     };
     let value = shared.vm.lock().ok().and_then(|mut vm| {

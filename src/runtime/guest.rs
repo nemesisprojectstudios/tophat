@@ -299,11 +299,21 @@ impl GuestLibrary {
     ) -> Result<HeadlessStartupReport, String> {
         let dependency_count = self.dependencies.len();
         let initialization = self.initialize()?;
+        super::android_assets::configure(
+            std::path::Path::new(asset_path),
+            std::env::var_os("TOPHAT_ASSET_OVERLAY_DIR").map(Into::into),
+        );
         self.call_set_asset_path(elf, asset_path)?;
+        #[cfg(target_os = "linux")]
+        super::startup_bridges::before_global_init(self, elf)?;
         self.call_game_global_init(elf)?;
         self.call_update_adapter_init(elf)?;
         let client_settings_result = self.call_init_client_settings(elf)?;
+        #[cfg(target_os = "linux")]
+        super::startup_bridges::apply_native_settings(self, elf)?;
         self.call_post_client_settings(elf)?;
+        #[cfg(target_os = "linux")]
+        super::startup_bridges::before_app_start(self, elf)?;
         self.call_app_bridge_app_start(elf)?;
         self.call_app_bridge_init(elf, asset_path, app_params)?;
         self.call_task_scheduler_foreground(elf)?;
@@ -315,6 +325,45 @@ impl GuestLibrary {
             dependency_count,
             client_settings_result,
         })
+    }
+
+    pub fn class(&self, name: &str) -> Result<*mut c_void, String> {
+        Ok(self.jni.class_handle(name)?.get() as *mut c_void)
+    }
+
+    /// Calls a JNI entry point whose arguments are all handles or integers that
+    /// fit a pointer. Roblox drops entry points between versions, so a missing
+    /// one is logged and skipped, as Nightcap does.
+    pub fn call_if_present(
+        &self,
+        elf: &ElfFile,
+        symbol: &str,
+        receiver: *mut c_void,
+        arguments: &[*mut c_void],
+    ) -> Result<(), String> {
+        let Some(address) = self.resolve_symbol(elf, symbol)? else {
+            crate::logger::warn(&format!("Roblox does not export {symbol}; skipped"));
+            return Ok(());
+        };
+        self.ensure_callable(address)?;
+        let env = self.jni.attach_current_thread()?;
+        type P = *mut c_void;
+        type E = *mut JniEnv;
+        unsafe {
+            use std::mem::transmute;
+            match *arguments {
+                [] => transmute::<u64, unsafe extern "C" fn(E, P)>(address)(env, receiver),
+                [a] => transmute::<u64, unsafe extern "C" fn(E, P, P)>(address)(env, receiver, a),
+                [a, b] => {
+                    transmute::<u64, unsafe extern "C" fn(E, P, P, P)>(address)(env, receiver, a, b)
+                }
+                [a, b, c] => transmute::<u64, unsafe extern "C" fn(E, P, P, P, P)>(address)(
+                    env, receiver, a, b, c,
+                ),
+                _ => return Err(format!("{symbol} has too many arguments")),
+            }
+        }
+        self.ensure_no_exception(symbol)
     }
 
     fn call_native_no_arg(

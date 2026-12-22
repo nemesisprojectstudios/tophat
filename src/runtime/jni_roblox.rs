@@ -13,6 +13,9 @@ use super::display_size;
 use super::jni_ffi::JValue;
 use super::jnivm::{FieldValue, JObjectHandle, ResolvedHandle, Vm};
 
+pub const APP_BRIDGE_LISTENER_CLASS: &str = "com/roblox/engine/jni/OnAppBridgeNotificationListener";
+pub const ENGINE_CALLBACK_CLASS: &str = "com/roblox/engine/jni/EngineJavaCallback2";
+
 fn result_type(signature: &str) -> Option<&str> {
     let end = signature.find(')')?;
     Some(&signature[end + 1..])
@@ -240,6 +243,32 @@ fn resolved_dark_theme() -> bool {
         != Some("Light")
 }
 
+/// Names a Roblox app-bridge or data-model notification. The payload can hold
+/// account data, so callers only get its size.
+pub fn notification(
+    vm: &Vm,
+    name: &str,
+    signature: &str,
+    receiver: u64,
+    args: *const JValue,
+) -> Option<(String, usize)> {
+    if signature != "(Ljava/lang/String;Ljava/lang/String;)V" || args.is_null() {
+        return None;
+    }
+    let listener = match name {
+        "onAppBridgeNotification" | "onDataModelNotificationCallback" => None,
+        "a" => Some(APP_BRIDGE_LISTENER_CLASS),
+        "f" => Some(ENGINE_CALLBACK_CLASS),
+        _ => return None,
+    };
+    if listener.is_some_and(|class| receiver_class(vm, receiver).as_deref() != Some(class)) {
+        return None;
+    }
+    let kind = string_argument(vm, args)?;
+    let size = string_argument(vm, unsafe { args.add(1) }).map_or(0, |data| data.len());
+    Some((kind, size))
+}
+
 pub fn method_result(
     vm: &mut Vm,
     name: &str,
@@ -399,6 +428,25 @@ mod tests {
             panic!("guest username must be a string");
         };
         assert_eq!(vm.string(username).expect("username").utf8(), "");
+    }
+
+    #[test]
+    fn notifications_need_the_right_listener_and_hide_their_payload() {
+        const SIGNATURE: &str = "(Ljava/lang/String;Ljava/lang/String;)V";
+        let mut vm = Vm::new();
+        let kind = vm.new_string_utf(b"APP_READY").get() as *mut c_void;
+        let data = vm.new_string_utf(b"{\"a\":1}").get() as *mut c_void;
+        let args = [JValue { l: kind }, JValue { l: data }];
+        let listener = vm.singleton_object(APP_BRIDGE_LISTENER_CLASS).unwrap();
+        let other = vm.singleton_object("java/lang/Object").unwrap();
+        let find =
+            |name: &str, receiver: u64| notification(&vm, name, SIGNATURE, receiver, args.as_ptr());
+        let ready = Some(("APP_READY".to_string(), 7));
+        assert_eq!(find("onAppBridgeNotification", 0), ready);
+        assert_eq!(find("a", listener.get()), ready);
+        assert_eq!(find("a", other.get()), None);
+        assert_eq!(find("f", listener.get()), None);
+        assert!(notification(&vm, "a", "()V", listener.get(), args.as_ptr()).is_none());
     }
 
     #[test]

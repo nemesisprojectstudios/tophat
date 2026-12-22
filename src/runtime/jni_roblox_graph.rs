@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use super::display_size;
+use super::jni_roblox::{APP_BRIDGE_LISTENER_CLASS, ENGINE_CALLBACK_CLASS};
 use super::jnivm::{FieldValue, JObjectHandle, Vm};
 
 type Objects = HashMap<&'static str, (JObjectHandle, &'static str)>;
@@ -313,7 +314,142 @@ pub fn ensure_android_object_graph(vm: &mut Vm) -> Result<(), String> {
     let version_name =
         std::env::var("MOCKTAIL_ROBLOX_VERSION").unwrap_or_else(|_| "unknown".to_string());
     string(vm, &objects, "package_info", "versionName", &version_name)?;
+    ensure_notification_listeners(vm)
+}
+
+fn ensure_notification_listeners(vm: &mut Vm) -> Result<(), String> {
+    const INTERFACE: &str = "com/roblox/engine/jni/NativeGLJavaInterface";
+    let interface = vm.class_handle(INTERFACE);
+    for (field, class_name) in [
+        ("sImplementation", ENGINE_CALLBACK_CLASS),
+        ("sAppBridgeNotificationListener", APP_BRIDGE_LISTENER_CLASS),
+    ] {
+        let listener = vm
+            .singleton_object(class_name)
+            .ok_or_else(|| format!("cannot allocate {class_name}"))?;
+        vm.set_static_field_named(
+            interface.get(),
+            INTERFACE,
+            field,
+            FieldValue::Object(listener.get()),
+        )
+        .map_err(|_| format!("cannot initialize NativeGLJavaInterface.{field}"))?;
+    }
     Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+struct MemoryProfile {
+    total_mb: i32,
+    class_mb: i32,
+    large_class_mb: i32,
+    killer_background: i64,
+    killer_foreground: i64,
+    low_ram: bool,
+}
+
+/// Roblox picks its render budgets from these. Hosts below 4 GiB, or with an
+/// unreadable total, get Nightcap's 2 GiB low-RAM profile.
+fn memory_profile(host_bytes: u64) -> MemoryProfile {
+    const MIB: u64 = 1024 * 1024;
+    if host_bytes < 4096 * MIB {
+        return MemoryProfile {
+            total_mb: 2048,
+            class_mb: 256,
+            large_class_mb: 512,
+            killer_background: 256,
+            killer_foreground: 512,
+            low_ram: true,
+        };
+    }
+    MemoryProfile {
+        total_mb: i32::try_from(host_bytes / MIB).unwrap_or(i32::MAX),
+        class_mb: 512,
+        large_class_mb: 1024,
+        killer_background: 0,
+        killer_foreground: 0,
+        low_ram: false,
+    }
+}
+
+fn host_memory_bytes() -> u64 {
+    #[cfg(unix)]
+    {
+        let (pages, size) = unsafe {
+            (
+                libc::sysconf(libc::_SC_PHYS_PAGES),
+                libc::sysconf(libc::_SC_PAGESIZE),
+            )
+        };
+        u64::try_from(pages).unwrap_or(0) * u64::try_from(size).unwrap_or(0)
+    }
+    #[cfg(not(unix))]
+    0
+}
+
+pub fn ensure_device_params(vm: &mut Vm) -> Result<JObjectHandle, String> {
+    const CLASS: &str = "com/roblox/engine/jni/model/DeviceParams";
+    let params = vm
+        .singleton_object(CLASS)
+        .ok_or_else(|| "cannot allocate DeviceParams".to_string())?;
+    let setting =
+        |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_string());
+    let arch = std::env::consts::ARCH;
+    let device = setting("MOCKTAIL_DEVICE_NAME", "Mocktail Linux");
+    let display = display_size::display_size();
+    let memory = memory_profile(host_memory_bytes());
+    let strings = [
+        ("osVersion", "33".to_string()),
+        ("deviceName", device.clone()),
+        ("testDeviceName", device),
+        ("appVersion", setting("MOCKTAIL_ROBLOX_VERSION", "unknown")),
+        ("country", "US".to_string()),
+        (
+            "manufacturer",
+            setting("MOCKTAIL_DEVICE_MANUFACTURER", "Mocktail"),
+        ),
+        (
+            "displayResolution",
+            format!("{}x{}", display.width, display.height),
+        ),
+        ("networkType", "wifi".to_string()),
+        (
+            "deviceSku",
+            setting("MOCKTAIL_DEVICE_SKU", &format!("mocktail-{arch}")),
+        ),
+        ("socModel", setting("MOCKTAIL_DEVICE_SOC_MODEL", arch)),
+        ("appBuildVariant", "googleProdRelease".to_string()),
+    ];
+    let mut values = vec![
+        ("deviceTotalMemoryMB", FieldValue::Int(memory.total_mb)),
+        ("displayPhysicalWidthPixels", FieldValue::Int(display.width)),
+        (
+            "displayPhysicalHeightPixels",
+            FieldValue::Int(display.height),
+        ),
+        ("memoryClass", FieldValue::Int(memory.class_mb)),
+        ("largeMemoryClass", FieldValue::Int(memory.large_class_mb)),
+        (
+            "lowMemoryKillerBackgroundAppThreshold",
+            FieldValue::Long(memory.killer_background),
+        ),
+        (
+            "lowMemoryKillerForegroundAppThreshold",
+            FieldValue::Long(memory.killer_foreground),
+        ),
+        ("cpu64Bit", FieldValue::Boolean(true)),
+        ("isChrome", FieldValue::Boolean(false)),
+        ("isLowRamDevice", FieldValue::Boolean(memory.low_ram)),
+    ];
+    for (field, value) in strings {
+        let value = vm.new_string_utf(value.as_bytes());
+        values.push((field, FieldValue::Object(value.get())));
+    }
+    for (field, value) in values {
+        vm.set_instance_field_named(params.get(), CLASS, field, value)
+            .map_err(|_| format!("cannot initialize DeviceParams.{field}"))?;
+    }
+    Ok(params)
 }
 
 fn ensure_platform_params(
@@ -653,6 +789,23 @@ mod tests {
             vm.instance_field_named(params.get(), "assetPath"),
             Some(FieldValue::Object(value)) if value != 0
         ));
+    }
+
+    #[test]
+    fn device_memory_follows_the_host_above_four_gib() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert!(memory_profile(0).low_ram);
+        assert_eq!(memory_profile(4 * GIB - 1).total_mb, 2048);
+        let normal = memory_profile(16 * GIB);
+        assert_eq!((normal.total_mb, normal.low_ram), (16384, false));
+        assert_eq!(memory_profile(u64::MAX).total_mb, i32::MAX);
+
+        let mut vm = Vm::new();
+        let params = ensure_device_params(&mut vm).unwrap();
+        assert_eq!(
+            vm.instance_field_named(params.get(), "cpu64Bit"),
+            Some(FieldValue::Boolean(true))
+        );
     }
 
     #[test]
