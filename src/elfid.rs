@@ -148,6 +148,7 @@ pub struct ElfFile {
 /// seconds of every launch.
 struct SymbolTable {
     symbols: Vec<DynamicSymbol>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     by_name: HashMap<String, usize>,
 }
 
