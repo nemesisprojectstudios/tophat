@@ -1,4 +1,5 @@
 {
+  "FFlagDebugDisableDRS": "True",
   "FFlagGameBasicSettingsFramerateCap5": "True",
   "FFlagFRMUseConstantFrameTimeTarget": "False",
   "FFlagFRMUseSteppedFrameTimeTarget": "True",

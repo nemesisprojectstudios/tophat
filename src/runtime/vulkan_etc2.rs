@@ -19,6 +19,7 @@ use ash::vk;
 
 use super::vulkan::{cached_host_call, host_function, instance, lock, read_list, write_list};
 use super::vulkan::{HostFunction, INSTANCE};
+use super::vulkan_keep;
 use crate::logger::{info, warn};
 
 const BLOCK_BYTES: u64 = 16 * 1024 * 1024;
@@ -318,7 +319,7 @@ pub unsafe fn attach(physical_device: vk::PhysicalDevice, device: vk::Device) {
         return info("Decoding ETC2 textures on the GPU, uncompressed");
     }
     info("Decoding ETC2 textures on the GPU, kept compressed as BC7, BC4 and BC5");
-    // Compiling takes long on some drivers. The first texture waits for it.
+    // Compiling takes seconds on some drivers the first time.
     let compiler = std::thread::Builder::new()
         .name("etc2-compiler".to_string())
         .stack_size(COMPILER_STACK);
@@ -378,7 +379,9 @@ impl Decoder {
     /// How the host stores an image Roblox asks for, if it is emulated.
     fn image_format(&self, create_info: &vk::ImageCreateInfo) -> Option<Format> {
         let decoded = emulated_format(create_info.format)?;
-        if is_compressible(create_info) && self.compressor().is_some() {
+        // Until the compiler is done, textures are kept as they are.
+        let can_compress = self.compress_pipeline.as_ref().and_then(OnceLock::get);
+        if is_compressible(create_info) && can_compress.is_some_and(Option::is_some) {
             return compressed_format(create_info.format);
         }
         Some(decoded)
@@ -1418,14 +1421,33 @@ pub(super) unsafe extern "system" fn destroy_device(
     device: vk::Device,
     allocator: *const vk::AllocationCallbacks,
 ) {
-    if decoder().is_some_and(|decoder| decoder.device.handle() == device) {
-        if let Some(decoder) = replace_decoder(None) {
+    if device == vk::Device::null() {
+        return;
+    }
+    if let Some(wait) = cached_host_call!(c"vkDeviceWaitIdle", vk::PFN_vkDeviceWaitIdle) {
+        let _ = wait(device);
+    }
+    if allocator.is_null() && vulkan_keep::keep_device(device) {
+        return;
+    }
+    destroy_device_later(device);
+}
+
+/// Destroys an idle device without holding Roblox up.
+pub(super) unsafe fn destroy_device_later(device: vk::Device) {
+    let is_emulated = decoder().is_some_and(|decoder| decoder.device.handle() == device);
+    let decoder = is_emulated.then(|| replace_decoder(None)).flatten();
+    let destroy = cached_host_call!(c"vkDestroyDevice", vk::PFN_vkDestroyDevice);
+    let destroy_swapchain =
+        cached_host_call!(c"vkDestroySwapchainKHR", vk::PFN_vkDestroySwapchainKHR);
+    vulkan_keep::destroy_device_later(device, destroy_swapchain, move || {
+        if let Some(decoder) = decoder {
             decoder.destroy();
         }
-    }
-    if let Some(destroy) = cached_host_call!(c"vkDestroyDevice", vk::PFN_vkDestroyDevice) {
-        destroy(device, allocator);
-    }
+        if let Some(destroy) = destroy {
+            destroy(device, std::ptr::null());
+        }
+    });
 }
 
 unsafe extern "system" fn get_features(

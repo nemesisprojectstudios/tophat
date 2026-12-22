@@ -15,7 +15,7 @@ use super::guest::{GuestLibrary, MainThread};
 use super::input::{GuestInput, Input};
 use super::text_overlay::TextOverlay;
 use super::window::GameWindow;
-use super::{vulkan, vulkan_etc2, vulkan_text, web_pages};
+use super::{app_policy, performance, vulkan, vulkan_etc2, vulkan_text, web_pages};
 
 // Roblox posts main-thread work without any signal to wait for, so it has to be
 // polled. The default 50 us timer slack would stretch every rest by half.
@@ -24,6 +24,7 @@ const TIMER_SLACK_NANOS: libc::c_ulong = 10_000;
 // Input wakes the loop at once. This only catches events the display library
 // had already read, which do not wake it.
 const EVENT_INTERVAL: Duration = Duration::from_millis(4);
+const STUCK: Duration = Duration::from_secs(5);
 const STARTUP_STACK: usize = 64 * 1024 * 1024;
 // Leaving a game waits for its server.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -85,6 +86,59 @@ impl FrameCounter {
     }
 }
 
+/// Watches the frames of Roblox's menus or of one game.
+struct Phase {
+    is_game: bool,
+    frames: u64,
+    since: Instant,
+    seen: u64,
+    seen_at: Instant,
+    is_stuck: bool,
+}
+
+impl Phase {
+    fn new(is_game: bool) -> Phase {
+        let (frames, now) = (vulkan::frame_count(), Instant::now());
+        Phase {
+            is_game,
+            frames,
+            since: now,
+            seen: frames,
+            seen_at: now,
+            is_stuck: false,
+        }
+    }
+
+    fn update(&mut self, is_game: bool, frames: u64, now: Instant) {
+        if is_game != self.is_game {
+            self.report(frames, now);
+            app_policy::set_in_game(is_game);
+            *self = Phase::new(is_game);
+        } else if frames != self.seen {
+            if self.is_stuck {
+                let stuck = now.duration_since(self.seen_at).as_secs();
+                info(&format!("The picture moves again after {stuck} s"));
+            }
+            (self.seen, self.seen_at, self.is_stuck) = (frames, now, false);
+        } else if !self.is_stuck && now.duration_since(self.seen_at) >= STUCK {
+            self.is_stuck = true;
+            warn("Roblox has not drawn a picture for 5 seconds");
+        }
+    }
+
+    fn report(&self, frames: u64, now: Instant) {
+        let frames = frames - self.frames;
+        let rate = frames as f64 / now.duration_since(self.since).as_secs_f64();
+        let place = if self.is_game { "game" } else { "menus" };
+        let slowest = vulkan::take_slowest_frame().map_or_else(String::new, |time| {
+            format!("; 1 in 100 took longer than {time} ms")
+        });
+        info(&format!(
+            "In the {place}: {frames} frame(s), {rate:.1} per second{slowest}"
+        ));
+    }
+}
+
 /// What config.yaml says about a running game.
 #[derive(Clone, Copy)]
 pub struct Settings {
@@ -135,20 +189,23 @@ pub fn run(
     let roblox_input = GuestInput::new(guest, session.elf, env)?;
     let mut games = Games::new(guest, session.elf, session.asset_path)?;
     let main_thread = MainThread::new(window.refresh_rate());
+    if let Some(rate) = window.refresh_rate() {
+        performance::set_display_rate(rate);
+    }
+    app_policy::find_menu_code(guest.data_segments(session.elf));
     let started_size = display_size::window_size();
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS) };
 
-    let mut events_ready = true;
     let mut pumped = Instant::now();
     let mut turn = |window: &mut GameWindow| -> Result<bool, String> {
-        if events_ready || pumped.elapsed() >= EVENT_INTERVAL {
+        main_thread.serve(&calls, env)?;
+        // Last, so the caller hands input to Roblox right after it arrived.
+        if window.wait(REST) || pumped.elapsed() >= EVENT_INTERVAL {
             if !window.pump() {
                 return Ok(false);
             }
             pumped = Instant::now();
         }
-        main_thread.serve(&calls, env)?;
-        events_ready = window.wait(REST);
         Ok(!(session.stop_requested)())
     };
 
@@ -185,6 +242,7 @@ pub fn run(
         .settings
         .shows_frame_rate
         .then(|| FrameCounter::new(vulkan::frame_count(), Instant::now()));
+    let mut phase = Phase::new(false);
     while turn(window)? {
         for event in window.take_events() {
             input.handle(event);
@@ -195,6 +253,7 @@ pub fn run(
         web_pages::serve(Instant::now());
         let app_missed_resize = games.serve()?;
         input.set_playing(games.is_playing());
+        phase.update(games.is_playing(), vulkan::frame_count(), Instant::now());
         if session.settings.close_on_leave && games.has_ended() {
             info("Left the game; closing (window.close_on_leave)");
             break;
@@ -223,8 +282,7 @@ pub fn run(
             calls.update_surface(session.asset_path)?;
         }
     }
-    let (frames, rate) = vulkan::frame_statistics();
-    info(&format!("Rendered {frames} frame(s), {rate:.1} per second"));
+    phase.report(vulkan::frame_count(), Instant::now());
     info(&resource_usage(launched.elapsed()));
     let texture_bytes = vulkan_etc2::peak_image_bytes();
     if texture_bytes > 0 {
@@ -251,9 +309,12 @@ fn resource_usage(elapsed: Duration) -> String {
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
     let seconds = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
     let busy = seconds(usage.ru_utime) + seconds(usage.ru_stime);
+    let cores = busy / elapsed.as_secs_f64();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
     format!(
-        "Used {:.0}% of one CPU core on average and at most {} MB of RAM",
-        100.0 * busy / elapsed.as_secs_f64(),
+        "Used {cores:.1} of {} CPU threads on average ({:.0}% of the processor) and at most {} MB of RAM",
+        threads,
+        100.0 * cores / threads as f64,
         usage.ru_maxrss / 1024
     )
 }

@@ -12,7 +12,7 @@ use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
 use std::ffi::{c_void, VaList};
 use std::os::raw::c_char;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::ThreadId;
 
@@ -37,11 +37,15 @@ pub type MethodHandler =
 
 struct JniShared {
     vm: Mutex<Vm>,
+    /// Roblox asks after every call, from many threads at once.
+    exception_flag: Arc<AtomicBool>,
     native_table: JniNativeInterface,
     invoke_table: JniInvokeInterface,
     java_vm: UnsafeCell<JavaVm>,
     environments: Mutex<HashMap<ThreadId, Box<JniEnv>>>,
-    method_handlers: Mutex<HashMap<(u64, bool), MethodHandler>>,
+    /// By class, method and whether it is static. Classes share the method's
+    /// number if name and signature are the same.
+    method_handlers: Mutex<HashMap<(u64, u64, bool), MethodHandler>>,
     direct_buffers: Mutex<HashMap<usize, i64>>,
 }
 
@@ -169,6 +173,7 @@ impl JniRuntime {
         let mut vm = Vm::new();
         super::jni_roblox_graph::ensure_android_object_graph(&mut vm)?;
         let mut shared = Arc::new(JniShared {
+            exception_flag: vm.exception_flag(),
             vm: Mutex::new(vm),
             native_table,
             invoke_table,
@@ -300,6 +305,20 @@ impl JniRuntime {
         }
     }
 
+    /// The function Roblox registered for a Java method.
+    pub fn native_method(&self, class_name: &str, name: &str, signature: &str) -> Option<usize> {
+        let vm = self.shared.vm.lock().ok()?;
+        vm.native_method(class_name, name, signature)
+            .map(|method| method.function)
+            .filter(|function| *function != 0)
+    }
+
+    pub fn direct_buffer(&self, address: *mut c_void, size: usize) -> Option<*mut c_void> {
+        let mut buffers = self.shared.direct_buffers.lock().ok()?;
+        buffers.insert(address as usize, size as i64);
+        Some(address)
+    }
+
     pub fn set_field(
         &self,
         object: *mut c_void,
@@ -396,17 +415,19 @@ impl JniRuntime {
         is_static: bool,
         handler: MethodHandler,
     ) -> Result<(), String> {
-        let method = {
+        let (class, method) = {
             let mut vm = self.shared.vm.lock().map_err(|_| "JNI VM lock failed")?;
-            vm.class_handle(class_name);
-            vm.get_method_id(class_name, name, signature)
-                .map_err(|code| format!("cannot register JNI method: {code}"))?
+            let class = vm.class_handle(class_name);
+            let method = vm
+                .get_method_id(class_name, name, signature)
+                .map_err(|code| format!("cannot register JNI method: {code}"))?;
+            (class, method)
         };
         self.shared
             .method_handlers
             .lock()
             .map_err(|_| "JNI method handler lock failed")?
-            .insert((method.get(), is_static), handler);
+            .insert((class.get(), method.get(), is_static), handler);
         Ok(())
     }
 }
@@ -766,10 +787,7 @@ unsafe extern "C" fn exception_check_ffi(env: *mut JniEnv) -> u8 {
     let Some(shared) = shared_from_env(env) else {
         return 0;
     };
-    let Ok(vm) = shared.vm.lock() else {
-        return 0;
-    };
-    u8::from(vm.has_exception())
+    u8::from(shared.exception_flag.load(Ordering::Acquire))
 }
 
 unsafe extern "C" fn throw_ffi(env: *mut JniEnv, object: *mut c_void) -> i32 {
@@ -3038,6 +3056,37 @@ mod tests {
     }
 
     #[test]
+    fn a_handler_serves_only_its_class() {
+        unsafe extern "C" fn other(_: *mut JniEnv, _: *mut c_void, _: *const JValue) -> JValue {
+            JValue { i: 7 }
+        }
+        let runtime = JniRuntime::new().unwrap();
+        let env = runtime.attach_current_thread().unwrap();
+        for (class, handler) in [
+            ("example/First", answer_handler as MethodHandler),
+            ("example/Second", other),
+        ] {
+            runtime
+                .register_method_handler(class, "answer", "()I", false, handler)
+                .unwrap();
+        }
+        let answer = |class: &str| {
+            let object = runtime.allocate_object(class).unwrap();
+            let method = {
+                let mut vm = runtime.shared.vm.lock().unwrap();
+                vm.get_method_id(class, "answer", "()I").unwrap().get()
+            };
+            let method = method as *mut c_void;
+            let none = std::ptr::null();
+            unsafe { dispatch_method(&runtime.shared, env, object, method, false, none).i }
+        };
+        runtime.class_handle("example/Third").unwrap();
+        assert_ne!(answer("example/First"), 7);
+        assert_eq!(answer("example/Second"), 7);
+        assert_eq!(answer("example/Third"), 0);
+    }
+
+    #[test]
     fn miscellaneous_callbacks_cover_buffers_critical_arrays_and_handles() {
         let runtime = JniRuntime::new().unwrap();
         let env = runtime.attach_current_thread().unwrap();
@@ -3261,14 +3310,23 @@ fn method_info(shared: &JniShared, method: *mut c_void) -> Option<(String, Strin
 
 fn method_handler(
     shared: &JniShared,
+    receiver: *mut c_void,
     method: *mut c_void,
     is_static: bool,
 ) -> Option<MethodHandler> {
+    let class = {
+        let vm = shared.vm.lock().ok()?;
+        if is_static {
+            class_handle(&vm, receiver as u64)?
+        } else {
+            vm.object_class(receiver as u64)?
+        }
+    };
     shared
         .method_handlers
         .lock()
         .ok()?
-        .get(&(method as u64, is_static))
+        .get(&(class.get(), method as u64, is_static))
         .copied()
 }
 
@@ -3388,7 +3446,7 @@ fn dispatch_method(
     let Some((name, signature)) = method_info(shared, method) else {
         return JValue::zero();
     };
-    if let Some(handler) = method_handler(shared, method, is_static) {
+    if let Some(handler) = method_handler(shared, receiver, method, is_static) {
         return unsafe { handler(env, receiver, args) };
     }
     let Some(return_type) = return_kind(&signature) else {
@@ -3482,7 +3540,7 @@ fn dispatch_new_object(
         let object = JObjectHandle::from_raw(object as u64);
         super::jni_text_box::constructed(&mut vm, object, &signature, args);
     }
-    if let Some(handler) = method_handler(shared, method, false) {
+    if let Some(handler) = method_handler(shared, object, method, false) {
         unsafe {
             handler(env, object, args);
         }

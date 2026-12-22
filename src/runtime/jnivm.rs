@@ -7,7 +7,8 @@
 //! JNI function tables and executable calls are composed separately.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread::ThreadId;
 
 pub use super::jni_string::JString;
@@ -217,6 +218,8 @@ pub struct Vm {
     static_fields: HashMap<JFieldId, FieldValue>,
     named_static_fields: HashMap<(String, String), FieldValue>,
     pending_exception: Option<JObjectHandle>,
+    /// Follows `pending_exception`, for asking without the lock.
+    exception_flag: Arc<AtomicBool>,
     attachments: HashMap<ThreadId, JniEnvHandle>,
 }
 
@@ -239,6 +242,7 @@ impl Vm {
             static_fields: HashMap::new(),
             named_static_fields: HashMap::new(),
             pending_exception: None,
+            exception_flag: Arc::default(),
             attachments: HashMap::new(),
         }
     }
@@ -793,6 +797,7 @@ impl Vm {
     pub fn throw(&mut self, raw: u64) -> Result<(), i32> {
         let target = self.canonical_handle(raw).ok_or(JNI_EINVAL)?;
         self.pending_exception = Some(JObjectHandle::from_raw(target));
+        self.exception_flag.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -802,6 +807,7 @@ impl Vm {
         };
         let object = self.allocate_object(class)?;
         self.pending_exception = Some(object);
+        self.exception_flag.store(true, Ordering::Release);
         Ok(object)
     }
 
@@ -811,6 +817,11 @@ impl Vm {
 
     pub fn clear_exception(&mut self) {
         self.pending_exception = None;
+        self.exception_flag.store(false, Ordering::Release);
+    }
+
+    pub fn exception_flag(&self) -> Arc<AtomicBool> {
+        self.exception_flag.clone()
     }
 
     pub fn has_exception(&self) -> bool {
@@ -1031,10 +1042,10 @@ mod tests {
         let mut vm = Vm::new();
         let class = vm.class_handle("java/lang/RuntimeException");
         let exception = vm.throw_new(class.get()).unwrap();
-        assert!(vm.has_exception());
+        assert!(vm.has_exception() && vm.exception_flag().load(Ordering::Acquire));
         assert_eq!(vm.exception_occurred(), Some(exception));
         vm.clear_exception();
-        assert!(!vm.has_exception());
+        assert!(!vm.has_exception() && !vm.exception_flag().load(Ordering::Acquire));
         assert!(vm.throw(999_999).is_err());
     }
 

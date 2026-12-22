@@ -13,6 +13,7 @@ use ash::vk;
 
 use super::text_overlay::Rectangle;
 use super::vulkan::{cached_host_call, host_function, instance, lock, INSTANCE};
+use super::vulkan_keep;
 use crate::logger::warn;
 
 const VERTEX_SHADER: &[u8] = include_bytes!("shaders/text_vert.spv");
@@ -555,11 +556,18 @@ unsafe extern "system" fn destroy_swapchain(
     swapchain: vk::SwapchainKHR,
     allocator: *const vk::AllocationCallbacks,
 ) {
+    if swapchain == vk::SwapchainKHR::null() || vulkan_keep::drop_use(swapchain) {
+        return;
+    }
     forget(|chain| chain.swapchain == swapchain);
     if let Some(destroy) =
         cached_host_call!(c"vkDestroySwapchainKHR", vk::PFN_vkDestroySwapchainKHR)
     {
-        destroy(device, swapchain, allocator);
+        if allocator.is_null() {
+            vulkan_keep::destroyed(device, swapchain, destroy);
+        } else {
+            destroy(device, swapchain, allocator);
+        }
     }
 }
 

@@ -25,6 +25,8 @@ pub mod android_stub;
 #[allow(dead_code)]
 pub mod android_system;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod app_policy;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod audio;
 #[cfg(unix)]
 #[allow(dead_code)]
@@ -75,6 +77,8 @@ pub mod command_line;
 #[cfg(all(unix, target_pointer_width = "64"))]
 #[allow(dead_code)]
 pub mod dependency;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod discord;
 #[allow(dead_code)]
 pub mod display_size;
 #[allow(dead_code)]
@@ -137,10 +141,14 @@ pub mod startup_bridges;
 pub mod text_editor;
 #[cfg(target_os = "linux")]
 pub mod text_overlay;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod voice_chat;
 #[cfg(target_os = "linux")]
 pub mod vulkan;
 #[cfg(target_os = "linux")]
 pub mod vulkan_etc2;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod vulkan_keep;
 #[cfg(target_os = "linux")]
 pub mod vulkan_text;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

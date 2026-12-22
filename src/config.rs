@@ -42,6 +42,8 @@ performance:
 integrations:
   discord_rpc:
     enabled: false
+    show_place_name: true
+    show_elapsed_time: true
 
 window:
   width: 1280
@@ -56,6 +58,8 @@ input:
 
 audio:
   output_device: default
+  # disabled turns the microphone off
+  input_device: default
 
 overlay:
   fps: false

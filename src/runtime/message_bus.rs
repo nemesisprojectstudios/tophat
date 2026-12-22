@@ -87,8 +87,8 @@ unsafe impl Sync for Bus {}
 static BUS: OnceLock<Bus> = OnceLock::new();
 
 /// The answer to a permission question, and its error code. Android shows a
-/// dialog for these; here only the network needs no permission.
-fn permissions(method: usize, request: Option<&str>) -> (Value, i32) {
+/// dialog for these; here only the network and the microphone are open to it.
+fn permissions(method: usize, request: Option<&str>, has_microphone: bool) -> (Value, i32) {
     const MICROPHONE: &str = "MICROPHONE_ACCESS";
     const LOCAL_NETWORK: &str = "LOCAL_NETWORK";
     let hidden =
@@ -110,7 +110,9 @@ fn permissions(method: usize, request: Option<&str>) -> (Value, i32) {
     match features {
         Some(features) if is_upsell => (hidden(json!(features)), 0),
         Some(mut features) => {
-            features.retain(|feature| feature != LOCAL_NETWORK);
+            features.retain(|feature| {
+                feature != LOCAL_NETWORK && (feature != MICROPHONE || !has_microphone)
+            });
             let status = if features.is_empty() {
                 "AUTHORIZED"
             } else {
@@ -131,7 +133,8 @@ impl Endpoint {
         let request = request.filter(|request| request.len() <= MAXIMUM_REQUEST);
         match &self.question {
             Question::Permissions(method) => {
-                let (answer, code) = permissions(*method, request);
+                let (answer, code) =
+                    permissions(*method, request, super::voice_chat::microphone_enabled());
                 (answer.to_string(), code)
             }
             Question::CallState => (
@@ -588,7 +591,7 @@ mod tests {
 
     #[test]
     fn only_the_network_is_permitted() {
-        let ask = |method, request| permissions(method, Some(request));
+        let ask = |method, request| permissions(method, Some(request), false);
         assert_eq!(
             ask(1, r#"{"permissions":["LOCAL_NETWORK"]}"#),
             (json!({"status": "AUTHORIZED", "missingPermissions": []}), 0)
@@ -604,6 +607,10 @@ mod tests {
             ask(3, r#"{"permissions":["CONTACTS_ACCESS"]}"#).0["upsellStatus"],
             "HIDE"
         );
+        let microphone = Some(r#"{"permissions":["MICROPHONE_ACCESS"]}"#);
+        for (enabled, status) in [(true, "AUTHORIZED"), (false, "DENIED")] {
+            assert_eq!(permissions(1, microphone, enabled).0["status"], status);
+        }
         assert_eq!(ask(0, "{}").1, 0);
         for bad in ["", "[]", r#"{"permissions":[1]}"#, "{}"] {
             let (answer, code) = ask(1, bad);

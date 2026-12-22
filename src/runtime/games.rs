@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
+use super::discord;
 use super::guest::GuestLibrary;
 use super::jni_ffi::JniEnv;
 use super::jni_runtime::JniRuntime;
@@ -281,6 +282,7 @@ pub struct Games {
     state: State,
     /// The game being joined or played.
     active: String,
+    place: i64,
     resized: bool,
     /// A game was left and none was asked for since.
     has_ended: bool,
@@ -292,6 +294,7 @@ impl Games {
             calls: Calls::find(guest, elf, asset_path)?.map(Arc::new),
             state: State::App,
             active: String::new(),
+            place: 0,
             resized: false,
             has_ended: false,
         })
@@ -360,6 +363,7 @@ impl Games {
                 .unwrap_or_else(|_| Err("the game thread panicked".to_string()));
             match (task, result) {
                 (Task::Join, Ok(())) => {
+                    discord::set(discord::playing(self.place));
                     self.state = State::Playing;
                     if std::mem::take(&mut self.resized) {
                         self.resize()?;
@@ -369,12 +373,14 @@ impl Games {
                 (_, Err(error)) => {
                     warn(&format!("The game could not be joined or left: {error}"));
                     self.active.clear();
+                    discord::set(discord::Status::Browsing);
                 }
             }
         }
         NEWS.store(false, Ordering::Release);
         if RETURNED.swap(false, Ordering::AcqRel) && self.is_playing() {
             info("Left the game");
+            discord::set(discord::Status::Browsing);
             self.has_ended = true;
             self.state = State::App;
             self.active.clear();
@@ -404,6 +410,8 @@ impl Games {
         self.has_ended = false;
         info(&format!("Joining place {}", next.place_id));
         self.active = next.canonical_json.clone();
+        self.place = next.place_id;
+        discord::set(discord::Status::Joining);
         self.start(Task::Join, move |calls| calls.join(&next));
         Ok(false)
     }

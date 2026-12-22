@@ -70,7 +70,9 @@ mod yamlcfg;
 
 mod ziparchive;
 
-use logger::{info, warn};
+use logger::info;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use logger::warn;
 
 const USAGE_EXIT_CODE: i32 = 2;
 
@@ -387,6 +389,11 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
     runtime::paths::prepare_managed_payload_working_directory(&paths, &active)?;
     let library = active.roblox_library.clone();
     let asset_path = active.assets_content.to_string_lossy().into_owned();
+    #[cfg(target_os = "linux")]
+    {
+        runtime::session::startup_cookies();
+        runtime::app_policy::prepare(&asset_path);
+    }
     let elf = crate::elfid::ElfFile::open(&library)?;
     let directory = library
         .parent()
@@ -403,6 +410,7 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if let Some(window) = &mut window {
         let policy = yamlcfg::get(&config::load_text(), "performance.gamemode");
+        runtime::discord::start();
         let game_mode = runtime::game_mode::start(policy.as_deref());
         let session = runtime::windowed::Session {
             elf: &elf,
