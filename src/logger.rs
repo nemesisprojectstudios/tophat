@@ -122,7 +122,7 @@ fn prune_old_logs(dir: &Path, now: SystemTime) {
     }
 }
 
-/// Points `latest.log` at the active log (symlink on Unix, best-effort copy on
+/// Points `latest.log` at the active log (symlink on Unix, hard link on
 /// Windows where symlinks need elevated or developer-mode rights).
 fn write_latest_link(dir: &Path, path: &Path) {
     let latest = dir.join(LATEST_NAME);
@@ -135,7 +135,7 @@ fn write_latest_link(dir: &Path, path: &Path) {
     }
     #[cfg(windows)]
     {
-        if std::os::windows::fs::symlink_file(path, &latest).is_err() {
+        if std::fs::hard_link(path, &latest).is_err() {
             let _ = std::fs::copy(path, &latest);
         }
     }
@@ -306,7 +306,8 @@ mod tests {
                 assert!(latest.is_file(), "copy fallback must produce latest.log");
             }
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Windows keeps the folder while the log is open.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn logger_init_for_test(dir: PathBuf) {

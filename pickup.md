@@ -97,6 +97,10 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 72. Confirmed on the RTX 2060: joining a past server, links from the browser, the menus after a game, sound, ping and GameMode. GameMode hardly changed the frame rate there.
 73. `libroblox.so` (x86-64) uses `%fs` almost only for stack protector checks at `%fs:0x28` (2,909 loads), which matters for Windows, where programs do not own `%fs`.
 
+74. Running the Android client on Windows is stopped, not started. Its x86-64 library makes 16 direct Linux system calls. Seven are plain (`gettid`, `getpid`, `futex`). The other nine hide their numbers and read a file past the C library, which looks like tamper protection. Windows would take those numbers for its own calls, so a port has to replace that code and answer for it. This project does not touch integrity checks.
+75. The Windows tests run on Linux with Wine: build them for `x86_64-pc-windows-gnu` with `gcc-mingw-w64-x86-64` and start the test program with `/usr/lib/wine/wine64` in an empty environment (`env -i`), because Wine 9 aborts otherwise. Empty `Temp` in the Wine prefix first: read-only test files stay behind and Wine reuses process numbers. 199 tests pass that way.
+76. A 10-minute game on the RTX 2060 (`955787f` or older) ran at 327 frames per second, 1 in 100 frames over 6.75 ms, with at most 1,438 MB of RAM. That is no more RAM than one-minute games take.
+
 ## Validation of this change
 
 - 362 unit tests pass, including race tests that hung on the previous code.
