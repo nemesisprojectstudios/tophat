@@ -10,7 +10,7 @@ use std::ffi::CStr;
 use std::fs::File;
 use std::os::fd::RawFd;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ const FLOOR_MICROS: u64 = 4_000;
 const HITCH_MICROS: u64 = 33_000;
 /// How long the main thread stays alert after it answered another thread.
 const ALERT: Duration = Duration::from_micros(50);
+/// How long the drawing thread watches for an answer before it sleeps.
+const WATCH: Duration = Duration::from_micros(20);
 /// Input has to get its turn.
 const LONGEST_ALERT: Duration = Duration::from_millis(2);
 const KINDS: usize = 11;
@@ -140,6 +142,33 @@ fn ring() {
     }
 }
 
+/// Whether the main thread ended the drawing thread's last wait at once, so that
+/// it is likely to do so again.
+static ANSWERS_AT_ONCE: AtomicBool = AtomicBool::new(false);
+
+/// Watches a futex word for a moment before the caller sleeps on it. Going to
+/// sleep and waking up takes longer than the main thread's usual answer.
+/// Returns whether the word changed.
+///
+/// # Safety
+/// `word` has to be a valid futex word.
+pub unsafe fn changes_soon(word: *const u32, expected: u32) -> bool {
+    if DRAWER.load(Ordering::Relaxed) != thread_id() || !ANSWERS_AT_ONCE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let word = &*word.cast::<AtomicU32>();
+    let start = Instant::now();
+    while start.elapsed() < WATCH {
+        for _ in 0..16 {
+            if word.load(Ordering::Acquire) != expected {
+                return true;
+            }
+            std::hint::spin_loop();
+        }
+    }
+    false
+}
+
 /// Runs a wait on `object`, and times it on the drawing thread. Keeps `errno`.
 pub fn wait<T>(object: usize, work: Work, run: impl FnOnce() -> T) -> T {
     if DRAWER.load(Ordering::Relaxed) != thread_id() {
@@ -153,7 +182,14 @@ pub fn wait<T>(object: usize, work: Work, run: impl FnOnce() -> T) -> T {
     let nanos = start.elapsed().as_nanos() as u64;
     AWAITED.store(0, Ordering::Relaxed);
     SLOW_FRAMES.current[work as usize].fetch_add(nanos, Ordering::Relaxed);
-    let waker = WAKER.load(Ordering::Relaxed);
+    let main = std::process::id() as i32;
+    let waker = match WAKER.load(Ordering::Relaxed) {
+        // It saw the answer before the main thread said that it woke anyone.
+        0 if ANSWERS_AT_ONCE.load(Ordering::Relaxed) && nanos < WATCH.as_nanos() as u64 => main,
+        waker => waker,
+    };
+    let is_quick = waker == main && nanos < ALERT.as_nanos() as u64;
+    ANSWERS_AT_ONCE.store(is_quick, Ordering::Relaxed);
     let mut waits = lock(&SLOW_FRAMES.waits);
     let one = Waits { nanos, count: 1 };
     match waits.iter_mut().find(|(thread, _)| *thread == waker) {
@@ -555,5 +591,22 @@ mod tests {
         };
         MainTurns::new().serve(serve).unwrap();
         assert_eq!(idle, 1);
+    }
+
+    #[test]
+    fn only_a_quick_answer_is_watched_for() {
+        let _bell = lock(&BELL);
+        DRAWER.store(thread_id(), Ordering::Relaxed);
+        let word = AtomicU32::new(1);
+        let soon = |expected| unsafe { changes_soon(word.as_ptr(), expected) };
+        ANSWERS_AT_ONCE.store(false, Ordering::Relaxed);
+        assert!(!soon(0));
+        ANSWERS_AT_ONCE.store(true, Ordering::Relaxed);
+        assert!(soon(0));
+        assert!(!soon(1));
+        // A slow wait stops the watching.
+        wait(0x2000, Work::Others, || std::thread::sleep(ALERT * 2));
+        assert!(!soon(0));
+        DRAWER.store(0, Ordering::Relaxed);
     }
 }
