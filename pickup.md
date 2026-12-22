@@ -105,9 +105,12 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 78. The sandbox replaces TLS certificates, so downloads from Tophat fail there. Test them in a throwaway copy with the addresses pointed at a local relay, and leave the checks in the product alone.
 79. On the RTX 2060, 1 in 100 frames of a 7-minute game took 16.6 ms on average, with 0.2 ms of that in Vulkan calls (`249a840`). Slow frames come from the processor side.
 
+80. The slow frame line now also has the main thread's work and gaps, the overlay and the drawing thread's processor time, each next to its usual value. "Main thread's work" includes waiting for the picture, so compare it with the usual value. On the software GPU, slow frames only came from startup, with or without the overlay.
+81. `src/updates.rs` looks for updates on request. A copy built in a Git checkout asks `origin` for `main`; others ask GitHub's releases, which a private repository does not show.
+
 ## Validation of this change
 
-- 366 unit tests pass, including race tests that hung on the previous code.
+- 368 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 

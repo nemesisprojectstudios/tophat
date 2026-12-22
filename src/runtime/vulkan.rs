@@ -793,7 +793,7 @@ unsafe extern "system" fn queue_present(
     let Some(present) = cached_host_call!(c"vkQueuePresentKHR", vk::PFN_vkQueuePresentKHR) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
-    let drawn = vulkan_text::draw(queue, &*present_info);
+    let drawn = SLOW_FRAMES.time(Work::Overlay, || vulkan_text::draw(queue, &*present_info));
     let mut with_text = *present_info;
     if let Some(finished) = &drawn {
         with_text.wait_semaphore_count = 1;

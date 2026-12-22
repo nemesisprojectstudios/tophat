@@ -39,6 +39,8 @@ const WARNING: Color32 = Color32::from_rgb(0xe3, 0xb3, 0x5a);
 const ERROR: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x80);
 
 const BUTTON: egui::Vec2 = egui::vec2(132.0, 34.0);
+/// Four of these share the bottom bar with a message.
+const ACTION: egui::Vec2 = egui::vec2(88.0, 34.0);
 const CONTROL_COLUMN: f32 = 260.0;
 const CONTENT_WIDTH: f32 = 760.0;
 const LOG_BYTES: u64 = 64 * 1024;
@@ -71,6 +73,7 @@ enum Message {
     /// The file dialog was closed without a choice.
     PickedNothing,
     Known(crate::flags::Known),
+    Updates([String; 2]),
 }
 
 /// What a picked file is for.
@@ -155,7 +158,7 @@ pub fn run(link: Option<String>) {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("tophat")
             .with_inner_size([960.0, 680.0])
-            .with_min_inner_size([720.0, 460.0]),
+            .with_min_inner_size([880.0, 460.0]),
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -447,6 +450,9 @@ struct TophatApp {
     notice: Option<Notice>,
     installed: Option<String>,
     is_installing: bool,
+    is_checking: bool,
+    /// What the last look for updates found.
+    updates: Option<[String; 2]>,
     /// A link to open once the installation is done; empty opens the home page.
     queued: Option<String>,
     game: Option<Child>,
@@ -477,6 +483,8 @@ impl TophatApp {
             notice: None,
             installed: install::installed_version(),
             is_installing: false,
+            is_checking: false,
+            updates: None,
             queued: None,
             game: None,
             link: String::new(),
@@ -564,6 +572,32 @@ impl TophatApp {
             let _ = sender.send(Message::Installed(result));
             context.request_repaint();
         });
+    }
+
+    fn check_updates(&mut self, context: &egui::Context) {
+        self.is_checking = true;
+        let (sender, context) = (self.sender.clone(), context.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(Message::Updates(crate::updates::check()));
+            context.request_repaint();
+        });
+    }
+
+    fn update_check(&mut self, ui: &mut Ui) {
+        ui.add_space(24.0);
+        ui.label(RichText::new("Updates").size(18.0));
+        for found in self.updates.iter().flatten() {
+            ui.label(found);
+        }
+        let name = if self.is_checking {
+            "Checking…"
+        } else {
+            "Check for updates"
+        };
+        let look = egui::Button::new(name).min_size(BUTTON);
+        if alone(ui, |ui| ui.add_enabled(!self.is_checking, look)).clicked() {
+            self.check_updates(ui.ctx());
+        }
     }
 
     /// The desktop's dialog blocks until the user picks a file.
@@ -659,6 +693,10 @@ impl TophatApp {
                 Message::Picked(purpose, file) => {
                     self.has_dialog = false;
                     self.picked(purpose, &file);
+                }
+                Message::Updates(found) => {
+                    self.is_checking = false;
+                    self.updates = Some(found);
                 }
                 Message::Known(known) => self.flags.set_known(known),
             }
@@ -876,6 +914,7 @@ impl TophatApp {
                 self.install(ui.ctx());
             }
         }
+        self.update_check(ui);
         if let Some(report) = last_game(&self.log) {
             ui.add_space(24.0);
             ui.label(RichText::new("Last game").size(18.0));
@@ -1020,6 +1059,10 @@ impl TophatApp {
             "Mocktail on GitHub",
             "https://github.com/komaruworld/mocktail",
         );
+        ui.hyperlink_to(
+            "Ruststrap on GitHub",
+            "https://github.com/nemesisprojectstudios/Ruststrap",
+        );
         ui.add_space(8.0);
         muted(
             ui,
@@ -1064,13 +1107,27 @@ impl TophatApp {
     fn action_bar(&mut self, ui: &mut Ui) {
         let count = self.files.edit_count();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if count > 0 {
-                if primary_button(ui, "Save changes").clicked() {
-                    self.save();
-                }
-                if button(ui, "Discard").clicked() {
-                    self.files.discard();
-                }
+            let action = |ui: &mut Ui, name, is_enabled| {
+                let look = egui::Button::new(name).min_size(ACTION);
+                ui.add_enabled(is_enabled, look).clicked()
+            };
+            if action(ui, "Exit", true) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            if action(ui, "Discard", count > 0) {
+                self.files.discard();
+            }
+            if action(ui, "Save changes", count > 0) {
+                self.save();
+            }
+            let can_launch = self.game.is_none()
+                && !self.is_installing
+                && (cfg!(windows) || self.installed.is_some());
+            let launches = ui.add_enabled_ui(can_launch, |ui| {
+                primary_button(ui, "Save and Launch").clicked()
+            });
+            if launches.inner && (count == 0 || self.save()) {
+                self.play(ui.ctx(), String::new());
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 match (&self.notice, count) {
@@ -1182,12 +1239,10 @@ impl eframe::App for TophatApp {
             .exact_size(200.0)
             .frame(frame(PANEL, Margin::same(12)))
             .show(root, |ui| self.navigation(ui));
-        if self.files.edit_count() > 0 || self.notice.is_some() {
-            egui::Panel::bottom("actions")
-                .exact_size(58.0)
-                .frame(frame(PANEL, Margin::symmetric(24, 12)))
-                .show(root, |ui| self.action_bar(ui));
-        }
+        egui::Panel::bottom("actions")
+            .exact_size(58.0)
+            .frame(frame(PANEL, Margin::symmetric(24, 12)))
+            .show(root, |ui| self.action_bar(ui));
         egui::CentralPanel::default()
             .frame(frame(BACKGROUND, Margin::symmetric(24, 20)))
             .show(root, |ui| {

@@ -29,7 +29,13 @@ pub fn reject_archive(result: &provider::ProviderDownloadResult) -> String {
 }
 
 #[cfg(windows)]
-pub use crate::windows_client::{install, installed_version};
+pub use crate::windows_client::{install, installed_version, newest_version};
+
+/// The newest version `install` can get.
+#[cfg(not(windows))]
+pub fn newest_version() -> Result<String, String> {
+    supported_version().ok_or_else(|| "this Tophat supports no Roblox version".to_string())
+}
 
 /// The version that is active now.
 #[cfg(not(windows))]

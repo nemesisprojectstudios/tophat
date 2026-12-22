@@ -12,6 +12,7 @@ use ash::vk;
 use super::vulkan::{cached_host_call, host_function, instance, INSTANCE};
 
 const FLOOR_MICROS: u64 = 4_000;
+const KINDS: usize = 8;
 
 #[derive(Clone, Copy)]
 pub(super) enum Work {
@@ -19,35 +20,84 @@ pub(super) enum Work {
     Memory,
     Waiting,
     Showing,
+    /// Tophat's text and overlay on top of the picture.
+    Overlay,
+    /// What Roblox gives Android's main thread to do.
+    MainStep,
+    /// The longest time in which nothing ran on the main thread for Roblox.
+    MainGap,
+    /// How long the thread that shows pictures was running at all.
+    Drawing,
 }
 
-const NAMES: [&str; 4] = [
+const NAMES: [&str; KINDS] = [
     "building shaders",
     "getting video memory",
     "waiting for the graphics card",
     "showing the picture",
+    "drawing the overlay",
+    "in the main thread's work",
+    "longest wait for the main thread",
+    "of processor time on the drawing thread",
 ];
 
 pub(super) struct SlowFrames {
     /// Nanoseconds in each kind of work since the last frame.
-    current: [AtomicU64; 4],
+    current: [AtomicU64; KINDS],
     /// The same, added up over slow frames.
-    slow: [AtomicU64; 4],
+    slow: [AtomicU64; KINDS],
+    /// The same, added up over all other frames.
+    others: [AtomicU64; KINDS],
     slow_count: AtomicU64,
     slow_micros: AtomicU64,
+    other_count: AtomicU64,
     usual_micros: AtomicU64,
+    /// The drawing thread's processor time at its last frame.
+    drawing: AtomicU64,
 }
 
 pub(super) static SLOW_FRAMES: SlowFrames = SlowFrames::new();
 
+fn thread_nanos() -> u64 {
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+}
+
+/// Watches the main thread's turns.
+pub struct MainTurns(Option<Instant>);
+
+impl MainTurns {
+    pub const fn new() -> MainTurns {
+        MainTurns(None)
+    }
+
+    pub fn step<T>(&mut self, run: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        if let Some(ended) = self.0 {
+            let gap = start.duration_since(ended).as_nanos() as u64;
+            SLOW_FRAMES.current[Work::MainGap as usize].fetch_max(gap, Ordering::Relaxed);
+        }
+        let result = run();
+        let end = Instant::now();
+        let step = end.duration_since(start).as_nanos() as u64;
+        SLOW_FRAMES.current[Work::MainStep as usize].fetch_add(step, Ordering::Relaxed);
+        self.0 = Some(end);
+        result
+    }
+}
+
 impl SlowFrames {
     const fn new() -> SlowFrames {
         SlowFrames {
-            current: [const { AtomicU64::new(0) }; 4],
-            slow: [const { AtomicU64::new(0) }; 4],
+            current: [const { AtomicU64::new(0) }; KINDS],
+            slow: [const { AtomicU64::new(0) }; KINDS],
+            others: [const { AtomicU64::new(0) }; KINDS],
             slow_count: AtomicU64::new(0),
             slow_micros: AtomicU64::new(0),
+            other_count: AtomicU64::new(0),
             usual_micros: AtomicU64::new(0),
+            drawing: AtomicU64::new(0),
         }
     }
 
@@ -61,17 +111,26 @@ impl SlowFrames {
 
     /// Only the thread that presents calls this.
     pub(super) fn frame(&self, micros: u64) {
+        let now = thread_nanos();
+        let drawn = now.saturating_sub(self.drawing.swap(now, Ordering::Relaxed));
+        // Another thread's clock says nothing about this one.
+        let drawn = if drawn > micros * 1_100 { 0 } else { drawn };
+        self.current[Work::Drawing as usize].store(drawn, Ordering::Relaxed);
+        self.count(micros);
+    }
+
+    fn count(&self, micros: u64) {
         let usual = self.usual_micros.load(Ordering::Relaxed);
         let is_slow = usual != 0 && micros > FLOOR_MICROS.max(usual * 2);
-        for (current, slow) in self.current.iter().zip(&self.slow) {
-            let nanos = current.swap(0, Ordering::Relaxed);
-            if is_slow {
-                slow.fetch_add(nanos, Ordering::Relaxed);
-            }
+        let totals = if is_slow { &self.slow } else { &self.others };
+        for (current, total) in self.current.iter().zip(totals) {
+            total.fetch_add(current.swap(0, Ordering::Relaxed), Ordering::Relaxed);
         }
         if is_slow {
             self.slow_count.fetch_add(1, Ordering::Relaxed);
             self.slow_micros.fetch_add(micros, Ordering::Relaxed);
+        } else {
+            self.other_count.fetch_add(1, Ordering::Relaxed);
         }
         let usual = if usual == 0 {
             micros
@@ -81,27 +140,31 @@ impl SlowFrames {
         self.usual_micros.store(usual, Ordering::Relaxed);
     }
 
-    /// Describes the slow frames since the last call.
+    /// Describes the slow frames since the last call, next to the others.
     pub(super) fn take(&self) -> Option<String> {
-        let count = self.slow_count.swap(0, Ordering::Relaxed);
-        let micros = self.slow_micros.swap(0, Ordering::Relaxed);
-        self.usual_micros.store(0, Ordering::Relaxed);
-        let work = self
-            .slow
-            .each_ref()
-            .map(|slow| slow.swap(0, Ordering::Relaxed));
+        let take = |value: &AtomicU64| value.swap(0, Ordering::Relaxed);
+        let (count, others) = (take(&self.slow_count), take(&self.other_count));
+        let micros = take(&self.slow_micros);
+        take(&self.usual_micros);
+        let (slow, usual) = (
+            self.slow.each_ref().map(take),
+            self.others.each_ref().map(take),
+        );
         if count == 0 {
             return None;
         }
-        let each = |nanos: u64| nanos as f64 / 1e6 / count as f64;
+        let each = |nanos: u64, count: u64| nanos as f64 / 1e6 / count.max(1) as f64;
         let parts: Vec<String> = NAMES
             .iter()
-            .zip(work)
-            .map(|(name, nanos)| format!("{:.2} ms {name}", each(nanos)))
+            .zip(slow.into_iter().zip(usual))
+            .map(|(name, (slow, usual))| {
+                let (slow, usual) = (each(slow, count), each(usual, others));
+                format!("{slow:.2} ms {name} (usually {usual:.2})")
+            })
             .collect();
         Some(format!(
             "{count} slow frame(s) took {:.2} ms on average: {}",
-            each(micros * 1000),
+            each(micros * 1000, count),
             parts.join(", ")
         ))
     }
@@ -197,14 +260,14 @@ mod tests {
         assert_eq!(frames.take(), None);
         for _ in 0..10 {
             frames.current[Work::Waiting as usize].store(3_000_000, Ordering::Relaxed);
-            frames.frame(4_000);
+            frames.count(4_000);
         }
         assert_eq!(frames.take(), None);
-        frames.frame(4_000);
+        frames.count(4_000);
         frames.current[Work::Shaders as usize].store(20_000_000, Ordering::Relaxed);
-        frames.frame(30_000);
+        frames.count(30_000);
         let text = frames.take().unwrap();
         assert!(text.starts_with("1 slow frame(s) took 30.00 ms on average: 20.00 ms building"));
-        assert!(text.contains("0.00 ms waiting"));
+        assert!(text.contains("0.00 ms waiting for the graphics card (usually 0.00)"));
     }
 }
