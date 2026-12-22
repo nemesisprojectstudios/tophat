@@ -4,9 +4,8 @@
 
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-
-const MAX_DESTRUCTORS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GuestDestructor {
@@ -20,7 +19,8 @@ struct LifecycleState {
     destructors: Vec<GuestDestructor>,
 }
 
-struct LifecycleInner {
+pub struct LifecycleInner {
+    loaded: AtomicBool,
     state: Mutex<LifecycleState>,
 }
 
@@ -37,6 +37,7 @@ pub struct GuestLifecycle {
 impl GuestLifecycle {
     pub fn new(ranges: Vec<(u64, u64)>) -> Result<GuestLifecycle, String> {
         let inner = Arc::new(LifecycleInner {
+            loaded: AtomicBool::new(true),
             state: Mutex::new(LifecycleState {
                 ranges,
                 destructors: Vec::new(),
@@ -80,9 +81,6 @@ impl GuestLifecycle {
 
     fn push_inner(inner: &LifecycleInner, destructor: GuestDestructor) -> Result<(), c_int> {
         let mut state = inner.state.lock().map_err(|_| libc::EINVAL)?;
-        if state.destructors.len() >= MAX_DESTRUCTORS {
-            return Err(libc::EOVERFLOW);
-        }
         state.destructors.push(destructor);
         Ok(())
     }
@@ -90,6 +88,7 @@ impl GuestLifecycle {
 
 impl Drop for GuestLifecycle {
     fn drop(&mut self) {
+        self.inner.loaded.store(false, Ordering::Release);
         let id = Arc::as_ptr(&self.inner) as usize;
         if let Ok(mut registry) = lifecycles().lock() {
             registry.remove(&id);
@@ -124,6 +123,31 @@ fn owner(function: usize, dso_handle: usize) -> Option<Arc<LifecycleInner>> {
     candidates
         .into_iter()
         .find(|inner| contains(inner, function))
+}
+
+/// Weak link from a registration to the guest whose code it points into.
+pub enum GuestOwner {
+    Host,
+    Guest(Weak<LifecycleInner>),
+}
+
+impl GuestOwner {
+    pub fn is_loaded(&self) -> bool {
+        match self {
+            GuestOwner::Host => true,
+            // Lookups hold brief strong references, so liveness is not enough.
+            GuestOwner::Guest(guest) => guest
+                .upgrade()
+                .is_some_and(|guest| guest.loaded.load(Ordering::Acquire)),
+        }
+    }
+}
+
+pub fn owner_of(function: usize, dso_handle: usize) -> GuestOwner {
+    match owner(function, dso_handle) {
+        Some(inner) => GuestOwner::Guest(Arc::downgrade(&inner)),
+        None => GuestOwner::Host,
+    }
 }
 
 fn register(
@@ -234,5 +258,20 @@ mod tests {
         let destructor = lifecycle.next_destructor().unwrap();
         assert_eq!(destructor.argument, 0x1234);
         assert!(destructor.with_argument);
+    }
+
+    #[test]
+    fn large_guests_can_register_every_static_destructor() {
+        let lifecycle = GuestLifecycle::new(Vec::new()).unwrap();
+        for function in 0..10_000 {
+            lifecycle
+                .push(GuestDestructor {
+                    function,
+                    argument: 0,
+                    with_argument: false,
+                })
+                .unwrap();
+        }
+        assert_eq!(lifecycle.len(), 10_000);
     }
 }

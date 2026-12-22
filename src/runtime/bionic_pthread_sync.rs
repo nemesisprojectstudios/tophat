@@ -4,6 +4,7 @@
 
 #![cfg(target_os = "linux")]
 
+use super::bionic_pthread::current_tid as tid;
 use super::errno;
 use std::ffi::{c_int, c_void};
 use std::ptr;
@@ -67,9 +68,13 @@ unsafe fn cas16(
     success: Ordering,
     failure: Ordering,
 ) -> bool {
-    (&*pointer.cast::<AtomicU16>())
-        .compare_exchange(*expected, desired, success, failure)
-        .is_ok()
+    match (&*pointer.cast::<AtomicU16>()).compare_exchange(*expected, desired, success, failure) {
+        Ok(_) => true,
+        Err(actual) => {
+            *expected = actual;
+            false
+        }
+    }
 }
 
 unsafe fn load32(pointer: *mut c_void) -> u32 {
@@ -91,9 +96,13 @@ unsafe fn cas32(
     success: Ordering,
     failure: Ordering,
 ) -> bool {
-    (&*pointer.cast::<AtomicU32>())
-        .compare_exchange(*expected, desired, success, failure)
-        .is_ok()
+    match (&*pointer.cast::<AtomicU32>()).compare_exchange(*expected, desired, success, failure) {
+        Ok(_) => true,
+        Err(actual) => {
+            *expected = actual;
+            false
+        }
+    }
 }
 
 unsafe fn load_owner(pointer: *mut c_void) -> i32 {
@@ -137,10 +146,6 @@ unsafe fn mutex_futex(mutex: *mut c_void, operation: c_int, expected: u16, share
         operation | libc::FUTEX_PRIVATE_FLAG
     };
     futex(mutex.cast(), operation, expected as u32, ptr::null(), 0)
-}
-
-fn tid() -> i32 {
-    unsafe { libc::gettid() }
 }
 
 unsafe fn normal_trylock(state: *mut c_void, shared: u16) -> c_int {
@@ -649,6 +654,23 @@ mod tests {
             assert_eq!(load32(cond_state(pointer)), COND_STEP * 2);
             assert_eq!(bionic_pthread_cond_destroy_ffi(pointer), 0);
             assert_eq!(load32(cond_state(pointer)), COND_DESTROYED);
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_uncontended_recursive_mutex() {
+        let mut storage = [0_u64; MUTEX_SIZE / 8];
+        let mutex = storage.as_mut_ptr().cast();
+        let attr = 1_i64;
+        unsafe {
+            assert_eq!(bionic_pthread_mutex_init_ffi(mutex, &attr), 0);
+            let start = std::time::Instant::now();
+            for _ in 0..2_000_000 {
+                bionic_pthread_mutex_lock_ffi(mutex);
+                bionic_pthread_mutex_unlock_ffi(mutex);
+            }
+            println!("recursive mutex pair: {:?}/op", start.elapsed() / 2_000_000);
         }
     }
 }

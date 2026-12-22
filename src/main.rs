@@ -135,7 +135,7 @@ Usage:
                                   Map and relocate without calling guest code
   tophat runtime initialize <library.so>
                                   Live probe: replay constructors, run the
-                                  headless JNI startup, finalize, and exit
+                                  headless JNI startup, and exit
   tophat runtime launch-uri <uri> Parse a Roblox launch URI
   tophat runtime launch-game <json>
                                   Parse a WebView launchGame command
@@ -223,67 +223,77 @@ fn cmd_launch(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-static LAUNCH_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
+static LAUNCH_STOP_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 #[cfg(unix)]
-extern "C" fn request_launch_stop(_: libc::c_int) {
-    LAUNCH_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+static LAUNCH_STOP_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+// Any guest thread can receive the signal, at any time, so it is handed over
+// through a pipe. A second signal quits a launch that is stuck.
+#[cfg(unix)]
+extern "C" fn request_launch_stop(signal: libc::c_int) {
+    use std::sync::atomic::Ordering;
+    if LAUNCH_STOP_REQUESTED.swap(true, Ordering::SeqCst) {
+        unsafe { libc::_exit(128 + signal) };
+    }
+    let saved = runtime::errno::last();
+    unsafe {
+        libc::write(
+            LAUNCH_STOP_PIPE.load(Ordering::SeqCst),
+            [1_u8].as_ptr().cast(),
+            1,
+        );
+    }
+    runtime::errno::set(saved);
 }
 
 #[cfg(unix)]
-struct LaunchSignalGuard {
-    interrupt: libc::sighandler_t,
-    terminate: libc::sighandler_t,
+struct LaunchStop {
+    reader: std::io::PipeReader,
+    _writer: std::io::PipeWriter,
 }
 
 #[cfg(unix)]
-impl LaunchSignalGuard {
-    fn install() -> Result<LaunchSignalGuard, String> {
-        LAUNCH_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
-        let interrupt = unsafe {
-            libc::signal(
-                libc::SIGINT,
-                request_launch_stop as *const () as libc::sighandler_t,
-            )
-        };
-        if interrupt == libc::SIG_ERR {
-            return Err("cannot install SIGINT launch handler".to_string());
-        }
-        let terminate = unsafe {
-            libc::signal(
-                libc::SIGTERM,
-                request_launch_stop as *const () as libc::sighandler_t,
-            )
-        };
-        if terminate == libc::SIG_ERR {
-            unsafe {
-                libc::signal(libc::SIGINT, interrupt);
+impl LaunchStop {
+    fn install() -> Result<LaunchStop, String> {
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::Ordering;
+        let (reader, writer) =
+            std::io::pipe().map_err(|error| format!("cannot create launch stop pipe: {error}"))?;
+        LAUNCH_STOP_REQUESTED.store(false, Ordering::SeqCst);
+        LAUNCH_STOP_PIPE.store(writer.as_raw_fd(), Ordering::SeqCst);
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            let handler = request_launch_stop as *const () as libc::sighandler_t;
+            if unsafe { libc::signal(signal, handler) } == libc::SIG_ERR {
+                return Err(format!("cannot install launch handler for signal {signal}"));
             }
-            return Err("cannot install SIGTERM launch handler".to_string());
         }
-        Ok(LaunchSignalGuard {
-            interrupt,
-            terminate,
+        Ok(LaunchStop {
+            reader,
+            _writer: writer,
         })
     }
 
-    fn wait(&self) {
-        while LAUNCH_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
-            unsafe {
-                libc::pause();
-            }
-        }
+    fn wait(&mut self) -> Result<(), String> {
+        std::io::Read::read_exact(&mut self.reader, &mut [0])
+            .map_err(|error| format!("cannot wait for a launch stop signal: {error}"))
     }
 }
 
+/// Ends a process whose guest has started. Its worker threads cannot be joined,
+/// so running destructors or unmapping its code under them would crash.
 #[cfg(unix)]
-impl Drop for LaunchSignalGuard {
-    fn drop(&mut self) {
-        unsafe {
-            libc::signal(libc::SIGINT, self.interrupt);
-            libc::signal(libc::SIGTERM, self.terminate);
+fn exit_after_guest(result: Result<(), String>) -> ! {
+    let status = match result {
+        Ok(()) => 0,
+        Err(message) => {
+            logger::error(&format!("Error: {message}"));
+            eprintln!("Error: {message}");
+            1
         }
-    }
+    };
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    unsafe { libc::_exit(status) }
 }
 
 #[cfg(unix)]
@@ -297,7 +307,7 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
     if !active.active {
         return Err("no active payload to launch".to_string());
     }
-    let _signals = LaunchSignalGuard::install()?;
+    let mut stop = LaunchStop::install()?;
     runtime::paths::export_runtime_path_environment(&paths)?;
     runtime::paths::prepare_managed_payload_working_directory(&paths, &active)?;
     let library = active.roblox_library.clone();
@@ -315,16 +325,19 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
         |name| runtime::linker::HostSymbolResolver.resolve(name),
         runtime::guest::ConstructorPolicy::RunAll,
     )?;
-    let report = guest.start_headless(&elf, &asset_path, app_params)?;
-    info(&format!(
-        "Launched {} with {} constructor(s)",
-        library.display(),
-        report.initialization.constructors_run
-    ));
-    _signals.wait();
-    let finalizers_run = guest.finalize()?;
-    info(&format!("Guest finalized: {finalizers_run} finalizer(s)"));
-    Ok(())
+    let result = guest
+        .start_headless(&elf, &asset_path, app_params)
+        .and_then(|report| {
+            info(&format!(
+                "Launched {} with {} constructor(s)",
+                library.display(),
+                report.initialization.constructors_run
+            ));
+            stop.wait()?;
+            info("Launch stopped");
+            Ok(())
+        });
+    exit_after_guest(result)
 }
 
 #[cfg(not(unix))]
@@ -1033,7 +1046,10 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             });
             let app_params = std::env::var("MOCKTAIL_APP_PARAMS_JSON")
                 .unwrap_or_else(|_| runtime::DEFAULT_HEADLESS_APP_PARAMS.to_string());
-            let report = guest.start_headless(&elf, &asset_path, &app_params)?;
+            let report = match guest.start_headless(&elf, &asset_path, &app_params) {
+                Ok(report) => report,
+                Err(error) => exit_after_guest(Err(error)),
+            };
             println!("library: {path}");
             println!("dependencies: {}", report.dependency_count);
             println!(
@@ -1052,9 +1068,7 @@ fn cmd_runtime(args: &[String]) -> Result<(), String> {
             println!("app bridge start app: ok");
             println!("app bridge start lua app: ok");
             println!("app bridge send app ready: ok");
-            let finalizers_run = guest.finalize()?;
-            println!("finalizers run: {finalizers_run}");
-            Ok(())
+            exit_after_guest(Ok(()))
         }
         #[cfg(not(unix))]
         Some("load" | "initialize") => {
@@ -1162,5 +1176,20 @@ fn main() {
         logger::error(&format!("Error: {message}"));
         eprintln!("Error: {message}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod launch_stop_tests {
+    use super::*;
+
+    #[test]
+    fn a_signal_that_arrives_before_the_wait_still_stops_the_launch() {
+        let mut stop = LaunchStop::install().unwrap();
+        unsafe { libc::raise(libc::SIGTERM) };
+        assert_eq!(stop.wait(), Ok(()));
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            unsafe { libc::signal(signal, libc::SIG_DFL) };
+        }
     }
 }

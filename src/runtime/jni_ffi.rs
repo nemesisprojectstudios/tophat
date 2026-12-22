@@ -692,10 +692,10 @@ mod tests {
         assert_eq!(NATIVE_SLOT_NAMES[slot::REGISTER_NATIVES], "RegisterNatives");
         let mut table = JniNativeInterface::stubbed().unwrap();
         assert!(table.slot(slot::FIND_CLASS).is_some_and(|value| value != 0));
-        assert_eq!(
-            table.slot(slot::GET_VERSION),
-            Some(get_version_ffi as *const () as usize)
-        );
+        // Call it: function addresses are not unique across codegen units.
+        let get_version: unsafe extern "C" fn(*mut JniEnv) -> i32 =
+            unsafe { std::mem::transmute(table.slot(slot::GET_VERSION).unwrap()) };
+        assert_eq!(unsafe { get_version(std::ptr::null_mut()) }, 0x0001_0006);
         assert_eq!(table.slot(NATIVE_SLOT_COUNT), None);
         assert!(table.set_slot(NATIVE_SLOT_COUNT, 1).is_err());
     }

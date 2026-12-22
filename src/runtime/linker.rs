@@ -835,7 +835,7 @@ impl LinkerRegistry {
         register_host!("__cmsg_nxthdr", bionic_host::bionic_cmsg_nxthdr_ffi);
         register_host!(
             "__cxa_thread_atexit_impl",
-            bionic_host::bionic_cxa_thread_atexit_impl_ffi
+            bionic_pthread::bionic_cxa_thread_atexit_impl_ffi
         );
         register_host!("__gnu_strerror_r", bionic_host::bionic_gnu_strerror_r_ffi);
         register_host!("arc4random_buf", bionic_host::bionic_arc4random_buf_ffi);

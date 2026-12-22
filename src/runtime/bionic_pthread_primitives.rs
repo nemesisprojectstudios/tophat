@@ -4,6 +4,7 @@
 
 #![cfg(target_os = "linux")]
 
+use super::bionic_pthread::current_tid as tid;
 use super::errno;
 use std::ffi::{c_int, c_void};
 use std::ptr;
@@ -41,9 +42,13 @@ unsafe fn cas_i32(
     success: Ordering,
     failure: Ordering,
 ) -> bool {
-    (&*pointer.cast::<AtomicI32>())
-        .compare_exchange(*expected, desired, success, failure)
-        .is_ok()
+    match (&*pointer.cast::<AtomicI32>()).compare_exchange(*expected, desired, success, failure) {
+        Ok(_) => true,
+        Err(actual) => {
+            *expected = actual;
+            false
+        }
+    }
 }
 
 unsafe fn fetch_and_i32(pointer: *mut c_void, value: i32, ordering: Ordering) -> i32 {
@@ -69,9 +74,13 @@ unsafe fn cas_u32(
     success: Ordering,
     failure: Ordering,
 ) -> bool {
-    (&*pointer.cast::<AtomicU32>())
-        .compare_exchange(*expected, desired, success, failure)
-        .is_ok()
+    match (&*pointer.cast::<AtomicU32>()).compare_exchange(*expected, desired, success, failure) {
+        Ok(_) => true,
+        Err(actual) => {
+            *expected = actual;
+            false
+        }
+    }
 }
 
 unsafe fn futex(address: *mut u32, operation: c_int, value: u32, private: bool) -> c_int {
@@ -89,10 +98,6 @@ unsafe fn futex(address: *mut u32, operation: c_int, value: u32, private: bool) 
         ptr::null::<c_void>(),
         0,
     ) as c_int
-}
-
-fn tid() -> i32 {
-    unsafe { libc::gettid() }
 }
 
 pub unsafe extern "C" fn bionic_pthread_once_ffi(
@@ -266,7 +271,7 @@ pub unsafe extern "C" fn bionic_pthread_rwlock_unlock_ffi(rwlock: *mut c_void) -
             return libc::EPERM;
         }
         store_i32(rwlock_writer(rwlock), 0, Ordering::Relaxed);
-        fetch_and_i32(state, !RWLOCK_WRITER, Ordering::Release);
+        old = fetch_and_i32(state, !RWLOCK_WRITER, Ordering::Release);
     } else if owned_by_readers(old) {
         old = fetch_sub_i32(state, RWLOCK_READER_STEP, Ordering::Release);
         if old >> 2 != 1 {
@@ -275,7 +280,12 @@ pub unsafe extern "C" fn bionic_pthread_rwlock_unlock_ffi(rwlock: *mut c_void) -
     } else {
         return libc::EPERM;
     }
-    futex(state.cast(), libc::FUTEX_WAKE, i32::MAX as u32, true);
+    // Waiters only publish a pending bit while the lock is owned, so the final
+    // unlock sees every sleeper. Clearing before the wake makes late ones retry.
+    if old & RWLOCK_PENDING_MASK != 0 {
+        fetch_and_i32(state, !RWLOCK_PENDING_MASK, Ordering::Relaxed);
+        futex(state.cast(), libc::FUTEX_WAKE, i32::MAX as u32, true);
+    }
     0
 }
 
@@ -445,5 +455,94 @@ mod tests {
             assert_eq!(bionic_sem_post_ffi(pointer), 0);
             assert_eq!(sem_value(load_u32(count)), 1);
         }
+    }
+
+    struct Shared(std::cell::UnsafeCell<[u64; 8]>);
+    unsafe impl Sync for Shared {}
+
+    impl Shared {
+        fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self(std::cell::UnsafeCell::new([0; 8])))
+        }
+
+        fn pointer(&self) -> *mut c_void {
+            self.0.get().cast()
+        }
+    }
+
+    #[test]
+    fn racing_once_callers_all_return_after_one_initialization() {
+        use std::sync::atomic::AtomicUsize;
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn initialize() {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        for round in 1..=200 {
+            let once = Shared::new();
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let threads: Vec<_> = (0..4)
+                .map(|_| {
+                    let (once, barrier) = (once.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        unsafe { bionic_pthread_once_ffi(once.pointer(), Some(initialize)) }
+                    })
+                })
+                .collect();
+            for thread in threads {
+                assert_eq!(thread.join().unwrap(), 0);
+            }
+            assert_eq!(CALLS.load(Ordering::Relaxed), round);
+        }
+    }
+
+    #[test]
+    fn contended_rwlock_and_semaphore_make_progress() {
+        const ROUNDS: usize = 20_000;
+        let lock = Shared::new();
+        let counter = Shared::new();
+        let semaphore = Shared::new();
+        let threads: Vec<_> = (0..4)
+            .map(|index| {
+                let (lock, counter, semaphore) = (lock.clone(), counter.clone(), semaphore.clone());
+                std::thread::spawn(move || unsafe {
+                    let value = counter.pointer().cast::<u64>();
+                    for _ in 0..ROUNDS {
+                        if index < 2 {
+                            assert_eq!(bionic_pthread_rwlock_wrlock_ffi(lock.pointer()), 0);
+                            *value += 1;
+                            assert_eq!(bionic_pthread_rwlock_unlock_ffi(lock.pointer()), 0);
+                            assert_eq!(bionic_sem_post_ffi(semaphore.pointer()), 0);
+                        } else {
+                            assert_eq!(bionic_pthread_rwlock_rdlock_ffi(lock.pointer()), 0);
+                            std::hint::black_box(*value);
+                            assert_eq!(bionic_pthread_rwlock_unlock_ffi(lock.pointer()), 0);
+                            assert_eq!(bionic_sem_wait_ffi(semaphore.pointer()), 0);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        unsafe {
+            assert_eq!(*counter.pointer().cast::<u64>(), 2 * ROUNDS as u64);
+            assert_eq!(sem_value(load_u32(semaphore.pointer())), 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_uncontended_rwlock() {
+        let lock = Shared::new();
+        let start = std::time::Instant::now();
+        for _ in 0..2_000_000 {
+            unsafe {
+                bionic_pthread_rwlock_rdlock_ffi(lock.pointer());
+                bionic_pthread_rwlock_unlock_ffi(lock.pointer());
+            }
+        }
+        println!("rwlock read pair: {:?}/op", start.elapsed() / 2_000_000);
     }
 }

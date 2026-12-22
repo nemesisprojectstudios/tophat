@@ -608,6 +608,9 @@ impl GuestLibrary {
                 }
             }
         }
+        // C++ destroys the finalizing thread's thread_locals before statics.
+        #[cfg(target_os = "linux")]
+        super::bionic_pthread::run_thread_destructors();
         while let Some(destructor) = self.lifecycle.next_destructor() {
             if let Err(error) = self.call_destructor(destructor) {
                 errors.push(error);

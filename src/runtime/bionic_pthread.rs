@@ -8,12 +8,12 @@
 #![cfg(target_os = "linux")]
 
 use super::errno;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use super::guest_lifecycle::{self, GuestOwner};
+use std::cell::Cell;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 
 pub const BIONIC_DEFAULT_THREAD_STACK_SIZE: usize = 1024 * 1024 - 32 * 1024;
 const BIONIC_FALLBACK_THREAD_STACK_SIZE: usize = 2 * 1024 * 1024;
@@ -40,7 +40,7 @@ unsafe extern "C" {
     fn host_pthread_create(
         thread: *mut libc::pthread_t,
         attr: *const libc::pthread_attr_t,
-        start: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+        start: Option<unsafe extern "C-unwind" fn(*mut c_void) -> *mut c_void>,
         argument: *mut c_void,
     ) -> c_int;
     #[link_name = "pthread_attr_setguardsize"]
@@ -179,13 +179,14 @@ unsafe fn configure_safe_fallback(
 }
 
 struct ThreadStartContext {
-    start: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    start: unsafe extern "C-unwind" fn(*mut c_void) -> *mut c_void,
     argument: *mut c_void,
 }
 
-unsafe extern "C" fn run_guest_thread(raw: *mut c_void) -> *mut c_void {
-    let context = Box::from_raw(raw.cast::<ThreadStartContext>());
-    (context.start)(context.argument)
+// pthread_exit unwinds through this frame, so it must own nothing by then.
+unsafe extern "C-unwind" fn run_guest_thread(raw: *mut c_void) -> *mut c_void {
+    let ThreadStartContext { start, argument } = *Box::from_raw(raw.cast::<ThreadStartContext>());
+    start(argument)
 }
 
 pub unsafe extern "C" fn bionic_pthread_attr_init_ffi(attr: *mut BionicPthreadAttr) -> c_int {
@@ -323,7 +324,7 @@ pub unsafe extern "C" fn bionic_pthread_getattr_np_ffi(
 pub unsafe extern "C" fn bionic_pthread_create_ffi(
     thread: *mut libc::pthread_t,
     attr: *const BionicPthreadAttr,
-    start: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    start: Option<unsafe extern "C-unwind" fn(*mut c_void) -> *mut c_void>,
     argument: *mut c_void,
 ) -> c_int {
     let Some(start) = start else {
@@ -435,39 +436,23 @@ struct KeySlot {
     destructor: AtomicPtr<c_void>,
 }
 
-struct KeyRegistry {
-    slots: [KeySlot; KEY_COUNT],
-}
-
-impl KeyRegistry {
-    fn new() -> Self {
-        let slots: [KeySlot; KEY_COUNT] = std::array::from_fn(|_| KeySlot {
-            sequence: AtomicU64::new(0),
+impl KeySlot {
+    const fn new(sequence: u64) -> Self {
+        Self {
+            sequence: AtomicU64::new(sequence),
             destructor: AtomicPtr::new(ptr::null_mut()),
-        });
-        slots[0].sequence.store(SEQUENCE_IN_USE, Ordering::Relaxed);
-        slots[1].sequence.store(SEQUENCE_IN_USE, Ordering::Relaxed);
-        Self { slots }
+        }
     }
 }
 
-static KEY_REGISTRY: OnceLock<Mutex<KeyRegistry>> = OnceLock::new();
-
-fn key_registry() -> &'static Mutex<KeyRegistry> {
-    KEY_REGISTRY.get_or_init(|| Mutex::new(KeyRegistry::new()))
-}
-
-fn lock_registry() -> std::sync::MutexGuard<'static, KeyRegistry> {
-    key_registry()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-static CLEANING_DATA: OnceLock<Mutex<HashMap<libc::pthread_t, usize>>> = OnceLock::new();
-
-fn cleaning_data() -> &'static Mutex<HashMap<libc::pthread_t, usize>> {
-    CLEANING_DATA.get_or_init(|| Mutex::new(HashMap::new()))
-}
+// Bionic reserves the first two keys for libc and its allocator.
+static KEY_SLOTS: [KeySlot; KEY_COUNT] = {
+    let mut slots = [const { KeySlot::new(0) }; KEY_COUNT];
+    slots[0] = KeySlot::new(SEQUENCE_IN_USE);
+    slots[1] = KeySlot::new(SEQUENCE_IN_USE);
+    slots
+};
+static KEY_ALLOCATION: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy)]
 struct KeyValue {
@@ -475,96 +460,156 @@ struct KeyValue {
     value: *mut c_void,
 }
 
-struct ThreadKeyData {
-    values: [KeyValue; KEY_COUNT],
+struct ThreadDestructor {
+    function: unsafe extern "C" fn(*mut c_void),
+    argument: *mut c_void,
+    owner: GuestOwner,
+    next: *mut ThreadDestructor,
 }
 
-type CleaningData = RefCell<[KeyValue; KEY_COUNT]>;
-
-fn with_cleaning_data<R>(callback: impl FnOnce(&CleaningData) -> R) -> Option<R> {
-    let thread = unsafe { libc::pthread_self() };
-    let pointer = cleaning_data()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&thread)
-        .copied()?;
-    let data = unsafe { &*(pointer as *const CleaningData) };
-    Some(callback(data))
+struct ThreadState {
+    values: [Cell<KeyValue>; KEY_COUNT],
+    destructors: Cell<*mut ThreadDestructor>,
+    cleanup_armed: Cell<bool>,
+    tid: Cell<i32>,
 }
 
-impl Drop for ThreadKeyData {
-    fn drop(&mut self) {
-        let values = RefCell::new(std::mem::replace(
-            &mut self.values,
-            [KeyValue {
-                sequence: 0,
-                value: ptr::null_mut(),
-            }; KEY_COUNT],
-        ));
-        let thread = unsafe { libc::pthread_self() };
-        cleaning_data()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(thread, &values as *const CleaningData as usize);
-        cleanup_thread_keys(&values);
-        cleaning_data()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&thread);
-    }
-}
+// Roblox reads keys in its inner loops and from destructors, so this must stay
+// free of drop glue: Rust then neither registers nor tears it down.
+const _: () = assert!(!std::mem::needs_drop::<ThreadState>());
 
 thread_local! {
-    static THREAD_KEY_DATA: RefCell<ThreadKeyData> = const { RefCell::new(ThreadKeyData {
-        values: [KeyValue { sequence: 0, value: ptr::null_mut() }; KEY_COUNT],
-    }) };
+    static THREAD: ThreadState = const { ThreadState {
+        values: [const { Cell::new(KeyValue { sequence: 0, value: ptr::null_mut() }) }; KEY_COUNT],
+        destructors: Cell::new(ptr::null_mut()),
+        cleanup_armed: Cell::new(false),
+        tid: Cell::new(0),
+    } };
+}
+
+pub fn current_tid() -> i32 {
+    THREAD.with(|thread| {
+        let cached = thread.tid.get();
+        if cached != 0 {
+            return cached;
+        }
+        unsafe extern "C" fn forget_parent_tid() {
+            THREAD.with(|thread| thread.tid.set(0));
+        }
+        static FORK_HANDLER: Once = Once::new();
+        FORK_HANDLER.call_once(|| unsafe {
+            libc::pthread_atfork(None, None, Some(forget_parent_tid));
+        });
+        let tid = unsafe { libc::gettid() };
+        thread.tid.set(tid);
+        tid
+    })
+}
+
+/// Host key whose destructor runs guest cleanup on every thread exit path,
+/// after the host's own C++ and Rust thread-local destructors.
+fn arm_thread_cleanup(thread: &ThreadState) -> bool {
+    if thread.cleanup_armed.get() {
+        return true;
+    }
+    static HOST_KEY: OnceLock<Option<libc::pthread_key_t>> = OnceLock::new();
+    let key = *HOST_KEY.get_or_init(|| {
+        let mut key = 0;
+        (unsafe { libc::pthread_key_create(&mut key, Some(clean_exiting_thread)) } == 0)
+            .then_some(key)
+    });
+    let armed = key.is_some_and(|key| unsafe {
+        libc::pthread_setspecific(key, ptr::NonNull::<c_void>::dangling().as_ptr()) == 0
+    });
+    thread.cleanup_armed.set(armed);
+    armed
+}
+
+unsafe extern "C" fn clean_exiting_thread(_: *mut c_void) {
+    for _ in 0..DESTRUCTOR_ITERATIONS {
+        run_thread_destructors();
+        if !clean_thread_keys() {
+            break;
+        }
+    }
+    run_thread_destructors();
+}
+
+/// Runs the calling thread's guest `thread_local` destructors, newest first.
+pub fn run_thread_destructors() {
+    THREAD.with(|thread| loop {
+        let head = thread.destructors.get();
+        if head.is_null() {
+            return;
+        }
+        let entry = unsafe { Box::from_raw(head) };
+        thread.destructors.set(entry.next);
+        // The code is gone if its guest was unloaded before this thread exited.
+        if entry.owner.is_loaded() {
+            unsafe { (entry.function)(entry.argument) };
+        }
+    });
+}
+
+pub unsafe extern "C" fn bionic_cxa_thread_atexit_impl_ffi(
+    destructor: Option<unsafe extern "C" fn(*mut c_void)>,
+    argument: *mut c_void,
+    dso_handle: *mut c_void,
+) -> c_int {
+    let Some(function) = destructor else {
+        return libc::EINVAL;
+    };
+    let owner = guest_lifecycle::owner_of(function as usize, dso_handle as usize);
+    THREAD.with(|thread| {
+        if !arm_thread_cleanup(thread) {
+            return libc::ENOMEM;
+        }
+        let entry = Box::new(ThreadDestructor {
+            function,
+            argument,
+            owner,
+            next: thread.destructors.get(),
+        });
+        thread.destructors.set(Box::into_raw(entry));
+        0
+    })
 }
 
 fn decode_key(key: libc::pthread_key_t) -> Option<usize> {
-    let encoded = key;
-    if encoded & KEY_VALID_FLAG == 0 {
+    if key & KEY_VALID_FLAG == 0 {
         return None;
     }
-    let index = (encoded & !KEY_VALID_FLAG) as usize;
+    let index = (key & !KEY_VALID_FLAG) as usize;
     (index < KEY_COUNT).then_some(index)
 }
 
-fn cleanup_thread_keys(data: &CleaningData) {
-    for _ in 0..DESTRUCTOR_ITERATIONS {
-        let mut pending: [Option<(usize, u64, *mut c_void, *mut c_void)>; KEY_COUNT] =
-            [None; KEY_COUNT];
-        let mut called = 0;
-        {
-            let registry = lock_registry();
-            let mut values = data.borrow_mut();
-            for (index, slot) in registry.slots.iter().enumerate() {
-                let sequence = slot.sequence.load(Ordering::Acquire);
-                let value = values[index];
-                if sequence & SEQUENCE_IN_USE == 0
-                    || value.sequence != sequence
-                    || value.value.is_null()
-                {
-                    continue;
-                }
-                let destructor = slot.destructor.load(Ordering::Relaxed);
-                if sequence != slot.sequence.load(Ordering::Acquire) || destructor.is_null() {
-                    continue;
-                }
-                values[index].value = ptr::null_mut();
-                pending[index] = Some((index, sequence, value.value, destructor));
-                called += 1;
+fn clean_thread_keys() -> bool {
+    let mut called = false;
+    THREAD.with(|thread| {
+        for (slot, cell) in KEY_SLOTS.iter().zip(&thread.values) {
+            let sequence = slot.sequence.load(Ordering::Acquire);
+            let current = cell.get();
+            if sequence & SEQUENCE_IN_USE == 0
+                || current.sequence != sequence
+                || current.value.is_null()
+            {
+                continue;
             }
-        }
-        if called == 0 {
-            return;
-        }
-        for entry in pending.into_iter().flatten() {
-            let (_, _, value, destructor) = entry;
+            let destructor = slot.destructor.load(Ordering::Relaxed);
+            if destructor.is_null() || sequence != slot.sequence.load(Ordering::Acquire) {
+                continue;
+            }
+            cell.set(KeyValue {
+                sequence,
+                value: ptr::null_mut(),
+            });
             let destructor: unsafe extern "C" fn(*mut c_void) =
                 unsafe { std::mem::transmute(destructor) };
-            unsafe { destructor(value) };
+            unsafe { destructor(current.value) };
+            called = true;
         }
-    }
+    });
+    called
 }
 
 pub unsafe extern "C" fn bionic_pthread_key_create_ffi(
@@ -577,8 +622,10 @@ pub unsafe extern "C" fn bionic_pthread_key_create_ffi(
     let destructor = destructor
         .map(|function| function as *mut c_void)
         .unwrap_or(ptr::null_mut());
-    let registry = lock_registry();
-    for (index, slot) in registry.slots.iter().enumerate() {
+    let _allocation = KEY_ALLOCATION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (index, slot) in KEY_SLOTS.iter().enumerate() {
         let sequence = slot.sequence.load(Ordering::Relaxed);
         if sequence & SEQUENCE_IN_USE != 0 {
             continue;
@@ -595,8 +642,10 @@ pub unsafe extern "C" fn bionic_pthread_key_delete_ffi(key: libc::pthread_key_t)
     let Some(index) = decode_key(key) else {
         return libc::EINVAL;
     };
-    let registry = lock_registry();
-    let slot = &registry.slots[index];
+    let _allocation = KEY_ALLOCATION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let slot = &KEY_SLOTS[index];
     let sequence = slot.sequence.load(Ordering::Relaxed);
     if sequence & SEQUENCE_IN_USE == 0 {
         return libc::EINVAL;
@@ -610,30 +659,13 @@ pub unsafe extern "C" fn bionic_pthread_getspecific_ffi(key: libc::pthread_key_t
     let Some(index) = decode_key(key) else {
         return ptr::null_mut();
     };
-    if let Some(value) = with_cleaning_data(|data| {
-        let registry = lock_registry();
-        let sequence = registry.slots[index].sequence.load(Ordering::Acquire);
-        let value = data.borrow()[index];
-        if sequence & SEQUENCE_IN_USE != 0 && value.sequence == sequence {
-            value.value
-        } else {
-            ptr::null_mut()
-        }
-    }) {
-        return value;
+    let sequence = KEY_SLOTS[index].sequence.load(Ordering::Acquire);
+    let current = THREAD.with(|thread| thread.values[index].get());
+    if sequence & SEQUENCE_IN_USE != 0 && current.sequence == sequence {
+        current.value
+    } else {
+        ptr::null_mut()
     }
-    THREAD_KEY_DATA
-        .try_with(|data| {
-            let registry = lock_registry();
-            let sequence = registry.slots[index].sequence.load(Ordering::Acquire);
-            let value = data.borrow().values[index];
-            if sequence & SEQUENCE_IN_USE != 0 && value.sequence == sequence {
-                value.value
-            } else {
-                ptr::null_mut()
-            }
-        })
-        .unwrap_or(ptr::null_mut())
 }
 
 pub unsafe extern "C" fn bionic_pthread_setspecific_ffi(
@@ -643,34 +675,20 @@ pub unsafe extern "C" fn bionic_pthread_setspecific_ffi(
     let Some(index) = decode_key(key) else {
         return libc::EINVAL;
     };
-    if let Some(result) = with_cleaning_data(|data| {
-        let registry = lock_registry();
-        let sequence = registry.slots[index].sequence.load(Ordering::Acquire);
-        if sequence & SEQUENCE_IN_USE == 0 {
-            return libc::EINVAL;
+    let sequence = KEY_SLOTS[index].sequence.load(Ordering::Acquire);
+    if sequence & SEQUENCE_IN_USE == 0 {
+        return libc::EINVAL;
+    }
+    THREAD.with(|thread| {
+        if !value.is_null() && !arm_thread_cleanup(thread) {
+            return libc::ENOMEM;
         }
-        data.borrow_mut()[index] = KeyValue {
+        thread.values[index].set(KeyValue {
             sequence,
             value: value as *mut c_void,
-        };
+        });
         0
-    }) {
-        return result;
-    }
-    THREAD_KEY_DATA
-        .try_with(|data| {
-            let registry = lock_registry();
-            let sequence = registry.slots[index].sequence.load(Ordering::Acquire);
-            if sequence & SEQUENCE_IN_USE == 0 {
-                return libc::EINVAL;
-            }
-            data.borrow_mut().values[index] = KeyValue {
-                sequence,
-                value: value as *mut c_void,
-            };
-            0
-        })
-        .unwrap_or(libc::EINVAL)
+    })
 }
 
 #[cfg(test)]
@@ -742,5 +760,103 @@ mod tests {
             assert_eq!(CALLED.load(Ordering::Relaxed), 1);
             assert_eq!(bionic_pthread_key_delete_ffi(key), 0);
         }
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_getspecific_on_four_threads() {
+        const CALLS: u32 = 1_000_000;
+        let mut key = 0;
+        unsafe {
+            assert_eq!(bionic_pthread_key_create_ffi(&mut key, None), 0);
+            let start = std::time::Instant::now();
+            let threads: Vec<_> = (0..4)
+                .map(|_| {
+                    std::thread::spawn(move || {
+                        bionic_pthread_setspecific_ffi(key, 0x10 as *const c_void);
+                        for _ in 0..CALLS {
+                            std::hint::black_box(bionic_pthread_getspecific_ffi(key));
+                        }
+                    })
+                })
+                .collect();
+            for thread in threads {
+                thread.join().unwrap();
+            }
+            println!("getspecific, 4 threads: {:?}/op", start.elapsed() / CALLS);
+            assert_eq!(bionic_pthread_key_delete_ffi(key), 0);
+        }
+    }
+
+    static ORDER: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn record(argument: *mut c_void) {
+        ORDER.lock().unwrap().push(argument as usize);
+    }
+
+    #[test]
+    fn thread_destructors_run_newest_first_before_key_destructors_on_every_exit() {
+        unsafe extern "C-unwind" {
+            fn pthread_exit(value: *mut c_void) -> !;
+        }
+        unsafe extern "C-unwind" fn guest_thread(argument: *mut c_void) -> *mut c_void {
+            let key = argument as usize as libc::pthread_key_t;
+            unsafe {
+                assert_eq!(bionic_pthread_setspecific_ffi(key, 3 as *const c_void), 0);
+                for value in [1_usize, 2] {
+                    assert_eq!(
+                        bionic_cxa_thread_atexit_impl_ffi(
+                            Some(record),
+                            value as *mut c_void,
+                            ptr::null_mut()
+                        ),
+                        0
+                    );
+                }
+                pthread_exit(ptr::null_mut())
+            }
+        }
+        unsafe {
+            let mut key = 0;
+            assert_eq!(bionic_pthread_key_create_ffi(&mut key, Some(record)), 0);
+            let mut thread = 0;
+            assert_eq!(
+                bionic_pthread_create_ffi(
+                    &mut thread,
+                    ptr::null(),
+                    Some(guest_thread),
+                    key as usize as *mut c_void
+                ),
+                0
+            );
+            assert_eq!(libc::pthread_join(thread, ptr::null_mut()), 0);
+            assert_eq!(bionic_pthread_key_delete_ffi(key), 0);
+            assert_eq!(*ORDER.lock().unwrap(), [2, 1, 3]);
+            assert_eq!(
+                bionic_cxa_thread_atexit_impl_ffi(None, ptr::null_mut(), ptr::null_mut()),
+                libc::EINVAL
+            );
+        }
+    }
+
+    #[test]
+    fn thread_destructors_of_an_unloaded_guest_are_skipped() {
+        use std::sync::atomic::AtomicUsize;
+        static CALLED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn destructor(_: *mut c_void) {
+            CALLED.fetch_add(1, Ordering::Relaxed);
+        }
+        let address = destructor as *const () as u64;
+        let guest = guest_lifecycle::GuestLifecycle::new(vec![(address, address + 1)]).unwrap();
+        let register = || unsafe {
+            bionic_cxa_thread_atexit_impl_ffi(Some(destructor), ptr::null_mut(), ptr::null_mut())
+        };
+        assert_eq!(register(), 0);
+        run_thread_destructors();
+        assert_eq!(CALLED.load(Ordering::Relaxed), 1);
+        assert_eq!(register(), 0);
+        drop(guest);
+        run_thread_destructors();
+        assert_eq!(CALLED.load(Ordering::Relaxed), 1);
     }
 }

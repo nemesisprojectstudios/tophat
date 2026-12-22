@@ -45,23 +45,6 @@ pub struct BionicControlMessageHeader {
     pub cmsg_type: c_int,
 }
 
-unsafe fn host_cxa_thread_atexit(
-    destructor: Option<unsafe extern "C" fn(*mut c_void)>,
-    argument: *mut c_void,
-    dso_handle: *mut c_void,
-) -> c_int {
-    let symbol = libc::dlsym(libc::RTLD_DEFAULT, c"__cxa_thread_atexit".as_ptr());
-    if symbol.is_null() {
-        return libc::ENOSYS;
-    }
-    let function: unsafe extern "C" fn(
-        Option<unsafe extern "C" fn(*mut c_void)>,
-        *mut c_void,
-        *mut c_void,
-    ) -> c_int = std::mem::transmute(symbol);
-    function(destructor, argument, dso_handle)
-}
-
 pub extern "C" fn bionic_getuid_ffi() -> libc::uid_t {
     normalize_uid(unsafe { libc::getuid() })
 }
@@ -277,17 +260,6 @@ pub unsafe extern "C" fn bionic_arc4random_buf_ffi(buffer: *mut c_void, size: us
             Err(_) => unsafe { libc::abort() },
         }
     }
-}
-
-pub unsafe extern "C" fn bionic_cxa_thread_atexit_impl_ffi(
-    destructor: Option<unsafe extern "C" fn(*mut c_void)>,
-    argument: *mut c_void,
-    dso_handle: *mut c_void,
-) -> c_int {
-    if destructor.is_none() {
-        return libc::EINVAL;
-    }
-    host_cxa_thread_atexit(destructor, argument, dso_handle)
 }
 
 pub unsafe extern "C" fn bionic_cmsg_nxthdr_ffi(

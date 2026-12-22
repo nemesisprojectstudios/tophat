@@ -138,10 +138,10 @@ Ruststrap wherever possible.
   AppReady for the real Roblox 2.749.1427 payload; `JNI_OnLoad` returned JNI 1.6.
   Pthread key cleanup supports destructor-time key access without re-entering
   destroyed Rust TLS. Pending JNI exceptions are rejected after guest
-  initialization and each startup call. Guest process-destructor ownership and
-  idempotent finalization are implemented; the probe now finalizes normally.
-  Real-payload teardown validation and thread-local destructor ownership remain
-  pending.
+  initialization and each startup call. Guest process-destructor ownership,
+  thread-local destructor ownership and idempotent finalization are implemented.
+  The probe and launch end with `_exit`, because Roblox's worker threads cannot
+  be joined. Real-payload validation of that exit remains pending.
 - [x] Bionic program-header iteration (`src/runtime/guest_images.rs`):
   stable guest image registration, ELF program-header snapshots, callback
   iteration without registry-lock re-entrancy, and automatic unregistration on
@@ -209,9 +209,8 @@ Ruststrap wherever possible.
   sequence through app-bridge app start, V2 initialization, task scheduler
   foreground, StartApp, Lua startup, and AppReady on the real payload.
   `tophat launch` now activates the active payload and keeps the guest alive until
-  SIGINT/SIGTERM; process-destructor ownership and idempotent finalization are
-  implemented. Real-payload teardown validation, thread-local destructors, full
-  guest lifecycle ownership, guest JNI dispatch and the remaining host bridges are
+  SIGINT/SIGTERM and then exits without tearing down the running guest.
+  Real-payload exit validation, full guest lifecycle ownership, guest JNI dispatch and the remaining host bridges are
   still being completed.
 
 ## Milestone 3 — Android runtime (the hard part)
