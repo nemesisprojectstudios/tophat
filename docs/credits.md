@@ -56,7 +56,7 @@ dependency tree:
 | SDL gamepads | `src/runtime/gamepads.rs` reads the kernel's input devices directly; on Windows, XInput |
 | libpulse-simple (kept) | The system's sound client, which speaks to PulseAudio and PipeWire. `src/runtime/audio.rs` opens it at run time; nothing links to it, and without it Roblox runs silently |
 | Linux's C library, on Windows | In-house on Win32 (`src/runtime/winlibc/`), with `windows-sys` for the declarations. `iced-x86` (MIT) decodes instructions before any are changed |
-| WebKitGTK, on Windows | WebView2, the browser engine that Windows includes, through `webview2-com` (MIT) and `windows` (MIT or Apache-2.0). It contains Microsoft's WebView2 loader (BSD-3-Clause) |
+| WebKitGTK, on Windows | WebView2, the browser engine that Windows includes, through `webview2-com` (MIT) and `windows` (MIT or Apache-2.0). It contains Microsoft's WebView2 loader, under the license of the WebView2 SDK |
 | PulseAudio, on Windows | WASAPI, called directly (`src/runtime/audio/wasapi.rs`) |
 | EGL/GLES/OpenSL ES | fail-closed Rust stubs until a real backend is composed; no native graphics/audio dependency |
 
