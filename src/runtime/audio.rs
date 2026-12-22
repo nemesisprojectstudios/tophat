@@ -18,6 +18,12 @@ use super::jni_ffi::{JValue, JniEnv};
 use super::jni_runtime::JniRuntime;
 use crate::logger::{info, warn};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Direction {
+    Play = 1,
+    Record = 2,
+}
+
 const DEVICE_CLASS: &str = "org/fmod/AudioDevice";
 const MAXIMUM_BUFFER: usize = 4 * 1024 * 1024;
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -45,7 +51,6 @@ struct BufferAttributes {
 }
 
 const SIGNED_16_LITTLE_ENDIAN: c_int = 3;
-const PLAYBACK: c_int = 1;
 /// Android's channel order.
 const WAVE_ORDER: c_int = 3;
 const SERVER_DEFAULT: u32 = u32::MAX;
@@ -65,6 +70,7 @@ type New = unsafe extern "C" fn(
 struct Pulse {
     new: New,
     write: unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int,
+    read: unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_int) -> c_int,
     free: unsafe extern "C" fn(*mut c_void),
     map: unsafe extern "C" fn(*mut ChannelMap, u32, c_int) -> *mut ChannelMap,
     error: unsafe extern "C" fn(c_int) -> *const c_char,
@@ -101,6 +107,10 @@ impl Pulse {
                     *mut c_void,
                     unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int,
                 >(find(c"pa_simple_write")?),
+                read: std::mem::transmute::<
+                    *mut c_void,
+                    unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_int) -> c_int,
+                >(find(c"pa_simple_read")?),
                 free: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(find(
                     c"pa_simple_free",
                 )?),
@@ -128,7 +138,7 @@ impl Pulse {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Format {
+pub struct Format {
     channels: u8,
     rate: u32,
     /// Bytes FMOD wants queued.
@@ -137,7 +147,7 @@ struct Format {
 
 impl Format {
     /// Accepts what Android's AudioTrack does.
-    fn new(channels: i32, rate: i32, block_frames: i32, blocks: i32) -> Option<Format> {
+    pub fn new(channels: i32, rate: i32, block_frames: i32, blocks: i32) -> Option<Format> {
         let is_valid = matches!(channels, 1 | 2 | 6 | 8)
             && (4_000..=192_000).contains(&rate)
             && block_frames > 0
@@ -152,23 +162,31 @@ impl Format {
         })
     }
 
+    pub fn frame_size(&self) -> usize {
+        usize::from(self.channels) * 2
+    }
+
     fn duration(&self, bytes: usize) -> Duration {
-        let frames = bytes as u64 / (u64::from(self.channels) * 2);
+        let frames = (bytes / self.frame_size()) as u64;
         Duration::from_nanos(frames * 1_000_000_000 / u64::from(self.rate))
     }
 }
 
-/// The sink named by `audio.output_device`, or none for the system's default.
-fn output_device() -> Option<&'static CStr> {
-    static DEVICE: OnceLock<Option<CString>> = OnceLock::new();
-    DEVICE
-        .get_or_init(|| {
-            let config = crate::config::load_text();
-            crate::yamlcfg::get(&config, "audio.output_device")
-                .filter(|device| !device.is_empty() && device != "default")
-                .and_then(|device| CString::new(device).ok())
-        })
-        .as_deref()
+/// The device config.yaml names, or none for the system's default.
+fn device_name(direction: Direction) -> Option<&'static CStr> {
+    static OUTPUT: OnceLock<Option<CString>> = OnceLock::new();
+    static INPUT: OnceLock<Option<CString>> = OnceLock::new();
+    let (name, path) = match direction {
+        Direction::Play => (&OUTPUT, "audio.output_device"),
+        Direction::Record => (&INPUT, "audio.input_device"),
+    };
+    name.get_or_init(|| {
+        let config = crate::config::load_text();
+        crate::yamlcfg::get(&config, path)
+            .filter(|device| !device.is_empty() && device != "default")
+            .and_then(|device| CString::new(device).ok())
+    })
+    .as_deref()
 }
 
 struct Stream(*mut c_void);
@@ -178,7 +196,7 @@ struct Stream(*mut c_void);
 unsafe impl Send for Stream {}
 
 impl Stream {
-    fn open(pulse: &Pulse, format: &Format) -> Result<Stream, String> {
+    fn open(pulse: &Pulse, format: &Format, direction: Direction) -> Result<Stream, String> {
         let spec = SampleSpec {
             format: SIGNED_16_LITTLE_ENDIAN,
             rate: format.rate,
@@ -194,15 +212,16 @@ impl Stream {
             target: format.buffer,
             before_start: SERVER_DEFAULT,
             minimum_request: SERVER_DEFAULT,
-            fragment: SERVER_DEFAULT,
+            // How much a microphone collects before handing it over.
+            fragment: format.buffer / 4,
         };
         let mut error = 0;
-        let device = output_device();
+        let device = device_name(direction);
         let stream = unsafe {
             (pulse.new)(
                 std::ptr::null(),
                 c"Tophat".as_ptr(),
-                PLAYBACK,
+                direction as c_int,
                 device.map_or(std::ptr::null(), |device| device.as_ptr()),
                 c"Roblox".as_ptr(),
                 &spec,
@@ -226,6 +245,16 @@ impl Stream {
         }
         Ok(())
     }
+
+    fn read(&self, pulse: &Pulse, bytes: &mut [i8]) -> Result<(), String> {
+        let mut error = 0;
+        let result =
+            unsafe { (pulse.read)(self.0, bytes.as_mut_ptr().cast(), bytes.len(), &mut error) };
+        if result < 0 {
+            return Err(pulse.describe(error));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Stream {
@@ -241,22 +270,24 @@ struct Output {
     retry_at: Option<Instant>,
 }
 
-struct Device {
+pub struct Device {
     format: Format,
+    direction: Direction,
     closed: AtomicBool,
     output: Mutex<Output>,
 }
 
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Device {
-    fn new(format: Format) -> Device {
+    pub fn new(format: Format, direction: Direction) -> Device {
         let device = Device {
             format,
+            direction,
             closed: AtomicBool::new(false),
             output: Mutex::new(Output {
                 stream: None,
@@ -267,14 +298,22 @@ impl Device {
         device
     }
 
+    fn name(&self) -> &'static str {
+        match self.direction {
+            Direction::Play => "Sound",
+            Direction::Record => "Microphone",
+        }
+    }
+
     fn connect(&self, output: &mut Output) {
         let Some(pulse) = Pulse::get() else { return };
-        match Stream::open(pulse, &self.format) {
+        match Stream::open(pulse, &self.format, self.direction) {
             Ok(stream) => {
                 let Format { channels, rate, .. } = self.format;
                 let delay = self.format.duration(self.format.buffer as usize);
                 info(&format!(
-                    "Sound: {channels} channel(s) at {rate} Hz with {} ms of buffer",
+                    "{}: {channels} channel(s) at {rate} Hz with {} ms of buffer",
+                    self.name(),
                     delay.as_millis()
                 ));
                 output.stream = Some(stream);
@@ -282,16 +321,17 @@ impl Device {
             }
             Err(error) => {
                 if output.retry_at.is_none() {
-                    warn(&format!("There is no sound: {error}"));
+                    warn(&format!("{} does not work: {error}", self.name()));
                 }
                 output.retry_at = Some(Instant::now() + RETRY_INTERVAL);
             }
         }
     }
 
-    /// Returns once the sound server took the block. FMOD's clock runs on these
-    /// writes, so without a server they take as long as the block lasts.
-    fn write(&self, bytes: &[i8]) {
+    /// Returns once the sound server took or filled the block. Roblox's clocks
+    /// run on these calls, so without a server they take as long as the block
+    /// lasts, and a microphone gives silence.
+    pub fn transfer(&self, bytes: &mut [i8]) {
         let mut output = lock(&self.output);
         if self.closed.load(Ordering::Acquire) {
             return;
@@ -300,16 +340,23 @@ impl Device {
             self.connect(&mut output);
         }
         if let (Some(pulse), Some(stream)) = (Pulse::get(), &output.stream) {
-            match stream.write(pulse, bytes) {
+            let result = match self.direction {
+                Direction::Play => stream.write(pulse, bytes),
+                Direction::Record => stream.read(pulse, bytes),
+            };
+            match result {
                 Ok(()) => return,
                 Err(error) => {
-                    warn(&format!("The sound stopped: {error}"));
+                    warn(&format!("{} stopped: {error}", self.name()));
                     output.stream = None;
                     output.retry_at = Some(Instant::now());
                 }
             }
         }
         drop(output);
+        if self.direction == Direction::Record {
+            bytes.fill(0);
+        }
         std::thread::sleep(self.format.duration(bytes.len()));
     }
 
@@ -347,7 +394,7 @@ unsafe extern "C" fn init(_: *mut JniEnv, object: *mut c_void, args: *const JVal
         warn("Roblox asked for a sound format Tophat cannot play");
         return refused;
     };
-    replace(object, Some(Arc::new(Device::new(format))));
+    replace(object, Some(Arc::new(Device::new(format, Direction::Play))));
     JValue { z: 1 }
 }
 
@@ -363,7 +410,7 @@ unsafe extern "C" fn write(_: *mut JniEnv, object: *mut c_void, args: *const JVa
         BLOCK.with_borrow_mut(|block| {
             // Other Java calls must not wait for the sound.
             if jni.copy_bytes((*args).l, size, block) {
-                device.write(block);
+                device.transfer(block);
             }
         });
     }

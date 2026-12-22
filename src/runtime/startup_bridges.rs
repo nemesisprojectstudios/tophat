@@ -133,6 +133,7 @@ pub fn before_global_init(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), Str
 /// Runs right before `nativeAppBridgeAppStart`.
 pub fn before_app_start(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
     super::audio::install(guest.jni())?;
+    super::voice_chat::install(guest.jni())?;
     super::message_bus::install(guest, elf)?;
     super::browser_service::install(guest, elf)?;
     let getter = format!("{SETTINGS_PREFIX}nativeGetCookiesForDomain");

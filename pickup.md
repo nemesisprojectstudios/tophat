@@ -49,10 +49,15 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 34. `src/runtime/performance.rs` and `client_settings_overrides.json` give Roblox desktop settings instead of a phone's: worker threads by CPU core, texture memory by RAM, and the values Roblox serves its desktop app. `graphics.frame_rate_limit` up to 240 is passed on.
 35. `src/runtime/game_mode.rs` uses Feral's GameMode if it is installed (`performance.gamemode`). `overlay.fps` shows a frame counter. `audio.output_device` takes a PulseAudio sink name.
 36. `src/runtime/browser_service.rs` opens the web windows Roblox asks for through its BrowserService. Its scripts only run on roblox.com pages.
+37. `src/runtime/voice_chat.rs` answers WebRTC's Java recorder and player. The microphone is open only between Roblox's start and stop, and `audio.input_device: disabled` turns it off. Method handlers are found by class too: classes share a method's number, so one class's handler used to replace another's.
+38. `src/runtime/discord.rs` shows the current game in Discord if `integrations.discord_rpc.enabled` is on. It has no join button, because Nightcap's leads through a third-party page.
+39. `src/runtime/app_policy.rs` gives Roblox's app the desktop policy instead of the phone's and compiles all scripts in the menus, not in games.
+40. `src/runtime/vulkan_keep.rs` keeps the instance, device, surface and swapchain when Roblox destroys them between its app and games, and destroys replaced ones in the background. Textures no longer wait for the BC compressor to compile.
+41. The frame rate limit follows the display (up to 240) unless `graphics.frame_rate_limit` says otherwise; higher limits and `unlimited` go into Roblox's own settings file. The log tells menus and games apart, with the slowest hundredth of frames, and warns if no picture is drawn for 5 seconds.
 
 ## Validation of this change
 
-- 310 unit tests pass, including race tests that hung on the previous code.
+- 322 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -90,13 +95,13 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 
 ## Known gaps
 
-- Sound: the microphone and voice chat are missing.
+- Voice chat was only checked with a stand-in library and a virtual microphone.
 - Only Roblox's session cookie is kept between launches, not Nightcap's whole cookie jar. Without a connection at launch, Roblox starts signed out.
 - Nightcap reads Roblox's memory to learn whether a game turns its camera with the right mouse button. Tophat always assumes so, which is Nightcap's fallback.
 - Java objects and strings are never freed, except the text box descriptions Tophat asks for itself. Measure the growth in a long session.
 - Web pages: buying Robux and a proxy are not handled. The page after a failed load is WebKit's own.
-- `frame_rate_limit: unlimited` only changes presentation. Nightcap also writes the limit into Roblox's own settings file.
-- `overlay.ping`, `overlay.location` and `integrations.discord_rpc` do nothing yet. Haptics exist only for VR in Nightcap.
+- First run on an RTX 2060 (Hyprland, 240 Hz, commit `56cce50`): sign-in, saved session, joining a game, sound and leaving worked. Menus loaded slowly, typed text did not reach text boxes, and the menus froze after a game. Items 39 to 41 are meant for the slow menus and the freeze, which was not reproduced here. The cause of the text box problem is not known; the log now says `Roblox answered to the text box` if Roblox takes part.
+- `overlay.ping` and `overlay.location` do nothing yet. Haptics exist only for VR in Nightcap.
 - Text drawing has no fallback fonts beyond Roblox's own, its emoji and egui's, so some scripts show boxes.
 - Input still missing: touch, input-method preview text and `input.raw_mouse`.
 - The desktop cursor stays visible unless the mouse is locked. Nightcap hides it because Roblox draws its own; decide after the live test.

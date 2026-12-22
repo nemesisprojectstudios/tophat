@@ -8,7 +8,7 @@
 //! Everything else is the driver's own function, so drawing costs nothing extra.
 
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -16,7 +16,7 @@ use ash::vk;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
-use super::{display_size, vulkan_etc2, vulkan_text};
+use super::{display_size, vulkan_etc2, vulkan_keep, vulkan_text};
 use crate::logger::{info, warn};
 
 const ANDROID_SURFACE: &CStr = c"VK_KHR_android_surface";
@@ -103,7 +103,6 @@ static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 pub(super) static INSTANCE: AtomicUsize = AtomicUsize::new(0);
 static PHYSICAL_DEVICE: AtomicUsize = AtomicUsize::new(0);
 static FRAMES: AtomicU64 = AtomicU64::new(0);
-static FIRST_FRAME: OnceLock<Instant> = OnceLock::new();
 // Holding this while a placeholder is drawn keeps it from landing on a surface
 // that already belongs to Vulkan, which Wayland treats as a fatal error.
 static SURFACE_OWNED: Mutex<bool> = Mutex::new(false);
@@ -210,22 +209,50 @@ pub fn draw_placeholder(draw: impl FnOnce()) -> bool {
     !*owned
 }
 
-/// Frames presented so far, and the average rate since the first one.
-pub fn frame_count() -> u64 {
-    FRAMES.load(Ordering::Relaxed)
+/// How long frames took, in steps of a quarter millisecond.
+struct FrameTimes {
+    last: Mutex<Option<Instant>>,
+    counts: [AtomicU32; 400],
 }
 
-pub fn frame_statistics() -> (u64, f64) {
-    let frames = FRAMES.load(Ordering::Relaxed);
-    let elapsed = FIRST_FRAME
-        .get()
-        .map_or(0.0, |first| first.elapsed().as_secs_f64());
-    let rate = if elapsed > 0.0 {
-        frames.saturating_sub(1) as f64 / elapsed
-    } else {
-        0.0
-    };
-    (frames, rate)
+static FRAME_TIMES: FrameTimes = FrameTimes {
+    last: Mutex::new(None),
+    counts: [const { AtomicU32::new(0) }; 400],
+};
+
+impl FrameTimes {
+    fn note(&self, now: Instant) {
+        if let Some(last) = lock(&self.last).replace(now) {
+            let step = now.duration_since(last).as_micros() as usize / 250;
+            self.counts[step.min(self.counts.len() - 1)].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The milliseconds that one in a hundred frames exceeded, since the last
+    /// call.
+    fn take_slowest(&self) -> Option<f64> {
+        *lock(&self.last) = None;
+        let counts = self
+            .counts
+            .each_ref()
+            .map(|count| count.swap(0, Ordering::Relaxed));
+        let total: u32 = counts.iter().sum();
+        let mut slower = 0;
+        let step = (0..counts.len()).rev().find(|step| {
+            slower += counts[*step];
+            slower * 100 >= total
+        })?;
+        (total > 0).then_some(step as f64 / 4.0)
+    }
+}
+
+pub fn take_slowest_frame() -> Option<f64> {
+    FRAME_TIMES.take_slowest()
+}
+
+/// Frames presented so far.
+pub fn frame_count() -> u64 {
+    FRAMES.load(Ordering::Relaxed)
 }
 
 /// Copies a list the way Vulkan's two-call enumeration expects.
@@ -344,6 +371,10 @@ unsafe extern "system" fn create_instance(
         .collect()
     };
     create_info.pp_enabled_extension_names = names.as_ptr();
+    if let Some(kept) = vulkan_keep::take_instance(&vulkan_keep::instance_key(&create_info)) {
+        *output = kept;
+        return vk::Result::SUCCESS;
+    }
     let result = create(&create_info, allocator, output);
     if result == vk::Result::SUCCESS {
         INSTANCE.store(vk::Handle::as_raw(*output) as usize, Ordering::Release);
@@ -367,6 +398,16 @@ unsafe extern "system" fn create_device(
     let Some(create) = host_call!(instance(), c"vkCreateDevice", vk::PFN_vkCreateDevice) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
+    let key = vulkan_keep::device_key(physical_device, &*create_info);
+    match vulkan_keep::take_device(&key) {
+        vulkan_keep::KeptDevice::Same(device) => {
+            info("Vulkan device: going on with the last one");
+            *output = device;
+            return vk::Result::SUCCESS;
+        }
+        vulkan_keep::KeptDevice::Other(device) => vulkan_etc2::destroy_device_later(device),
+        vulkan_keep::KeptDevice::None => {}
+    }
     let emulate = vulkan_etc2::needs_emulation(physical_device);
     let result = if emulate {
         vulkan_etc2::with_host_features(physical_device, &*create_info, |create_info| {
@@ -397,6 +438,9 @@ unsafe extern "system" fn create_device(
             !emulate,
         ));
     }
+    if result == vk::Result::SUCCESS {
+        vulkan_keep::created_device(*output, key);
+    }
     if emulate && result == vk::Result::SUCCESS {
         vulkan_etc2::attach(physical_device, *output);
     }
@@ -413,6 +457,10 @@ unsafe extern "system" fn create_android_surface(
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
     *lock(&SURFACE_OWNED) = true;
+    if let Some(kept) = vulkan_keep::surface(instance) {
+        *output = kept;
+        return vk::Result::SUCCESS;
+    }
     let result = match window {
         Window::Wayland { display, surface } => host_call!(
             instance,
@@ -443,7 +491,36 @@ unsafe extern "system" fn create_android_surface(
     }
     .unwrap_or(vk::Result::ERROR_EXTENSION_NOT_PRESENT);
     info(&format!("Vulkan surface: {result:?}"));
+    if result == vk::Result::SUCCESS && allocator.is_null() {
+        vulkan_keep::keep_surface(instance, *output);
+    }
     result
+}
+
+unsafe extern "system" fn destroy_surface(
+    instance: vk::Instance,
+    surface: vk::SurfaceKHR,
+    allocator: *const vk::AllocationCallbacks,
+) {
+    if vulkan_keep::keeps_surface(surface) {
+        return;
+    }
+    if let Some(destroy) = host_call!(
+        instance,
+        c"vkDestroySurfaceKHR",
+        vk::PFN_vkDestroySurfaceKHR
+    ) {
+        destroy(instance, surface, allocator);
+    }
+}
+
+unsafe extern "system" fn destroy_instance(
+    instance: vk::Instance,
+    _allocator: *const vk::AllocationCallbacks,
+) {
+    if instance != vk::Instance::null() {
+        vulkan_keep::keep_instance(instance);
+    }
 }
 
 /// Wayland leaves the size to the client; Android always reports one.
@@ -576,7 +653,19 @@ unsafe extern "system" fn create_swapchain(
     {
         chosen.present_mode = mode;
     }
+    if let Some(kept) = vulkan_keep::reuse(device, &chosen) {
+        *output = kept;
+        vulkan_text::set_swapchain(physical_device, device, kept, &chosen);
+        return vk::Result::SUCCESS;
+    }
+    if chosen.old_swapchain == vk::SwapchainKHR::null() {
+        chosen.old_swapchain = vulkan_keep::replaced(device).unwrap_or_default();
+    }
     let mut result = create(device, &chosen, allocator, output);
+    if result == vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR && vulkan_keep::finish_background() {
+        chosen.old_swapchain = vk::SwapchainKHR::null();
+        result = create(device, &chosen, allocator, output);
+    }
     if result != vk::Result::SUCCESS {
         warn(&format!(
             "Swapchain with {:?} failed: {result:?}; retrying as Roblox asked",
@@ -595,7 +684,13 @@ unsafe extern "system" fn create_swapchain(
         chosen.present_mode,
         chosen.min_image_count
     ));
+    if let Some(destroy) =
+        cached_host_call!(c"vkDestroySwapchainKHR", vk::PFN_vkDestroySwapchainKHR)
+    {
+        vulkan_keep::finish_replacing(destroy);
+    }
     if result == vk::Result::SUCCESS {
+        vulkan_keep::created(device, *output, &chosen);
         vulkan_text::set_swapchain(physical_device, device, *output, &chosen);
     }
     result
@@ -619,7 +714,11 @@ unsafe extern "system" fn acquire_next_image(
     index: *mut u32,
 ) -> vk::Result {
     match cached_host_call!(c"vkAcquireNextImageKHR", vk::PFN_vkAcquireNextImageKHR) {
-        Some(acquire) => usable(acquire(device, swapchain, timeout, semaphore, fence, index)),
+        Some(acquire) => {
+            let result = acquire(device, swapchain, timeout, semaphore, fence, index);
+            vulkan_keep::note_acquired(swapchain, *index, result);
+            usable(result)
+        }
         None => vk::Result::ERROR_INITIALIZATION_FAILED,
     }
 }
@@ -630,7 +729,11 @@ unsafe extern "system" fn acquire_next_image2(
     index: *mut u32,
 ) -> vk::Result {
     match cached_host_call!(c"vkAcquireNextImage2KHR", vk::PFN_vkAcquireNextImage2KHR) {
-        Some(acquire) => usable(acquire(device, acquire_info, index)),
+        Some(acquire) => {
+            let result = acquire(device, acquire_info, index);
+            vulkan_keep::note_acquired((*acquire_info).swapchain, *index, result);
+            usable(result)
+        }
         None => vk::Result::ERROR_INITIALIZATION_FAILED,
     }
 }
@@ -648,7 +751,14 @@ unsafe extern "system" fn queue_present(
         with_text.wait_semaphore_count = 1;
         with_text.p_wait_semaphores = finished;
     }
-    let result = usable(present(queue, &with_text));
+    let result = present(queue, &with_text);
+    for index in 0..(*present_info).swapchain_count as usize {
+        let swapchain = *(*present_info).p_swapchains.add(index);
+        let image = *(*present_info).p_image_indices.add(index);
+        vulkan_keep::note_presented(swapchain, image, result);
+    }
+    let result = usable(result);
+    FRAME_TIMES.note(Instant::now());
     if !(*present_info).p_results.is_null() {
         for index in 0..(*present_info).swapchain_count as usize {
             let result = (*present_info).p_results.add(index);
@@ -656,7 +766,6 @@ unsafe extern "system" fn queue_present(
         }
     }
     if result == vk::Result::SUCCESS && FRAMES.fetch_add(1, Ordering::Relaxed) == 0 {
-        FIRST_FRAME.get_or_init(Instant::now);
         info("First frame presented");
     }
     result
@@ -682,6 +791,8 @@ unsafe extern "system" fn get_instance_proc_addr(
 
 fn instance_adapter(name: &CStr) -> Option<usize> {
     let function = match name.to_bytes() {
+        b"vkDestroyInstance" => destroy_instance as *const (),
+        b"vkDestroySurfaceKHR" => destroy_surface as *const (),
         b"vkGetDeviceProcAddr" => get_device_proc_addr as *const (),
         b"vkCreateDevice" => create_device as *const (),
         b"vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => get_surface_capabilities as *const (),
@@ -744,6 +855,23 @@ pub fn exported_symbol(name: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_slowest_hundredth_is_reported_once() {
+        let times = FrameTimes {
+            last: Mutex::new(None),
+            counts: [const { AtomicU32::new(0) }; 400],
+        };
+        assert_eq!(times.take_slowest(), None);
+        let mut now = Instant::now();
+        times.note(now);
+        for frame in 0..200 {
+            now += std::time::Duration::from_millis(if frame % 50 == 0 { 30 } else { 4 });
+            times.note(now);
+        }
+        assert_eq!(times.take_slowest(), Some(30.0));
+        assert_eq!(times.take_slowest(), None);
+    }
 
     fn extension(name: &CStr) -> vk::ExtensionProperties {
         let mut extension = vk::ExtensionProperties::default();

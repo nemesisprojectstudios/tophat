@@ -13,7 +13,7 @@ use super::jni_runtime::JniRuntime;
 use super::jni_text_box::{self, TextCommand};
 use super::text_editor::{Change, Clipboard, EditKey, TextBox, TextEditor};
 use crate::elfid::ElfFile;
-use crate::logger::warn;
+use crate::logger::{info, warn};
 
 const RIGHT_BUTTON: i32 = 1;
 // A camera drag ends a little late, so its last movement still counts.
@@ -260,6 +260,8 @@ pub struct Input<R> {
     consumed: Vec<u32>,
     editor: Option<TextEditor>,
     editor_changed: bool,
+    /// Roblox set or repeated the text of the current box.
+    answered: bool,
     place_checked: Instant,
 }
 
@@ -280,6 +282,7 @@ impl<R: Roblox> Input<R> {
             consumed: Vec::new(),
             editor: None,
             editor_changed: false,
+            answered: false,
             place_checked: Instant::now(),
         }
     }
@@ -346,11 +349,17 @@ impl<R: Roblox> Input<R> {
     fn text_command(&mut self, command: TextCommand) {
         self.editor_changed = true;
         match command {
-            TextCommand::Show(text_box) => self.editor = Some(TextEditor::new(text_box)),
+            TextCommand::Show(text_box) => {
+                self.answered = false;
+                self.editor = Some(TextEditor::new(text_box));
+            }
             TextCommand::Hide => self.editor = None,
             TextCommand::Replace(text) => {
                 if let Some(editor) = &mut self.editor {
                     editor.replace_from_roblox(text);
+                    if !std::mem::replace(&mut self.answered, true) {
+                        info("Roblox answered to the text box");
+                    }
                 }
             }
         }
