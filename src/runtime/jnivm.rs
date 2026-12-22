@@ -500,6 +500,9 @@ impl Vm {
         if class_name == "java/lang/Object" {
             return self.resolve_handle(raw).is_some();
         }
+        if let Some(ResolvedHandle::String(_)) = self.resolve_handle(raw) {
+            return class_name == "java/lang/String";
+        }
         self.object_class(raw)
             .and_then(|object_class| self.class_name(object_class))
             == Some(class_name)
