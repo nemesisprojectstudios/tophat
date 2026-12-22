@@ -15,6 +15,7 @@ use super::guest::{GuestLibrary, MainThread};
 use super::input::{GuestInput, Input};
 use super::stats_overlay::StatsOverlay;
 use super::text_overlay::TextOverlay;
+use super::vulkan_slow::MainTurns;
 use super::window::GameWindow;
 use super::{
     app_policy, fullscreen, performance, server_info, vulkan, vulkan_etc2, vulkan_text, web_pages,
@@ -194,8 +195,9 @@ pub fn run(
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS) };
 
     let mut pumped = Instant::now();
+    let mut turns = MainTurns::new();
     let mut turn = |window: &mut GameWindow| -> Result<bool, String> {
-        main_thread.serve(&calls, env)?;
+        turns.step(|| main_thread.serve(&calls, env))?;
         // Last, so the caller hands input to Roblox right after it arrived.
         if window.wait(REST) || pumped.elapsed() >= EVENT_INTERVAL {
             if !window.pump() {

@@ -224,6 +224,10 @@ fn latest() -> Result<deployment::ClientVersion, String> {
         .map_err(|error| error.to_string())
 }
 
+pub fn newest_version() -> Result<String, String> {
+    latest().map(|latest| latest.version)
+}
+
 /// Whether Roblox can start without a download.
 pub fn is_current() -> bool {
     let Some((version, _)) = installed_in(&root()) else {

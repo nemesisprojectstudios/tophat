@@ -75,6 +75,7 @@ mod state;
 
 mod status;
 mod ui;
+mod updates;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod windows_client;
 #[allow(dead_code)]
