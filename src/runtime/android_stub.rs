@@ -296,7 +296,7 @@ mod tests {
         }
         let mut fd = 99;
         let mut events = 99;
-        let mut data = 1 as *mut c_void;
+        let mut data = std::ptr::dangling_mut::<c_void>();
         assert_eq!(
             ALooper_pollOnce(0, &mut fd, &mut events, &mut data),
             ALOOPER_POLL_TIMEOUT
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn native_window_identity_and_headless_dimensions_are_stable() {
-        let surface = 1 as *mut c_void;
+        let surface = std::ptr::dangling_mut::<c_void>();
         assert_eq!(
             ANativeWindow_fromSurface(std::ptr::null_mut(), surface),
             surface

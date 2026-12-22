@@ -180,6 +180,21 @@ pub fn run(link: Option<String>) {
     }
 }
 
+/// Wakes the window once Roblox has ended, so it can sleep until then.
+#[cfg(unix)]
+fn repaint_after(game: &Child, context: egui::Context) {
+    let process = game.id();
+    std::thread::spawn(move || {
+        let mut ended: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // Leaves the exit status for `Child::try_wait`.
+        let options = libc::WEXITED | libc::WNOWAIT;
+        while unsafe { libc::waitid(libc::P_PID, process, &mut ended, options) } != 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {}
+        context.request_repaint();
+    });
+}
+
 fn button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(text).min_size(BUTTON))
 }
@@ -451,6 +466,8 @@ struct TophatApp {
     installed: Option<String>,
     is_installing: bool,
     is_checking: bool,
+    #[cfg(target_os = "linux")]
+    is_shown: bool,
     /// What the last look for updates found.
     updates: Option<[String; 2]>,
     /// A link to open once the installation is done; empty opens the home page.
@@ -484,6 +501,8 @@ impl TophatApp {
             installed: install::installed_version(),
             is_installing: false,
             is_checking: false,
+            #[cfg(target_os = "linux")]
+            is_shown: false,
             updates: None,
             queued: None,
             game: None,
@@ -541,11 +560,11 @@ impl TophatApp {
             self.queued = Some(link);
             self.install(context);
         } else {
-            self.launch(&link);
+            self.launch(context, &link);
         }
     }
 
-    fn launch(&mut self, link: &str) {
+    fn launch(&mut self, context: &egui::Context, link: &str) {
         let started = std::env::current_exe().and_then(|tophat| {
             let mut command = Command::new(tophat);
             command
@@ -555,6 +574,10 @@ impl TophatApp {
         });
         match started {
             Ok(game) => {
+                #[cfg(unix)]
+                repaint_after(&game, context.clone());
+                #[cfg(not(unix))]
+                let _ = context;
                 self.game = Some(game);
                 self.notice = None;
                 // Roblox can use the room while it is in front.
@@ -685,7 +708,7 @@ impl TophatApp {
                     let done = result.map(|version| format!("Installed Roblox {version}."));
                     let queued = self.queued.take();
                     match (done, queued) {
-                        (Ok(_), Some(link)) => self.launch(&link),
+                        (Ok(_), Some(link)) => self.launch(context, &link),
                         (Ok(done), None) => self.report(Ok(Some(&done))),
                         (Err(error), _) => {
                             self.report(Err(format!("Cannot install Roblox: {error}")));
@@ -714,7 +737,8 @@ impl TophatApp {
             let reloaded = self.files.reload();
             self.report(reloaded.map(|()| None));
         }
-        if self.game.is_some() || self.is_installing || self.page == Page::Log {
+        let polls_game = cfg!(not(unix)) && self.game.is_some();
+        if polls_game || self.is_installing || self.page == Page::Log {
             context.request_repaint_after(POLL);
         }
         let shows_log = matches!(self.page, Page::Play | Page::Log);
@@ -796,7 +820,7 @@ impl TophatApp {
             }
         }
         if let Some(reference) = rejoined {
-            self.launch(&reference);
+            self.launch(ui.ctx(), &reference);
         }
     }
 
@@ -1240,6 +1264,14 @@ fn open(folder: &Path) {
 impl eframe::App for TophatApp {
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
         let context = root.ctx().clone();
+        #[cfg(target_os = "linux")]
+        if self.is_shown {
+            crate::startup::reached(crate::startup::Step::Window);
+        } else {
+            // The second pass runs once the first one is on the screen.
+            self.is_shown = true;
+            context.request_repaint();
+        }
         self.poll(&context);
         let saves = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
         if context.input_mut(|input| input.consume_shortcut(&saves)) && self.files.edit_count() > 0

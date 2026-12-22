@@ -640,8 +640,8 @@ mod tests {
             assert_eq!(bionic_pthread_mutex_lock_ffi(pointer), 0);
             assert_eq!(bionic_pthread_mutex_trylock_ffi(pointer), libc::EBUSY);
             assert_eq!(bionic_pthread_mutex_unlock_ffi(pointer), 0);
-            let mut attr = 1_i64;
-            assert_eq!(bionic_pthread_mutex_init_ffi(pointer, &mut attr), 0);
+            let attr = 1_i64;
+            assert_eq!(bionic_pthread_mutex_init_ffi(pointer, &attr), 0);
             assert_eq!(bionic_pthread_mutex_lock_ffi(pointer), 0);
             assert_eq!(bionic_pthread_mutex_lock_ffi(pointer), 0);
             assert_eq!(bionic_pthread_mutex_unlock_ffi(pointer), 0);

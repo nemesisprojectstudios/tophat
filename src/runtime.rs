@@ -74,8 +74,6 @@ pub mod browser_service;
 pub mod browser_tracker;
 #[allow(dead_code)]
 pub mod client_settings;
-#[allow(dead_code)]
-pub mod command_line;
 #[cfg(all(unix, target_pointer_width = "64"))]
 #[allow(dead_code)]
 pub mod dependency;
@@ -165,6 +163,8 @@ mod vulkan_keep;
 pub mod vulkan_slow;
 #[cfg(target_os = "linux")]
 pub mod vulkan_text;
+#[cfg(target_os = "linux")]
+pub mod vulkan_textures;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod web_pages;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
