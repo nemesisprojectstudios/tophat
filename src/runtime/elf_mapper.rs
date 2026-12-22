@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Executable ELF mapping on Unix.
+//! Executable ELF mapping.
 //!
 //! The mapper reserves a private span, computes the real load bias, records
 //! relocations in a sparse image, drops that image, and maps file-backed
@@ -19,6 +19,8 @@ use crate::elfid::{ProgramHeader, PT_LOAD};
 use std::ptr::NonNull;
 
 const MAX_MAPPING_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(windows)]
+const PT_GNU_EH_FRAME: u32 = 0x6474_e550;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PF_R: u32 = 4;
@@ -272,6 +274,41 @@ impl Reservation {
                 }
             }
         }
+        #[cfg(windows)]
+        unsafe {
+            libc::close(fd)
+        };
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn adapt_to_windows(&self, headers: &[ProgramHeader]) -> Result<(), String> {
+        let place = |header: &ProgramHeader, size: u64| {
+            let address = self.load_bias.wrapping_add(header.virtual_address);
+            let pointer = unsafe { self.base.as_ptr().add(self.checked_range(address, size)?) };
+            Ok::<_, String>((pointer, size as usize))
+        };
+        let unwind = match headers.iter().find(|header| header.segment_type == PT_GNU_EH_FRAME) {
+            Some(header) => {
+                let (pointer, size) = place(header, header.memory_size)?;
+                // A copy, as it lies in the segment that is about to change.
+                let table = unsafe { std::slice::from_raw_parts(pointer, size) }.to_vec();
+                (table, pointer as usize)
+            }
+            None => (Vec::new(), 0),
+        };
+        libc::install_fault_handler();
+        for header in headers.iter().filter(|header| {
+            header.segment_type == PT_LOAD && header.flags & PF_X != 0 && header.file_size != 0
+        }) {
+            let (pointer, size) = place(header, header.file_size)?;
+            let code = unsafe { std::slice::from_raw_parts_mut(pointer, size) };
+            let found = libc::adapt_guest_code(code, pointer as usize, (&unwind.0, unwind.1));
+            crate::logger::info(&format!(
+                "Adapted Android code for Windows: {} thread reads, {} system calls, {} unknown",
+                found.thread_reads, found.system_calls, found.unknown
+            ));
+        }
         Ok(())
     }
 
@@ -359,6 +396,8 @@ impl Reservation {
         self.validate_pages(&headers)?;
         self.map_segments(elf)?;
         self.apply_writes(elf, &writes)?;
+        #[cfg(windows)]
+        self.adapt_to_windows(&headers)?;
         self.protect(&headers)?;
         Ok(ExecutableElf {
             image_registration: None,

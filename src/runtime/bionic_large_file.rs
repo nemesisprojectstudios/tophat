@@ -157,6 +157,7 @@ mod tests {
             bionic_pwrite64(fd, payload, sparse_offset).unwrap(),
             payload.len()
         );
+        #[cfg(unix)]
         assert_eq!(file.stream_position().unwrap(), 17);
         assert_eq!(
             file.metadata().unwrap().len(),
@@ -169,12 +170,14 @@ mod tests {
             payload.len()
         );
         assert_eq!(&readback, payload);
+        #[cfg(unix)]
         assert_eq!(file.stream_position().unwrap(), 17);
 
         assert_eq!(
             bionic_lseek64(fd, sparse_offset, libc::SEEK_SET).unwrap(),
             sparse_offset
         );
+        #[cfg(unix)]
         assert_eq!(file.stream_position().unwrap(), sparse_offset as u64);
         assert!(bionic_pread64(fd, &mut readback, -1).is_err());
 

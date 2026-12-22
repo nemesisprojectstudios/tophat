@@ -1466,15 +1466,24 @@ mod tests {
     #[test]
     fn packets_carry_addresses_and_cut_like_linux() {
         unsafe {
-            let (a, b) = (socket(AF_INET6, 2, 0), socket(AF_INET6, 2, 0));
             let mut address = [0_u8; 28];
             address[..2].copy_from_slice(&(AF_INET6 as u16).to_ne_bytes());
             address[23] = 1;
+            let probe = socket(AF_INET6, 2, 0);
+            if bind(probe, address.as_ptr().cast(), 28) != 0 {
+                // This computer has no IPv6.
+                address = [0; 28];
+                address[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
+                address[4..8].copy_from_slice(&[127, 0, 0, 1]);
+            }
+            close(probe);
+            let family = address[0];
+            let (a, b) = (socket(family.into(), 2, 0), socket(family.into(), 2, 0));
             assert_eq!(bind(a, address.as_ptr().cast(), 28), 0);
             assert_eq!(bind(b, address.as_ptr().cast(), 28), 0);
             let mut length = 28;
             assert_eq!(getsockname(a, address.as_mut_ptr().cast(), &mut length), 0);
-            assert_eq!(address[0], AF_INET6 as u8);
+            assert_eq!(address[0], family);
             assert_eq!(sendto(b, b"packet".as_ptr().cast(), 6, 0, address.as_ptr().cast(), 28), 6);
             let mut buffer = [0_u8; 4];
             let mut from = [0_u8; 28];
@@ -1484,7 +1493,7 @@ mod tests {
                 control: null_mut(), control_length: 0, flags: 0,
             };
             assert_eq!(recvmsg(a, &mut message, 0), 4);
-            assert_eq!((message.flags, from[0], from[23]), (MSG_TRUNC, AF_INET6 as u8, 1));
+            assert_eq!((message.flags, &from[..2], &from[4..24]), (MSG_TRUNC, &address[..2], &address[4..24]));
             assert_eq!(recv(a, buffer.as_mut_ptr().cast(), 4, MSG_DONTWAIT), -1);
             assert_eq!(*__errno_location(), EAGAIN);
             close(a);
