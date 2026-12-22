@@ -182,8 +182,8 @@ mod tests {
                 open,
                 crate::runtime::bionic_path::bionic_open_ffi as *const () as usize
             );
-            assert!(!dlsym_ffi(std::ptr::null_mut(), c"malloc".as_ptr()).is_null());
-            assert!(dlsym_ffi(4096 as *mut c_void, c"malloc".as_ptr()).is_null());
+            assert!(!dlsym_ffi(std::ptr::null_mut(), c"strlen".as_ptr()).is_null());
+            assert!(dlsym_ffi(4096 as *mut c_void, c"strlen".as_ptr()).is_null());
         }
     }
 }

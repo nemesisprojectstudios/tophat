@@ -94,20 +94,35 @@ impl RuntimePaths {
         environment: &dyn Environment,
         working_directory: Option<PathBuf>,
     ) -> RuntimePaths {
+        #[cfg(unix)]
         let home = PathBuf::from(environment.get_or("HOME", "/root"));
+        #[cfg(windows)]
+        let home = PathBuf::from(environment.get_or("USERPROFILE", r"C:\"));
         let working_directory = working_directory
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         let sober_data_root = home.join(".var/app/org.vinegarhq.Sober/data/sober");
         let sober_cache_root = home.join(".var/app/org.vinegarhq.Sober/cache/sober");
+        #[cfg(unix)]
+        let [default_config, default_data, default_state, default_cache] =
+            [".config", ".local/share", ".local/state", ".cache"].map(|name| home.join(name));
+        #[cfg(windows)]
+        let [default_config, default_data, default_state, default_cache] =
+            ["APPDATA", "APPDATA", "APPDATA", "LOCALAPPDATA"].map(|name| {
+                if environment.has_non_empty(name) {
+                    PathBuf::from(environment.get_or(name, ""))
+                } else {
+                    working_directory.clone()
+                }
+            });
         let config_root = if environment.has_non_empty("TOPHAT_CONFIG_ROOT") {
             PathBuf::from(environment.get_or("TOPHAT_CONFIG_ROOT", ""))
         } else {
-            xdg_home(environment, "XDG_CONFIG_HOME", &home.join(".config")).join("Tophat")
+            xdg_home(environment, "XDG_CONFIG_HOME", &default_config).join("Tophat")
         };
-        let xdg_data_home = xdg_home(environment, "XDG_DATA_HOME", &home.join(".local/share"));
-        let xdg_cache_home = xdg_home(environment, "XDG_CACHE_HOME", &home.join(".cache"));
-        let xdg_state_home = xdg_home(environment, "XDG_STATE_HOME", &home.join(".local/state"));
+        let xdg_data_home = xdg_home(environment, "XDG_DATA_HOME", &default_data);
+        let xdg_cache_home = xdg_home(environment, "XDG_CACHE_HOME", &default_cache);
+        let xdg_state_home = xdg_home(environment, "XDG_STATE_HOME", &default_state);
         let data_root = if environment.has_non_empty("TOPHAT_DATA_ROOT") {
             PathBuf::from(environment.get_or("TOPHAT_DATA_ROOT", ""))
         } else {
@@ -928,6 +943,7 @@ mod tests {
         assert!(!active.active);
     }
 
+    #[cfg(unix)]
     #[test]
     fn managed_payload_bindings_publish_symlinks() {
         let temp = TempDir::new("bindings");
@@ -955,6 +971,7 @@ mod tests {
 
     #[test]
     fn adjacent_asset_path_resolution() {
+        #[cfg(unix)]
         {
             assert_eq!(
                 resolve_adjacent_roblox_asset_path(

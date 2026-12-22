@@ -81,17 +81,22 @@ fn default_mappings() -> Vec<Mapping> {
             register(&super::guest_path(&link), target);
         }
     }
+    // Windows keeps only the certificates it has needed so far, so there
+    // Roblox's own have to do.
+    let own_bundle = active.root.join("assets/ssl/cacert.pem");
     if let Some(bundle) = HOST_CA_BUNDLES
         .iter()
-        .find(|path| Path::new(path).is_file())
+        .map(PathBuf::from)
+        .chain(active.active.then_some(own_bundle))
+        .find(|path| path.is_file())
     {
         for alias in CA_BUNDLE_ALIASES {
-            register(alias, bundle.into());
+            register(alias, bundle.clone());
         }
         if active.active {
             for directory in [active.assets_content, active.root.join("assets")] {
                 let alias = directory.join("ssl/cacert.pem");
-                register(&super::guest_path(&alias), bundle.into());
+                register(&super::guest_path(&alias), bundle.clone());
             }
         }
     }

@@ -322,6 +322,7 @@ mod tests {
         assert_eq!(set.len(), 1);
         assert_eq!(set.libraries()[0].name, "libdep.so");
         assert!(set.resolve_symbol("foo").is_some());
+        drop((set, root));
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -362,6 +363,7 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.contains("unsafe"));
+        drop((root, unsafe_root));
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

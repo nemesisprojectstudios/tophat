@@ -98,6 +98,9 @@ fn functions() -> HashMap<&'static str, usize> {
         "openlog" => process::ignored;
         "closelog" => process::ignored;
         "syslog" => process::ignored;
+        // Roblox is never unloaded, and nobody knows its symbols, as on Linux.
+        "__cxa_finalize" => process::ignored;
+        "dladdr" => process::ignored;
         "__gcov_dump" => process::ignored;
         "__gcov_flush" => process::ignored;
         "fork" => process::unsupported;

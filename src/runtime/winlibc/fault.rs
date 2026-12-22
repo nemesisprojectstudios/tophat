@@ -48,7 +48,9 @@ fn function_starts(header: &[u8], address: usize) -> Vec<usize> {
 /// Whether an instruction really starts at `at`, or its bytes only look so.
 fn instruction_at(code: &[u8], base: usize, starts: &[usize], at: usize) -> Option<iced_x86::Instruction> {
     let start = match starts.partition_point(|start| *start <= base + at) {
-        0 => base,
+        0 if starts.is_empty() => base,
+        // Constants come before the first function.
+        0 => return None,
         next => starts[next - 1].max(base),
     };
     let mut decoder = Decoder::with_ip(64, &code[start - base..], start as u64, DecoderOptions::NONE);

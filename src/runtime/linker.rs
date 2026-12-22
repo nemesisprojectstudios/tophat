@@ -1421,7 +1421,7 @@ mod tests {
     #[test]
     fn host_resolver_is_local_and_bounded() {
         let resolver = HostSymbolResolver;
-        assert!(resolver.resolve("malloc").is_some());
+        assert!(resolver.resolve("strlen").is_some());
         assert!(resolver
             .resolve("tophat_symbol_that_does_not_exist")
             .is_none());

@@ -791,6 +791,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(windows, target_env = "gnu"),
+        ignore = "this toolchain frees thread-locals first; the MSVC one does not"
+    )]
     fn key_destructors_can_run_during_thread_tls_cleanup() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -849,8 +853,15 @@ mod tests {
 
     #[test]
     fn thread_destructors_run_newest_first_before_key_destructors_on_every_exit() {
+        #[cfg(unix)]
         unsafe extern "sysv64-unwind" {
             fn pthread_exit(value: *mut c_void) -> !;
+        }
+        #[cfg(windows)]
+        unsafe fn pthread_exit(value: *mut c_void) -> ! {
+            let exit: unsafe extern "sysv64" fn(*mut c_void) -> ! =
+                unsafe { std::mem::transmute(libc::exports()["pthread_exit"]) };
+            unsafe { exit(value) }
         }
         unsafe extern "sysv64-unwind" fn guest_thread(argument: *mut c_void) -> *mut c_void {
             let key = argument as usize as libc::pthread_key_t;

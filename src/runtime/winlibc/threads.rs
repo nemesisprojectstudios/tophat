@@ -111,6 +111,11 @@ unsafe extern "system" fn run_thread(raw: *mut c_void) -> u32 {
 }
 
 fn finish(result: *mut c_void) {
+    // While the thread still has its own values, which it may lose before
+    // Windows runs the function for this.
+    if let Some(run) = AT_THREAD_EXIT.get() {
+        unsafe { run(null_mut()) };
+    }
     CURRENT.with(|current| {
         if let Some(thread) = current.get() {
             thread.result.store(result, Ordering::Release);

@@ -424,7 +424,9 @@ pub unsafe fn dlsym(library: *mut c_void, name: *const std::ffi::c_char) -> *mut
 pub(super) extern "sysv64" fn getopt_long() -> c_int {
     -1
 }
-pub(super) extern "sysv64" fn ignored() {}
+pub(super) extern "sysv64" fn ignored() -> c_int {
+    0
+}
 
 /// `environ` is empty: what Roblox needs it asks for by name.
 pub(super) static mut ENVIRON: [*mut *mut c_char; 2] = [null_mut(); 2];
