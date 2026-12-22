@@ -73,9 +73,13 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 53. `__android_log_print` formats its line. Roblox logs almost everything through it, so the ping, the server's city and rejoining never saw anything before.
 54. The settings window has egui's `clipboard` feature, for copy and paste.
 
+55. The Fast flags page (`src/ui/flags.rs`, logic in `src/flags.rs`) edits flags in a table and marks invalid, unknown and allowlisted ones. A flag exists if Roblox publishes it or its library has the name without the type; neither list is complete. The allowlist is Ruststrap's of September 2025 and was not compared with Roblox's post.
+56. "Load from" finds other launchers in their usual folders, in Wine and in Windows' uninstall list. Only the folders of Fishstrap, Bloxstrap, Sober, Nightcap and Roblox have tests, with made-up files; nothing was checked on Windows or with a real launcher.
+57. Profiles (`src/profiles.rs`) keep flags and settings in `profiles/*.json` next to `config.yaml`. Loading one only edits; the user still saves.
+
 ## Validation of this change
 
-- 343 unit tests pass, including race tests that hung on the previous code.
+- 350 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 

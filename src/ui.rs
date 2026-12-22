@@ -6,6 +6,9 @@
 //! `settings.rs`. A navigation panel, pages and a bottom action bar, as in
 //! Ruststrap. One accent color marks state and nothing else.
 
+mod flags;
+mod profiles;
+
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -46,23 +49,38 @@ enum Page {
     Tophat,
     Roblox,
     Flags,
+    Profiles,
     Log,
     About,
 }
 
-const PAGES: [(Page, &str); 6] = [
+const PAGES: [(Page, &str); 7] = [
     (Page::Play, "Play"),
     (Page::Tophat, "Tophat settings"),
     (Page::Roblox, "Roblox settings"),
     (Page::Flags, "Fast flags"),
+    (Page::Profiles, "Profiles"),
     (Page::Log, "Log"),
     (Page::About, "About"),
 ];
 
 enum Message {
     Installed(Result<String, String>),
-    Import(Option<PathBuf>),
-    Export(Option<PathBuf>),
+    Picked(Purpose, PathBuf),
+    /// The file dialog was closed without a choice.
+    PickedNothing,
+    Known(crate::flags::Known),
+}
+
+/// What a picked file is for.
+#[derive(Clone)]
+enum Purpose {
+    ImportSettings,
+    ExportSettings,
+    ImportFlags { replaces: bool },
+    ExportFlags,
+    ImportProfile,
+    ExportProfile(String),
 }
 
 enum Notice {
@@ -166,6 +184,21 @@ fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     let text = RichText::new(text).color(Color32::WHITE);
     let look = egui::Button::new(text).fill(ACCENT);
     ui.add(look.stroke(Stroke::new(1.0, ACCENT)).min_size(BUTTON))
+}
+
+fn dialog(context: &egui::Context, name: &str) -> egui::Modal {
+    let frame = egui::Frame::popup(&context.global_style()).inner_margin(Margin::same(20));
+    egui::Modal::new(egui::Id::unique(name)).frame(frame)
+}
+
+fn text_field(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).margin(Margin::symmetric(8, 8))
+}
+
+/// "1 flag", "2 flags".
+fn count(number: usize, what: &str) -> String {
+    let end = if number == 1 { "" } else { "s" };
+    format!("{number} {what}{end}")
 }
 
 fn muted(ui: &mut Ui, text: impl Into<String>) {
@@ -404,7 +437,10 @@ struct TophatApp {
     log: String,
     log_changed: Option<SystemTime>,
     polled: Option<Instant>,
-    new_flag: (String, String),
+    flags: flags::View,
+    profiles: profiles::View,
+    /// What just happened to the flags or profiles.
+    note: Option<String>,
     has_dialog: bool,
     is_closing: bool,
     sender: mpsc::Sender<Message>,
@@ -426,7 +462,9 @@ impl TophatApp {
             log: String::new(),
             log_changed: None,
             polled: None,
-            new_flag: Default::default(),
+            flags: Default::default(),
+            profiles: Default::default(),
+            note: None,
             has_dialog: false,
             is_closing: false,
             sender,
@@ -450,6 +488,7 @@ impl TophatApp {
     }
 
     fn save(&mut self) -> bool {
+        self.finish_rename();
         let result = self.files.save();
         let is_saved = result.is_ok();
         let done = if self.game.is_some() {
@@ -491,27 +530,61 @@ impl TophatApp {
     }
 
     /// The desktop's dialog blocks until the user picks a file.
-    fn pick_file(&mut self, context: &egui::Context, saves: bool) {
+    fn pick_file(&mut self, context: &egui::Context, purpose: Purpose) {
         self.has_dialog = true;
         let (sender, context) = (self.sender.clone(), context.clone());
         std::thread::spawn(move || {
+            let wanted = purpose.clone();
             let picked = std::panic::catch_unwind(|| {
-                let dialog = rfd::FileDialog::new().add_filter("Roblox settings", &["xml"]);
-                if saves {
-                    dialog
-                        .set_file_name("GlobalBasicSettings_13.xml")
-                        .save_file()
-                } else {
-                    dialog.pick_file()
+                let dialog = rfd::FileDialog::new();
+                let settings = ("Roblox settings", ["xml"].as_slice());
+                let json = ("JSON", ["json"].as_slice());
+                let any = ("JSON or text", ["json", "txt"].as_slice());
+                let ((label, endings), saved_name) = match wanted {
+                    Purpose::ImportSettings => (settings, None),
+                    Purpose::ExportSettings => {
+                        (settings, Some("GlobalBasicSettings_13.xml".into()))
+                    }
+                    Purpose::ImportFlags { .. } | Purpose::ImportProfile => (any, None),
+                    Purpose::ExportFlags => (json, Some("fflags.json".into())),
+                    Purpose::ExportProfile(name) => (json, Some(format!("{name}.json"))),
+                };
+                let dialog = dialog.add_filter(label, endings);
+                match saved_name {
+                    Some(name) => dialog.set_file_name(name).save_file(),
+                    None => dialog.pick_file(),
                 }
             });
-            let picked = picked.unwrap_or(None);
-            let _ = sender.send(match saves {
-                true => Message::Export(picked),
-                false => Message::Import(picked),
+            let _ = sender.send(match picked.unwrap_or(None) {
+                Some(file) => Message::Picked(purpose, file),
+                None => Message::PickedNothing,
             });
             context.request_repaint();
         });
+    }
+
+    fn picked(&mut self, purpose: Purpose, file: &Path) {
+        let write = |text: String| {
+            std::fs::write(file, text).map_err(|error| format!("{}: {error}", file.display()))
+        };
+        let result = match purpose {
+            Purpose::ImportSettings => self
+                .import(file)
+                .map(|()| "Imported. The old settings are in GlobalBasicSettings_13.xml.bak."),
+            Purpose::ExportSettings => roblox_settings::load(&Files::roblox_file())
+                .and_then(write)
+                .map(|()| "Exported."),
+            Purpose::ImportFlags { replaces } => match crate::flags::read(file) {
+                Ok(import) => return self.add_import(import, replaces),
+                Err(error) => Err(error),
+            },
+            Purpose::ExportFlags => {
+                write(crate::flags::to_json(&self.files.flags())).map(|()| "Exported.")
+            }
+            Purpose::ImportProfile => return self.import_profile(file),
+            Purpose::ExportProfile(name) => self.export_profile(&name, file).map(|()| "Exported."),
+        };
+        self.report(result.map(Some));
     }
 
     fn import(&mut self, source: &Path) -> Result<(), String> {
@@ -543,26 +616,12 @@ impl TophatApp {
                         }
                     }
                 }
-                Message::Import(picked) => {
+                Message::PickedNothing => self.has_dialog = false,
+                Message::Picked(purpose, file) => {
                     self.has_dialog = false;
-                    if let Some(source) = picked {
-                        let result = self.import(&source);
-                        let done =
-                            "Imported. The old settings are in GlobalBasicSettings_13.xml.bak.";
-                        self.report(result.map(|()| Some(done)));
-                    }
+                    self.picked(purpose, &file);
                 }
-                Message::Export(picked) => {
-                    self.has_dialog = false;
-                    if let Some(target) = picked {
-                        let result =
-                            roblox_settings::load(&Files::roblox_file()).and_then(|text| {
-                                std::fs::write(&target, text)
-                                    .map_err(|error| format!("{}: {error}", target.display()))
-                            });
-                        self.report(result.map(|()| Some("Exported.")));
-                    }
-                }
+                Message::Known(known) => self.flags.set_known(known),
             }
         }
         if let Some(Ok(Some(status))) = self.game.as_mut().map(Child::try_wait) {
@@ -701,10 +760,13 @@ impl TophatApp {
                 let reloaded = self.files.reload();
                 self.report(reloaded.map(|()| Some("Reloaded.")));
             }
-            for (name, saves) in [("Import XML", false), ("Export XML", true)] {
+            for (name, purpose) in [
+                ("Import XML", Purpose::ImportSettings),
+                ("Export XML", Purpose::ExportSettings),
+            ] {
                 let button = egui::Button::new(name).min_size(BUTTON);
                 if ui.add_enabled(can_pick, button).clicked() {
-                    self.pick_file(ui.ctx(), saves);
+                    self.pick_file(ui.ctx(), purpose);
                 }
             }
             if button(ui, "Open folder").clicked() {
@@ -731,66 +793,6 @@ impl TophatApp {
             },
         );
         sections(ui, &mut self.files, settings::ROBLOX, "");
-    }
-
-    fn flags_page(&mut self, ui: &mut Ui) {
-        ui.heading("Fast flags");
-        muted(
-            ui,
-            "Roblox's hidden switches. A wrong one can break the game; remove it to go back.",
-        );
-        ui.add_space(8.0);
-        let (name, value) = &mut self.new_flag;
-        let mut adds = false;
-        ui.horizontal(|ui| {
-            let field = |text| egui::TextEdit::singleline(text).margin(Margin::symmetric(8, 8));
-            let label = ui.label("Name");
-            ui.add(field(name).desired_width(280.0))
-                .labelled_by(label.id);
-            let label = ui.label("Value");
-            let entered = ui
-                .add(field(value).desired_width(120.0))
-                .labelled_by(label.id);
-            adds = entered.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            adds |= button(ui, "Add flag").clicked();
-        });
-        let name = self.new_flag.0.trim().to_string();
-        let is_valid = name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
-        if !is_valid {
-            ui.colored_label(ERROR, "A name has only letters, digits and underscores.");
-        } else if adds && !name.is_empty() {
-            let value = self.new_flag.1.trim().to_string();
-            self.files.set_flag(&name, Some(value));
-            self.new_flag = Default::default();
-        }
-        ui.add_space(8.0);
-        let flags = self.files.flags();
-        if flags.is_empty() {
-            muted(ui, "No flags yet.");
-        }
-        for (name, value) in flags {
-            ui.horizontal(|ui| {
-                let width = ui.available_width() - CONTROL_COLUMN - 16.0;
-                let text = egui::Label::new(RichText::new(&name).monospace()).truncate();
-                let layout = Layout::left_to_right(Align::Center);
-                let label = ui
-                    .allocate_ui_with_layout(egui::vec2(width, 34.0), layout, |ui| {
-                        ui.set_min_width(width);
-                        ui.add(text)
-                    })
-                    .inner;
-                let mut edited = value.clone();
-                let field = egui::TextEdit::singleline(&mut edited)
-                    .desired_width(150.0)
-                    .margin(Margin::symmetric(8, 8));
-                if ui.add(field).labelled_by(label.id).changed() {
-                    self.files.set_flag(&name, Some(edited));
-                }
-                if ui.button("Remove").clicked() {
-                    self.files.set_flag(&name, None);
-                }
-            });
-        }
     }
 
     fn log_page(&mut self, ui: &mut Ui) {
@@ -872,6 +874,9 @@ impl TophatApp {
                 ui.painter().rect_filled(mark, 0.0, ACCENT_TEXT);
             }
             if entry.clicked() {
+                self.finish_rename();
+                self.note = None;
+                self.profiles.open();
                 self.page = page;
                 self.search.clear();
             }
@@ -913,7 +918,7 @@ impl TophatApp {
         if !self.is_closing {
             return;
         }
-        let modal = egui::Modal::new(egui::Id::unique("unsaved")).show(context, |ui| {
+        let modal = dialog(context, "unsaved").show(context, |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new("Save your changes?").size(18.0));
             ui.label("Some settings are not saved yet.");
@@ -962,8 +967,9 @@ impl TophatApp {
                 sections(ui, &mut self.files, settings::TOPHAT, "");
             }
             Page::Roblox => self.roblox_page(ui),
-            Page::Flags => self.flags_page(ui),
-            Page::Log => self.log_page(ui),
+            Page::Profiles => self.profiles_page(ui),
+            // Those scroll by themselves.
+            Page::Flags | Page::Log => {}
             Page::About => self.about_page(ui),
         }
         ui.add_space(16.0);
@@ -1006,15 +1012,18 @@ impl eframe::App for TophatApp {
         egui::CentralPanel::default()
             .frame(frame(BACKGROUND, Margin::symmetric(24, 20)))
             .show(root, |ui| {
-                if self.page == Page::Log && self.search.is_empty() {
-                    self.log_page(ui);
-                    return;
+                match self.page {
+                    _ if !self.search.is_empty() => {}
+                    Page::Log => return self.log_page(ui),
+                    Page::Flags => return self.flags_page(ui),
+                    _ => {}
                 }
                 egui::ScrollArea::vertical()
                     .id_salt(self.page as u8)
                     .auto_shrink([false, false])
                     .show(ui, |ui| self.page(ui));
             });
+        self.flag_window(&context);
         self.guard_close(&context);
     }
 }
