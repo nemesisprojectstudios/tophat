@@ -21,6 +21,8 @@ pub enum Place {
     Roblox(&'static [Property]),
     /// Roblox flags that are turned off while the setting is on.
     FlagsOff(&'static [&'static str]),
+    /// Roblox flags with the values they get while the setting is on.
+    Flags(&'static [(&'static str, &'static str)]),
 }
 
 #[derive(Clone, Copy)]
@@ -121,7 +123,99 @@ macro_rules! roblox {
     };
 }
 
-pub const TOPHAT: &[Section] = &[
+const LIMIT_NOTE: &str = if cfg!(windows) {
+    ""
+} else {
+    "Tophat's cap applies too, and replaces this when it is Unlimited."
+};
+const HEADSET_NOTE: &str = if cfg!(windows) {
+    ""
+} else {
+    "Tophat does not support headsets."
+};
+
+/// On Windows, Roblox's own app draws. Every flag here is on its allowlist.
+const WINDOWS: &[Section] = &[
+    Section {
+        title: "Graphics",
+        groups: &[],
+        settings: &[setting(
+            "Graphics backend",
+            "Direct3D 11 runs on most cards. Vulkan can be faster on newer ones.",
+            Place::Tophat("windows.renderer"),
+            Kind::Choice(&[
+                ("Direct3D 11", "d3d11"),
+                ("Vulkan", "vulkan"),
+                ("Roblox decides", "auto"),
+            ]),
+            "d3d11",
+        )],
+    },
+    Section {
+        title: "For slow graphics cards",
+        groups: &[],
+        settings: &[
+            setting(
+                "Lowest render quality",
+                "Draws less in the distance and simpler lighting.",
+                Place::Flags(&[("DFIntDebugFRMQualityLevelOverride", "1")]),
+                ON_OFF,
+                "false",
+            ),
+            setting(
+                "Low-quality textures",
+                "Saves video memory. Surfaces look blurry.",
+                Place::Flags(&[
+                    ("DFFlagTextureQualityOverrideEnabled", "True"),
+                    ("DFIntTextureQualityOverride", "0"),
+                ]),
+                ON_OFF,
+                "false",
+            ),
+            setting(
+                "No anti-aliasing",
+                "Edges look jagged.",
+                Place::Flags(&[("FIntDebugForceMSAASamples", "1")]),
+                ON_OFF,
+                "false",
+            ),
+            setting(
+                "No grass",
+                "",
+                Place::Flags(&[
+                    ("FIntFRMMinGrassDistance", "0"),
+                    ("FIntFRMMaxGrassDistance", "0"),
+                ]),
+                ON_OFF,
+                "false",
+            ),
+            setting(
+                "Plain grey sky",
+                "",
+                Place::Flags(&[("FFlagDebugSkyGray", "True")]),
+                ON_OFF,
+                "false",
+            ),
+        ],
+    },
+    Section {
+        title: "Connection",
+        groups: &[],
+        settings: &[setting(
+            "Proxy",
+            "An HTTP proxy for downloading Roblox. Roblox itself uses Windows' settings.",
+            Place::Tophat("network.proxy"),
+            Kind::Text("127.0.0.1:8080", |text| {
+                crate::http::parse_proxy(text).is_some()
+            }),
+            "",
+        )],
+    },
+];
+
+pub const TOPHAT: &[Section] = if cfg!(windows) { WINDOWS } else { LINUX };
+
+const LINUX: &[Section] = &[
     Section {
         title: "Graphics",
         groups: &[],
@@ -463,7 +557,7 @@ pub const ROBLOX: &[Section] = &[
         settings: &[
             setting(
                 "Frame-rate limit",
-                "Tophat's cap applies too, and replaces this when it is Unlimited.",
+                LIMIT_NOTE,
                 roblox!("int", "FramerateCap"),
                 Kind::Number {
                     maximum: 9999.0,
@@ -658,7 +752,7 @@ pub const ROBLOX: &[Section] = &[
             ),
             setting(
                 "VR",
-                "Tophat does not support headsets.",
+                HEADSET_NOTE,
                 roblox!("bool", "VREnabled"),
                 ON_OFF,
                 "false",
@@ -685,7 +779,7 @@ pub fn flags_file() -> PathBuf {
     paths::get().config_root.join("fflags.json")
 }
 
-fn load_flags() -> Result<Map<String, Value>, String> {
+pub fn load_flags() -> Result<Map<String, Value>, String> {
     let file = flags_file();
     match std::fs::read_to_string(&file) {
         Ok(text) => {
@@ -727,7 +821,7 @@ impl Setting {
                 let axis = first.axis.map_or(String::new(), |axis| format!(".{axis}"));
                 Some(format!("roblox.{}{axis}", first.name))
             }
-            Place::FlagsOff(_) => None,
+            Place::FlagsOff(_) | Place::Flags(_) => None,
         }
     }
 
@@ -803,6 +897,9 @@ impl Files {
     }
 
     pub fn roblox_file() -> PathBuf {
+        if cfg!(windows) {
+            return crate::windows_client::settings_file();
+        }
         let environment = &crate::runtime::ProcessEnvironment;
         let paths = crate::runtime::paths::RuntimePaths::from_environment(environment, None);
         roblox_settings::file_in(&paths.android_data_root)
@@ -831,6 +928,14 @@ impl Files {
                         .is_some_and(|value| flag_text(value).eq_ignore_ascii_case("false"))
                 };
                 Some(names.iter().all(is_off).to_string())
+            }
+            Place::Flags(flags) => {
+                let is_set = |(name, value): &(&str, &str)| {
+                    self.flags
+                        .get(*name)
+                        .is_some_and(|stored| flag_text(stored).eq_ignore_ascii_case(value))
+                };
+                Some(flags.iter().all(is_set).to_string())
             }
         };
         value
@@ -908,6 +1013,15 @@ impl Files {
                         roblox = property.set(&roblox, value);
                     }
                 }
+                Place::Flags(wanted) => {
+                    for (name, wanted) in wanted {
+                        if value == "true" {
+                            flags.insert(name.to_string(), Value::String(wanted.to_string()));
+                        } else {
+                            flags.remove(*name);
+                        }
+                    }
+                }
                 Place::FlagsOff(names) => {
                     for name in names {
                         if value == "true" {
@@ -952,10 +1066,12 @@ impl Files {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
     fn find(label: &str) -> &'static Setting {
         all().find(|setting| setting.label == label).unwrap()
     }
 
+    #[cfg(not(windows))]
     fn files() -> Files {
         Files {
             config: "graphics:\n  vsync: auto # keep\n  frame_rate_limit: 144\n".to_string(),
@@ -985,6 +1101,27 @@ mod tests {
     }
 
     #[test]
+    fn windows_switches_only_use_flags_roblox_accepts() {
+        let mut files = Files::default();
+        let settings = || WINDOWS.iter().flat_map(|section| section.settings);
+        for setting in settings() {
+            if let Place::Flags(flags) = setting.place {
+                assert!(flags
+                    .iter()
+                    .all(|(name, _)| crate::flags::is_allowlisted(name)));
+                assert_eq!(files.stored(setting), "false");
+                files.flags = flags
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), Value::from(*value)))
+                    .collect();
+                assert_eq!(files.stored(setting), "true");
+            }
+        }
+    }
+
+    // Uses settings that only Linux has.
+    #[cfg(not(windows))]
+    #[test]
     fn edits_reach_the_right_file_and_only_there() {
         let mut files = files();
         files.set(find("VSync"), "off".to_string());
@@ -1007,6 +1144,8 @@ mod tests {
         assert_eq!(flags.len(), 3);
     }
 
+    // Uses settings that only Linux has.
+    #[cfg(not(windows))]
     #[test]
     fn a_profile_brings_every_setting_back() {
         let mut files = files();
@@ -1047,6 +1186,8 @@ mod tests {
         assert_eq!(files.flags().len(), 2);
     }
 
+    // Uses settings that only Linux has.
+    #[cfg(not(windows))]
     #[test]
     fn going_back_to_the_stored_value_is_no_edit() {
         let mut files = files();

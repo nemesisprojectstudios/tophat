@@ -10,7 +10,9 @@
 //! of Nightcap's mocktail names; Sober-compatible paths are kept for the
 //! sober-aware fallbacks.
 
+#[cfg(not(windows))]
 pub const DEFAULT_WINDOWED_APP_PARAMS: &str = "{\"launchMode\":\"normal\",\"placeId\":0}";
+#[cfg(not(windows))]
 pub const DEFAULT_HEADLESS_APP_PARAMS: &str = "{\"launchMode\":\"headless\",\"placeId\":0}";
 
 #[cfg(unix)]

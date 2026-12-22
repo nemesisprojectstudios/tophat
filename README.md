@@ -33,6 +33,7 @@ src/
   ui.rs        the window: install, play and edit settings
   settings.rs  table of all settings and the files they live in
   roblox_settings.rs  editor for Roblox's own settings file (from Ruststrap)
+  windows_client.rs   installing and starting Roblox's own app on Windows
   desktop.rs          app menu entry and Roblox links
   runtime/store.rs    buying Robux in the browser
   history.rs          servers played on last
@@ -66,7 +67,8 @@ AGENTS.md      instructions for AI coding agents (binding)
 ## Using it
 
 Run `tophat` without arguments. The window installs Roblox, starts it and
-changes all settings.
+changes all settings. On Windows it does so for Roblox's own app, with
+Direct3D 11 or Vulkan.
 
 ## Building
 

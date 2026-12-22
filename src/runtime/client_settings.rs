@@ -15,7 +15,11 @@ use super::ProcessEnvironment;
 use crate::http::Http;
 use crate::logger::{info, warn};
 
-const URL: &str = "https://clientsettingscdn.roblox.com/v2/settings/application/GoogleAndroidApp";
+const APPLICATION: &str = if cfg!(windows) {
+    "PCDesktopClient"
+} else {
+    "GoogleAndroidApp"
+};
 const TIMEOUT: Duration = Duration::from_secs(20);
 // Nightcap's overrides. Roblox must not compile shaders on several threads with
 // NVIDIA's driver (vendor 4318), its newer HTTP client and default retries
@@ -99,7 +103,7 @@ pub fn cache_file() -> PathBuf {
     let paths = RuntimePaths::from_environment(&ProcessEnvironment, None);
     paths
         .cache_root
-        .join("clientsettings/GoogleAndroidApp.json")
+        .join(format!("clientsettings/{APPLICATION}.json"))
 }
 
 /// Roblox's settings, downloaded once per launch.
@@ -109,8 +113,10 @@ pub fn current() -> &'static str {
         if let Ok(json) = std::env::var("MOCKTAIL_CLIENT_SETTINGS_JSON") {
             return json;
         }
+        let url =
+            format!("https://clientsettingscdn.roblox.com/v2/settings/application/{APPLICATION}");
         resolve(
-            Http::shared().get_string_within(URL, TIMEOUT),
+            Http::shared().get_string_within(&url, TIMEOUT),
             &cache_file(),
         )
     })

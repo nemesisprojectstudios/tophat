@@ -8,7 +8,7 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - Optimize for stutter and FPS first, then RAM. Record a before and after measurement for each optimization. `opt-level` may change if benchmarks support it.
 - Prefer Rust and Rust alternatives to C libraries. Assembly and larger C libraries may stay, but must be documented in `docs/credits.md`.
 - Graphics: Vulkan first. Test machine: up-to-date Arch Linux x86_64, RTX 2060, Hyprland (Wayland).
-- Windows only has to build and pass tests until Linux works.
+- On Windows, Tophat installs, sets up and starts Roblox's own app (item 77). It never changes the app.
 - Each milestone ends with a live test on the owner's machine. Do not call real-payload behavior working before that.
 
 ## Completed increments
@@ -101,9 +101,13 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 75. The Windows tests run on Linux with Wine: build them for `x86_64-pc-windows-gnu` with `gcc-mingw-w64-x86-64` and start the test program with `/usr/lib/wine/wine64` in an empty environment (`env -i`), because Wine 9 aborts otherwise. Empty `Temp` in the Wine prefix first: read-only test files stay behind and Wine reuses process numbers. 199 tests pass that way.
 76. A 10-minute game on the RTX 2060 (`955787f` or older) ran at 327 frames per second, 1 in 100 frames over 6.75 ms, with at most 1,438 MB of RAM. That is no more RAM than one-minute games take.
 
+77. `src/windows_client.rs` installs the official Windows Roblox from its servers (every package is checked against the list's MD5), writes `ClientAppSettings.json`, and starts it. Direct3D 11 is the default and Vulkan a choice, both through flags on Roblox's allowlist. Checked under Wine with the real download of 0.751.0.7511602 and a stand-in for `RobloxPlayerBeta.exe`. Starting the real app and WebView2 needs a Windows PC.
+78. The sandbox replaces TLS certificates, so downloads from Tophat fail there. Test them in a throwaway copy with the addresses pointed at a local relay, and leave the checks in the product alone.
+79. On the RTX 2060, 1 in 100 frames of a 7-minute game took 16.6 ms on average, with 0.2 ms of that in Vulkan calls (`249a840`). Slow frames come from the processor side.
+
 ## Validation of this change
 
-- 362 unit tests pass, including race tests that hung on the previous code.
+- 366 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 

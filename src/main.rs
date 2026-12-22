@@ -75,6 +75,8 @@ mod state;
 
 mod status;
 mod ui;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod windows_client;
 #[allow(dead_code)]
 mod yamlcfg;
 
@@ -205,6 +207,7 @@ fn cmd_config(args: &[String]) -> Result<(), String> {
 }
 
 /// Parameters that open Roblox's home screen.
+#[cfg(not(windows))]
 fn home_app_params() -> &'static str {
     if is_headless(&config::load_text()) {
         runtime::DEFAULT_HEADLESS_APP_PARAMS
@@ -213,11 +216,35 @@ fn home_app_params() -> &'static str {
     }
 }
 
+#[cfg(not(windows))]
 fn is_headless(config: &str) -> bool {
     !cfg!(target_os = "linux")
         || yamlcfg::get(config, "runtime.headless").as_deref() == Some("true")
 }
 
+/// Roblox's own app starts. A link that needs an update first opens the
+/// window, which shows the download.
+#[cfg(windows)]
+fn cmd_launch(args: &[String]) -> Result<(), String> {
+    windows_client::launch(args.first().map_or("", String::as_str))
+}
+
+#[cfg(windows)]
+fn cmd_open(link: &str) -> Result<(), String> {
+    if windows_client::is_current() {
+        return windows_client::launch(link);
+    }
+    memory::start_idle_releaser();
+    ui::run(Some(link.to_string()));
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn cmd_open(link: &str) -> Result<(), String> {
+    cmd_launch(&[link.to_string()])
+}
+
+#[cfg(not(windows))]
 fn cmd_launch(args: &[String]) -> Result<(), String> {
     let mut uri = args.first().cloned().unwrap_or_default();
     if uri.starts_with("recent:") {
@@ -472,11 +499,6 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
             Ok(())
         });
     exit_after_guest(result)
-}
-
-#[cfg(not(unix))]
-fn launch_active_payload(_: &str) -> Result<(), String> {
-    Err("runtime loading is unsupported on this platform".to_string())
 }
 
 fn cmd_payload(args: &[String]) -> Result<(), String> {
@@ -1246,14 +1268,14 @@ fn real_main() -> Result<(), String> {
         }
         Some("--ui") => {
             memory::start_idle_releaser();
-            ui::run();
+            ui::run(None);
             Ok(())
         }
         Some("init") => cmd_init(),
         Some("config") => cmd_config(&args[1..]),
         Some("launch") => cmd_launch(&args[1..]),
         // What the app menu runs, with a link or without.
-        Some("open") if args.len() > 1 => cmd_launch(&args[1..]),
+        Some("open") if args.len() > 1 => cmd_open(&args[1]),
         Some("payload") => cmd_payload(&args[1..]),
         Some("provider") => cmd_provider(&args[1..]),
         Some("approval") => cmd_approval(&args[1..]),
@@ -1265,7 +1287,7 @@ fn real_main() -> Result<(), String> {
         Some("version") => cmd_version(&args[1..]),
         Some("open") | None => {
             memory::start_idle_releaser();
-            ui::run();
+            ui::run(None);
             Ok(())
         }
         Some(other) => Err(format!("Unrecognized argument: {other}")),
