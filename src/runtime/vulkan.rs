@@ -16,7 +16,7 @@ use ash::vk;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
-use super::display_size;
+use super::{display_size, vulkan_etc2};
 use crate::logger::{info, warn};
 
 const ANDROID_SURFACE: &CStr = c"VK_KHR_android_surface";
@@ -85,6 +85,8 @@ impl Pacing {
     }
 }
 
+pub(super) type HostFunction = unsafe extern "system" fn();
+
 struct Host {
     library: usize,
     get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
@@ -98,7 +100,7 @@ struct Target {
 static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 // Roblox renders with one instance at a time. The loader's instance-level
 // functions work for every device of it, so no per-device lookup is needed.
-static INSTANCE: AtomicUsize = AtomicUsize::new(0);
+pub(super) static INSTANCE: AtomicUsize = AtomicUsize::new(0);
 static PHYSICAL_DEVICE: AtomicUsize = AtomicUsize::new(0);
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 static FIRST_FRAME: OnceLock<Instant> = OnceLock::new();
@@ -106,7 +108,7 @@ static FIRST_FRAME: OnceLock<Instant> = OnceLock::new();
 // that already belongs to Vulkan, which Wayland treats as a fatal error.
 static SURFACE_OWNED: Mutex<bool> = Mutex::new(false);
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -133,7 +135,7 @@ fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
-unsafe fn host_function(instance: vk::Instance, name: &CStr) -> Option<usize> {
+pub(super) unsafe fn host_function(instance: vk::Instance, name: &CStr) -> Option<usize> {
     let function = (host()?.get_instance_proc_addr)(instance, name.as_ptr())?;
     Some(function as usize)
 }
@@ -146,7 +148,24 @@ macro_rules! host_call {
     };
 }
 
-fn instance() -> vk::Instance {
+/// Caches a hot function per process; Roblox calls these every frame.
+macro_rules! cached_host_call {
+    ($name:literal, $type:ty) => {{
+        static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+        static FOR_INSTANCE: AtomicUsize = AtomicUsize::new(0);
+        let current = INSTANCE.load(Ordering::Acquire);
+        let mut address = ADDRESS.load(Ordering::Acquire);
+        if address == 0 || FOR_INSTANCE.load(Ordering::Acquire) != current {
+            address = host_function(instance(), $name).unwrap_or(0);
+            ADDRESS.store(address, Ordering::Release);
+            FOR_INSTANCE.store(current, Ordering::Release);
+        }
+        (address != 0).then(|| std::mem::transmute::<usize, $type>(address))
+    }};
+}
+pub(super) use cached_host_call;
+
+pub(super) fn instance() -> vk::Instance {
     vk::Handle::from_raw(INSTANCE.load(Ordering::Acquire) as u64)
 }
 
@@ -206,7 +225,11 @@ pub fn frame_statistics() -> (u64, f64) {
 }
 
 /// Copies a list the way Vulkan's two-call enumeration expects.
-unsafe fn write_list<T: Copy>(values: &[T], count: *mut u32, output: *mut T) -> vk::Result {
+pub(super) unsafe fn write_list<T: Copy>(
+    values: &[T],
+    count: *mut u32,
+    output: *mut T,
+) -> vk::Result {
     if output.is_null() {
         *count = values.len() as u32;
         return vk::Result::SUCCESS;
@@ -221,7 +244,7 @@ unsafe fn write_list<T: Copy>(values: &[T], count: *mut u32, output: *mut T) -> 
     }
 }
 
-unsafe fn read_list<T: Clone + Default>(
+pub(super) unsafe fn read_list<T: Clone + Default>(
     mut call: impl FnMut(*mut u32, *mut T) -> vk::Result,
 ) -> Result<Vec<T>, vk::Result> {
     let mut count = 0;
@@ -340,7 +363,14 @@ unsafe extern "system" fn create_device(
     let Some(create) = host_call!(instance(), c"vkCreateDevice", vk::PFN_vkCreateDevice) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
-    let result = create(physical_device, create_info, allocator, output);
+    let emulate = vulkan_etc2::needs_emulation(physical_device);
+    let result = if emulate {
+        vulkan_etc2::without_etc2_feature(&*create_info, |create_info| {
+            create(physical_device, create_info, allocator, output)
+        })
+    } else {
+        create(physical_device, create_info, allocator, output)
+    };
     PHYSICAL_DEVICE.store(
         vk::Handle::as_raw(physical_device) as usize,
         Ordering::Release,
@@ -352,14 +382,6 @@ unsafe extern "system" fn create_device(
     ) {
         let mut properties = vk::PhysicalDeviceProperties::default();
         describe(physical_device, &mut properties);
-        let mut features = vk::PhysicalDeviceFeatures::default();
-        if let Some(query) = host_call!(
-            instance(),
-            c"vkGetPhysicalDeviceFeatures",
-            vk::PFN_vkGetPhysicalDeviceFeatures
-        ) {
-            query(physical_device, &mut features);
-        }
         info(&format!(
             "Vulkan device: {} (Vulkan {}.{}, ETC2 textures: {}), result {result:?}",
             properties
@@ -368,8 +390,11 @@ unsafe extern "system" fn create_device(
                 .to_string_lossy(),
             vk::api_version_major(properties.api_version),
             vk::api_version_minor(properties.api_version),
-            features.texture_compression_etc2 == vk::TRUE,
+            !emulate,
         ));
+    }
+    if emulate && result == vk::Result::SUCCESS {
+        vulkan_etc2::attach(physical_device, *output);
     }
     result
 }
@@ -576,22 +601,6 @@ fn usable(result: vk::Result) -> vk::Result {
     }
 }
 
-/// Caches a hot function per process; Roblox calls these every frame.
-macro_rules! cached_host_call {
-    ($name:literal, $type:ty) => {{
-        static ADDRESS: AtomicUsize = AtomicUsize::new(0);
-        static FOR_INSTANCE: AtomicUsize = AtomicUsize::new(0);
-        let current = INSTANCE.load(Ordering::Acquire);
-        let mut address = ADDRESS.load(Ordering::Acquire);
-        if address == 0 || FOR_INSTANCE.load(Ordering::Acquire) != current {
-            address = host_function(instance(), $name).unwrap_or(0);
-            ADDRESS.store(address, Ordering::Release);
-            FOR_INSTANCE.store(current, Ordering::Release);
-        }
-        (address != 0).then(|| std::mem::transmute::<usize, $type>(address))
-    }};
-}
-
 unsafe extern "system" fn acquire_next_image(
     device: vk::Device,
     swapchain: vk::SwapchainKHR,
@@ -641,7 +650,7 @@ unsafe extern "system" fn queue_present(
 unsafe extern "system" fn get_instance_proc_addr(
     instance: vk::Instance,
     name: *const c_char,
-) -> Option<unsafe extern "system" fn()> {
+) -> Option<HostFunction> {
     let name = CStr::from_ptr(name);
     let address = match name.to_bytes() {
         b"vkGetInstanceProcAddr" => Some(get_instance_proc_addr as *const () as usize),
@@ -653,7 +662,7 @@ unsafe extern "system" fn get_instance_proc_addr(
         b"vkCreateAndroidSurfaceKHR" => Some(create_android_surface as *const () as usize),
         _ => host_function(instance, name).map(|host| instance_adapter(name).unwrap_or(host)),
     };
-    address.map(|address| std::mem::transmute::<usize, unsafe extern "system" fn()>(address))
+    address.map(|address| std::mem::transmute::<usize, HostFunction>(address))
 }
 
 fn instance_adapter(name: &CStr) -> Option<usize> {
@@ -663,7 +672,11 @@ fn instance_adapter(name: &CStr) -> Option<usize> {
         b"vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => get_surface_capabilities as *const (),
         b"vkGetPhysicalDeviceSurfaceCapabilities2KHR" => get_surface_capabilities2 as *const (),
         b"vkGetPhysicalDeviceSurfacePresentModesKHR" => get_surface_present_modes as *const (),
-        _ => return device_adapter(name),
+        _ => {
+            return device_adapter(name)
+                .or_else(|| vulkan_etc2::instance_adapter(name))
+                .or_else(|| vulkan_etc2::device_adapter(name))
+        }
     };
     Some(function as usize)
 }
@@ -682,12 +695,13 @@ fn device_adapter(name: &CStr) -> Option<usize> {
 unsafe extern "system" fn get_device_proc_addr(
     device: vk::Device,
     name: *const c_char,
-) -> Option<unsafe extern "system" fn()> {
+) -> Option<HostFunction> {
     let get = cached_host_call!(c"vkGetDeviceProcAddr", vk::PFN_vkGetDeviceProcAddr)?;
     let host = get(device, name)?;
-    Some(match device_adapter(CStr::from_ptr(name)) {
-        Some(adapter) => std::mem::transmute::<usize, unsafe extern "system" fn()>(adapter),
-        None => host,
+    let name = CStr::from_ptr(name);
+    Some(match device_adapter(name) {
+        Some(adapter) => std::mem::transmute::<usize, HostFunction>(adapter),
+        None => vulkan_etc2::active_device_adapter(name).unwrap_or(host),
     })
 }
 
