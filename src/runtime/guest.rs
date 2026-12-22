@@ -47,6 +47,10 @@ const SAFE_CLIENT_SETTINGS: &str = r#"{
   }
 }"#;
 
+// Roblox must not compile shaders on several threads with NVIDIA's driver
+// (vendor 4318). Nightcap ships the same setting.
+const CLIENT_SETTINGS_OVERRIDES: &str = r#"{"FStringGraphicsVulkanShaderMTDenyPattern":"4318:.*"}"#;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ConstructorPolicy {
     #[default]
@@ -70,6 +74,7 @@ const NATIVE_GL_CLASS: &str = "com/roblox/engine/jni/NativeGLInterface";
 const NATIVE_GL_PREFIX: &str = "Java_com_roblox_engine_jni_NativeGLInterface_";
 
 type NoArgument = unsafe extern "C" fn(*mut JniEnv, *mut c_void);
+type UpdateSurface = unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, *mut c_void);
 type SetBackground = unsafe extern "C" fn(*mut JniEnv, *mut c_void, u8, *mut c_void);
 
 pub struct NativeCalls {
@@ -79,6 +84,7 @@ pub struct NativeCalls {
     set_background: u64,
     pause: Option<u64>,
     destroy: Option<u64>,
+    update_surface: Option<u64>,
 }
 
 impl NativeCalls {
@@ -119,6 +125,22 @@ impl NativeCalls {
         Ok(())
     }
 
+    /// Tells Roblox the window's current size, so it rebuilds its swapchain.
+    pub fn update_surface(&self, asset_path: &str) -> Result<(), String> {
+        let Some(address) = self.update_surface else {
+            return Ok(());
+        };
+        let env = self.jni.attach_current_thread()?;
+        let surface = self.jni.singleton_object("android/view/Surface")?;
+        let platform = self.jni.platform_params(asset_path, false)?;
+        let function: UpdateSurface = unsafe { std::mem::transmute(address) };
+        unsafe { function(env, self.class, surface, platform) };
+        if self.jni.has_exception()? {
+            return Err("the surface update left a pending JNI exception".to_string());
+        }
+        Ok(())
+    }
+
     /// Android's stop sequence for the activity that hosts Roblox.
     pub fn stop_app(&self) -> Result<(), String> {
         self.call(self.pause)?;
@@ -139,12 +161,21 @@ enum Foreground {
 /// Work the startup thread hands to the main thread.
 #[derive(Default)]
 pub struct MainThread {
+    refresh_rate: Option<f32>,
     messages_allowed: AtomicBool,
     foreground: Mutex<Foreground>,
     changed: Condvar,
 }
 
 impl MainThread {
+    /// `refresh_rate` is the display's, in Hz.
+    pub fn new(refresh_rate: Option<f32>) -> Self {
+        MainThread {
+            refresh_rate,
+            ..Default::default()
+        }
+    }
+
     fn foreground(&self) -> MutexGuard<'_, Foreground> {
         self.foreground
             .lock()
@@ -465,7 +496,12 @@ impl GuestLibrary {
         #[cfg(target_os = "linux")]
         super::startup_bridges::before_app_start(self, elf)?;
         self.call_app_bridge_app_start(elf)?;
-        self.call_app_bridge_init(elf, asset_path, app_params)?;
+        let headless = main_thread.is_none();
+        self.call_app_bridge_init(elf, asset_path, app_params, headless)?;
+        #[cfg(target_os = "linux")]
+        if let Some(main_thread) = main_thread {
+            super::startup_bridges::enter_window(self, elf, main_thread.refresh_rate)?;
+        }
         let moved = main_thread.is_some_and(|main_thread| {
             main_thread.allow_messages();
             main_thread.request_foreground()
@@ -474,7 +510,7 @@ impl GuestLibrary {
             self.native_calls(elf)?
                 .set_background(false, "ASMA.start")?;
         }
-        self.call_start_app(elf, asset_path, app_params)?;
+        self.call_start_app(elf, asset_path, app_params, headless)?;
         self.call_start_lua_app(elf)?;
         self.call_send_app_ready(elf)?;
         Ok(client_settings_result)
@@ -498,6 +534,7 @@ impl GuestLibrary {
                 .ok_or_else(|| "setTaskSchedulerBackgroundMode symbol not found".to_string())?,
             pause: find("nativeAppBridgeV2PauseApp")?,
             destroy: find("nativeAppBridgeV2DestroyApp")?,
+            update_surface: find("nativeAppBridgeV2UpdateSurfaceAppWithPlatformParams")?,
         })
     }
 
@@ -537,6 +574,25 @@ impl GuestLibrary {
                 _ => return Err(format!("{symbol} has too many arguments")),
             }
         }
+        self.ensure_no_exception(symbol)
+    }
+
+    pub fn call_with_float(
+        &self,
+        elf: &ElfFile,
+        symbol: &str,
+        receiver: *mut c_void,
+        value: f32,
+    ) -> Result<(), String> {
+        let Some(address) = self.resolve_symbol(elf, symbol)? else {
+            crate::logger::warn(&format!("Roblox does not export {symbol}; skipped"));
+            return Ok(());
+        };
+        self.ensure_callable(address)?;
+        let env = self.jni.attach_current_thread()?;
+        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, f32) =
+            unsafe { std::mem::transmute(address) };
+        unsafe { function(env, receiver, value) };
         self.ensure_no_exception(symbol)
     }
 
@@ -612,7 +668,7 @@ impl GuestLibrary {
         let settings = self.jni.new_string_utf(&settings_json)?;
         let overrides = self.jni.new_string_utf(
             &std::env::var("MOCKTAIL_CLIENT_SETTINGS_OVERRIDES_JSON")
-                .unwrap_or_else(|_| "{}".to_string()),
+                .unwrap_or_else(|_| CLIENT_SETTINGS_OVERRIDES.to_string()),
         )?;
         let group = self.jni.new_string_utf(
             &std::env::var("MOCKTAIL_CLIENT_SETTINGS_GROUP")
@@ -656,6 +712,7 @@ impl GuestLibrary {
         elf: &ElfFile,
         asset_path: &str,
         app_params: &str,
+        headless: bool,
     ) -> Result<(), String> {
         let address = self
             .resolve_symbol(
@@ -677,7 +734,7 @@ impl GuestLibrary {
             &fast_flags,
             app_params,
             asset_path,
-            true,
+            headless,
         )?;
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
@@ -743,6 +800,7 @@ impl GuestLibrary {
         elf: &ElfFile,
         asset_path: &str,
         app_params: &str,
+        headless: bool,
     ) -> Result<(), String> {
         let address = self
             .resolve_symbol(
@@ -755,7 +813,9 @@ impl GuestLibrary {
             .jni
             .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
         let env = self.jni.attach_current_thread()?;
-        let params = self.jni.start_app_params(app_params, asset_path, true)?;
+        let params = self
+            .jni
+            .start_app_params(app_params, asset_path, headless)?;
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, params) };

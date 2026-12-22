@@ -44,6 +44,8 @@ use super::bionic_sysconf::bionic_sysconf_ffi;
 use super::errno::bionic_errno_ffi;
 #[cfg(unix)]
 use super::graphics_stub;
+#[cfg(target_os = "linux")]
+use super::guest_dl;
 #[cfg(unix)]
 use super::guest_images;
 #[cfg(unix)]
@@ -334,6 +336,15 @@ impl LinkerRegistry {
             "dl_iterate_phdr",
             guest_images::dl_iterate_phdr_ffi as *const () as usize,
         );
+        #[cfg(target_os = "linux")]
+        for (name, address) in [
+            ("dlopen", guest_dl::dlopen_ffi as *const () as usize),
+            ("dlsym", guest_dl::dlsym_ffi as *const () as usize),
+            ("dlclose", guest_dl::dlclose_ffi as *const () as usize),
+            ("dlerror", guest_dl::dlerror_ffi as *const () as usize),
+        ] {
+            self.register_symbol(name, address);
+        }
         #[cfg(unix)]
         {
             self.register_synthetic_symbol(
@@ -1219,6 +1230,18 @@ impl LinkerRegistry {
             return None;
         }
         host(name)
+    }
+
+    /// The registry's own name for a library it provides.
+    pub fn library_name(&self, soname: &str) -> Option<&str> {
+        self.synthetic_symbols
+            .get_key_value(soname)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// A symbol only if this library itself exports it.
+    pub fn library_symbol(&self, soname: &str, name: &str) -> Option<usize> {
+        self.synthetic_symbols.get(soname)?.get(name).copied()
     }
 
     pub fn register_symbol(&mut self, name: &str, address: usize) {

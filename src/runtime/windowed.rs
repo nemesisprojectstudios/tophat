@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use crate::elfid::ElfFile;
 use crate::logger::{info, warn};
 
+use super::display_size::{self, DisplaySize};
 use super::guest::{GuestLibrary, MainThread, NativeCalls};
+use super::vulkan;
 use super::window::GameWindow;
 
 // Roblox posts main-thread work without any signal to wait for, so it has to be
@@ -20,6 +22,40 @@ const TIMER_SLACK_NANOS: libc::c_ulong = 10_000;
 const EVENT_INTERVAL: Duration = Duration::from_millis(4);
 const STARTUP_STACK: usize = 64 * 1024 * 1024;
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+// Rebuilding the swapchain for every step of a drag would stutter.
+const RESIZE_SETTLE: Duration = Duration::from_millis(100);
+
+/// Reports a size once it differs from the last one and stopped changing.
+struct SettledSize {
+    reported: DisplaySize,
+    seen: DisplaySize,
+    since: Option<Instant>,
+}
+
+impl SettledSize {
+    fn new(size: DisplaySize) -> Self {
+        SettledSize {
+            reported: size,
+            seen: size,
+            since: None,
+        }
+    }
+
+    fn changed(&mut self, size: DisplaySize, now: Instant) -> bool {
+        if size != self.seen {
+            self.seen = size;
+            self.since = Some(now);
+        }
+        let settled = self
+            .since
+            .is_some_and(|since| now.duration_since(since) >= RESIZE_SETTLE);
+        if !settled {
+            return false;
+        }
+        self.since = None;
+        std::mem::replace(&mut self.reported, size) != size
+    }
+}
 
 pub struct Session<'a> {
     pub elf: &'a ElfFile,
@@ -57,7 +93,8 @@ pub fn run(
     ));
     let calls = guest.native_calls(session.elf)?;
     let env = calls.attach()?;
-    let main_thread = MainThread::default();
+    let main_thread = MainThread::new(window.refresh_rate());
+    let started_size = display_size::window_size();
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS) };
 
     let mut events_ready = true;
@@ -96,7 +133,14 @@ pub fn run(
     })?;
     info("Roblox startup finished; close the window to quit");
 
-    while turn(window)? {}
+    let mut resizes = SettledSize::new(started_size);
+    while turn(window)? {
+        if resizes.changed(display_size::window_size(), Instant::now()) {
+            calls.update_surface(session.asset_path)?;
+        }
+    }
+    let (frames, rate) = vulkan::frame_statistics();
+    info(&format!("Rendered {frames} frame(s), {rate:.1} per second"));
     info("Window closed; stopping Roblox");
     stop(&calls, session.exit)?;
     window.hide();
@@ -110,4 +154,27 @@ fn stop(calls: &NativeCalls, exit: fn(Result<(), String>) -> !) -> Result<(), St
         exit(Ok(()))
     });
     calls.stop_app()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resize_is_reported_once_after_it_settles() {
+        let size = |width| DisplaySize { width, height: 720 };
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut resizes = SettledSize::new(size(1280));
+        assert!(!resizes.changed(size(1280), at(0)));
+        assert!(!resizes.changed(size(1300), at(10)));
+        assert!(!resizes.changed(size(1400), at(90)));
+        assert!(!resizes.changed(size(1400), at(150)));
+        assert!(resizes.changed(size(1400), at(190)));
+        assert!(!resizes.changed(size(1400), at(400)));
+        // Back to the reported size before it settled: nothing to do.
+        assert!(!resizes.changed(size(1500), at(410)));
+        assert!(!resizes.changed(size(1400), at(420)));
+        assert!(!resizes.changed(size(1400), at(600)));
+    }
 }

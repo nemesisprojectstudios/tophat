@@ -47,7 +47,8 @@ dependency tree:
 | libcurl (URL parsing) | in-house strict parsers (`src/provider.rs`, `src/runtime/launch_uri.rs`); the `url` crate is used where normalization is acceptable |
 | nlohmann/json | `serde_json` |
 | Bionic runtime adapters | Rust C ABI shims in `src/runtime/`; only the system C ABI is delegated to the host libc |
-| EGL/GLES/Vulkan/OpenSL ES | fail-closed Rust stubs until a real backend is composed; no native graphics/audio dependency |
+| Vulkan loader adapter | `src/runtime/vulkan.rs`, using `ash` for its types; the host `libvulkan.so.1` is opened at run time |
+| EGL/GLES/OpenSL ES | fail-closed Rust stubs until a real backend is composed; no native graphics/audio dependency |
 
 All crates are pure Rust (flate2 uses the `rust_backend` miniz_oxide
 backend). No third-party C library is linked into the launcher. The runtime

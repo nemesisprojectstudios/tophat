@@ -1,0 +1,835 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Android's Vulkan loader on top of the host's, ported from Nightcap's
+//! bionic_vulkan_loader_adapter.cc and android_vulkan_wsi_adapter.cc.
+//!
+//! Only calls that differ between Android and Linux are wrapped: extension
+//! names, the window surface, and the results and sizes a swapchain reports.
+//! Everything else is the driver's own function, so drawing costs nothing extra.
+
+use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use ash::vk;
+use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+
+use super::display_size;
+use crate::logger::{info, warn};
+
+const ANDROID_SURFACE: &CStr = c"VK_KHR_android_surface";
+const ANDROID_SURFACE_VERSION: u32 = 6;
+
+#[derive(Clone, Copy)]
+enum Window {
+    Wayland { display: usize, surface: usize },
+    Xlib { display: usize, window: u64 },
+}
+
+impl Window {
+    fn extension(self) -> &'static CStr {
+        match self {
+            Window::Wayland { .. } => c"VK_KHR_wayland_surface",
+            Window::Xlib { .. } => c"VK_KHR_xlib_surface",
+        }
+    }
+}
+
+const WINDOW_EXTENSIONS: [&CStr; 3] = [
+    c"VK_KHR_wayland_surface",
+    c"VK_KHR_xlib_surface",
+    c"VK_KHR_xcb_surface",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pacing {
+    Vsync,
+    Unthrottled,
+}
+
+impl Pacing {
+    /// Nightcap's rule: `vsync` decides, and `auto` follows the frame limit.
+    pub fn from_config(vsync: Option<&str>, frame_rate_limit: Option<&str>) -> Pacing {
+        match vsync {
+            Some("on" | "true" | "1") => Pacing::Vsync,
+            Some("off" | "false" | "0") => Pacing::Unthrottled,
+            _ if frame_rate_limit == Some("unlimited") => Pacing::Unthrottled,
+            _ => Pacing::Vsync,
+        }
+    }
+
+    /// The best mode the driver has. MAILBOX shows the newest frame at each
+    /// refresh, where FIFO would make a late frame wait for another one.
+    fn choose(self, supported: &[vk::PresentModeKHR]) -> Option<vk::PresentModeKHR> {
+        use vk::PresentModeKHR as Mode;
+        let preferred = match self {
+            Pacing::Vsync => [Mode::MAILBOX, Mode::FIFO_RELAXED, Mode::FIFO],
+            Pacing::Unthrottled => [Mode::IMMEDIATE, Mode::MAILBOX, Mode::FIFO],
+        };
+        preferred.into_iter().find(|mode| supported.contains(mode))
+    }
+
+    /// Enough images that neither the GPU nor the display waits for the other.
+    fn image_count(self, requested: u32, capabilities: &vk::SurfaceCapabilitiesKHR) -> u32 {
+        let wanted = match self {
+            Pacing::Vsync => 4,
+            Pacing::Unthrottled => 5,
+        };
+        let count = requested.max(wanted).max(capabilities.min_image_count + 2);
+        match capabilities.max_image_count {
+            0 => count,
+            maximum => count.min(maximum),
+        }
+    }
+}
+
+struct Host {
+    library: usize,
+    get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+}
+
+struct Target {
+    window: Window,
+    pacing: Pacing,
+}
+
+static TARGET: Mutex<Option<Target>> = Mutex::new(None);
+// Roblox renders with one instance at a time. The loader's instance-level
+// functions work for every device of it, so no per-device lookup is needed.
+static INSTANCE: AtomicUsize = AtomicUsize::new(0);
+static PHYSICAL_DEVICE: AtomicUsize = AtomicUsize::new(0);
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+static FIRST_FRAME: OnceLock<Instant> = OnceLock::new();
+// Holding this while a placeholder is drawn keeps it from landing on a surface
+// that already belongs to Vulkan, which Wayland treats as a fatal error.
+static SURFACE_OWNED: Mutex<bool> = Mutex::new(false);
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn host() -> Option<&'static Host> {
+    static HOST: OnceLock<Option<Host>> = OnceLock::new();
+    HOST.get_or_init(|| unsafe {
+        let library = libc::dlopen(c"libvulkan.so.1".as_ptr(), libc::RTLD_NOW);
+        if library.is_null() {
+            return None;
+        }
+        let address = libc::dlsym(library, c"vkGetInstanceProcAddr".as_ptr());
+        if address.is_null() {
+            return None;
+        }
+        Some(Host {
+            library: library as usize,
+            get_instance_proc_addr: std::mem::transmute::<*mut c_void, vk::PFN_vkGetInstanceProcAddr>(
+                address,
+            ),
+        })
+    })
+    .as_ref()
+}
+
+unsafe fn host_function(instance: vk::Instance, name: &CStr) -> Option<usize> {
+    let function = (host()?.get_instance_proc_addr)(instance, name.as_ptr())?;
+    Some(function as usize)
+}
+
+/// Looks up a host function once per call site type. `$type` must be the
+/// Vulkan prototype of `$name`.
+macro_rules! host_call {
+    ($instance:expr, $name:literal, $type:ty) => {
+        host_function($instance, $name).map(|address| std::mem::transmute::<usize, $type>(address))
+    };
+}
+
+fn instance() -> vk::Instance {
+    vk::Handle::from_raw(INSTANCE.load(Ordering::Acquire) as u64)
+}
+
+/// Chooses the window Roblox renders to. Fails when Vulkan cannot be used.
+pub fn attach(window: &winit::window::Window, pacing: Pacing) -> Result<(), String> {
+    if host().is_none() {
+        return Err("cannot load libvulkan.so.1; install your GPU's Vulkan driver".to_string());
+    }
+    let display = window
+        .display_handle()
+        .map_err(|error| format!("the display is unavailable: {error}"))?;
+    let handle = window
+        .window_handle()
+        .map_err(|error| format!("the window is unavailable: {error}"))?;
+    let window = match (display.as_raw(), handle.as_raw()) {
+        (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) => Window::Wayland {
+            display: display.display.as_ptr() as usize,
+            surface: window.surface.as_ptr() as usize,
+        },
+        (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(window)) => Window::Xlib {
+            display: display
+                .display
+                .map_or(0, |display| display.as_ptr() as usize),
+            window: window.window,
+        },
+        _ => return Err("this display system has no Vulkan support".to_string()),
+    };
+    *lock(&TARGET) = Some(Target { window, pacing });
+    Ok(())
+}
+
+pub fn is_available() -> bool {
+    host().is_some() && lock(&TARGET).is_some()
+}
+
+/// Runs `draw` unless Roblox already renders to the window.
+pub fn draw_placeholder(draw: impl FnOnce()) -> bool {
+    let owned = lock(&SURFACE_OWNED);
+    if !*owned {
+        draw();
+    }
+    !*owned
+}
+
+/// Frames presented so far, and the average rate since the first one.
+pub fn frame_statistics() -> (u64, f64) {
+    let frames = FRAMES.load(Ordering::Relaxed);
+    let elapsed = FIRST_FRAME
+        .get()
+        .map_or(0.0, |first| first.elapsed().as_secs_f64());
+    let rate = if elapsed > 0.0 {
+        frames.saturating_sub(1) as f64 / elapsed
+    } else {
+        0.0
+    };
+    (frames, rate)
+}
+
+/// Copies a list the way Vulkan's two-call enumeration expects.
+unsafe fn write_list<T: Copy>(values: &[T], count: *mut u32, output: *mut T) -> vk::Result {
+    if output.is_null() {
+        *count = values.len() as u32;
+        return vk::Result::SUCCESS;
+    }
+    let copied = values.len().min(*count as usize);
+    std::ptr::copy_nonoverlapping(values.as_ptr(), output, copied);
+    *count = copied as u32;
+    if copied < values.len() {
+        vk::Result::INCOMPLETE
+    } else {
+        vk::Result::SUCCESS
+    }
+}
+
+unsafe fn read_list<T: Clone + Default>(
+    mut call: impl FnMut(*mut u32, *mut T) -> vk::Result,
+) -> Result<Vec<T>, vk::Result> {
+    let mut count = 0;
+    call(&mut count, std::ptr::null_mut()).result()?;
+    let mut values = vec![T::default(); count as usize];
+    match call(&mut count, values.as_mut_ptr()) {
+        vk::Result::SUCCESS | vk::Result::INCOMPLETE => {
+            values.truncate(count as usize);
+            Ok(values)
+        }
+        error => Err(error),
+    }
+}
+
+/// Replaces the desktop window extensions with Android's.
+fn android_extensions(host: Vec<vk::ExtensionProperties>) -> Vec<vk::ExtensionProperties> {
+    let mut visible: Vec<_> = host
+        .into_iter()
+        .filter(|extension| {
+            extension
+                .extension_name_as_c_str()
+                .is_ok_and(|name| !WINDOW_EXTENSIONS.contains(&name) && name != ANDROID_SURFACE)
+        })
+        .collect();
+    let mut android = vk::ExtensionProperties {
+        spec_version: ANDROID_SURFACE_VERSION,
+        ..Default::default()
+    };
+    for (target, byte) in android
+        .extension_name
+        .iter_mut()
+        .zip(ANDROID_SURFACE.to_bytes())
+    {
+        *target = *byte as c_char;
+    }
+    visible.push(android);
+    visible
+}
+
+unsafe extern "system" fn enumerate_instance_extensions(
+    layer: *const c_char,
+    count: *mut u32,
+    output: *mut vk::ExtensionProperties,
+) -> vk::Result {
+    let Some(enumerate) = host_call!(
+        vk::Instance::null(),
+        c"vkEnumerateInstanceExtensionProperties",
+        vk::PFN_vkEnumerateInstanceExtensionProperties
+    ) else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    if !layer.is_null() {
+        return enumerate(layer, count, output);
+    }
+    match read_list(|count, output| enumerate(layer, count, output)) {
+        Ok(extensions) => write_list(&android_extensions(extensions), count, output),
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn create_instance(
+    create_info: *const vk::InstanceCreateInfo,
+    allocator: *const vk::AllocationCallbacks,
+    output: *mut vk::Instance,
+) -> vk::Result {
+    let window = lock(&TARGET).as_ref().map(|target| target.window);
+    let (Some(window), Some(create)) = (
+        window,
+        host_call!(
+            vk::Instance::null(),
+            c"vkCreateInstance",
+            vk::PFN_vkCreateInstance
+        ),
+    ) else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    let mut create_info = *create_info;
+    let names: Vec<*const c_char> = if create_info.enabled_extension_count == 0 {
+        Vec::new()
+    } else {
+        std::slice::from_raw_parts(
+            create_info.pp_enabled_extension_names,
+            create_info.enabled_extension_count as usize,
+        )
+        .iter()
+        .map(|name| {
+            if CStr::from_ptr(*name) == ANDROID_SURFACE {
+                window.extension().as_ptr()
+            } else {
+                *name
+            }
+        })
+        .collect()
+    };
+    create_info.pp_enabled_extension_names = names.as_ptr();
+    let result = create(&create_info, allocator, output);
+    if result == vk::Result::SUCCESS {
+        INSTANCE.store(vk::Handle::as_raw(*output) as usize, Ordering::Release);
+        // NVIDIA's driver crashes if it is unloaded while its threads exit.
+        libc::dlopen(
+            c"libGLX_nvidia.so.0".as_ptr(),
+            libc::RTLD_NOW | libc::RTLD_NOLOAD | libc::RTLD_NODELETE,
+        );
+    } else {
+        warn(&format!("Vulkan instance creation failed: {result:?}"));
+    }
+    result
+}
+
+unsafe extern "system" fn create_device(
+    physical_device: vk::PhysicalDevice,
+    create_info: *const vk::DeviceCreateInfo,
+    allocator: *const vk::AllocationCallbacks,
+    output: *mut vk::Device,
+) -> vk::Result {
+    let Some(create) = host_call!(instance(), c"vkCreateDevice", vk::PFN_vkCreateDevice) else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    let result = create(physical_device, create_info, allocator, output);
+    PHYSICAL_DEVICE.store(
+        vk::Handle::as_raw(physical_device) as usize,
+        Ordering::Release,
+    );
+    if let Some(describe) = host_call!(
+        instance(),
+        c"vkGetPhysicalDeviceProperties",
+        vk::PFN_vkGetPhysicalDeviceProperties
+    ) {
+        let mut properties = vk::PhysicalDeviceProperties::default();
+        describe(physical_device, &mut properties);
+        let mut features = vk::PhysicalDeviceFeatures::default();
+        if let Some(query) = host_call!(
+            instance(),
+            c"vkGetPhysicalDeviceFeatures",
+            vk::PFN_vkGetPhysicalDeviceFeatures
+        ) {
+            query(physical_device, &mut features);
+        }
+        info(&format!(
+            "Vulkan device: {} (Vulkan {}.{}, ETC2 textures: {}), result {result:?}",
+            properties
+                .device_name_as_c_str()
+                .unwrap_or_default()
+                .to_string_lossy(),
+            vk::api_version_major(properties.api_version),
+            vk::api_version_minor(properties.api_version),
+            features.texture_compression_etc2 == vk::TRUE,
+        ));
+    }
+    result
+}
+
+unsafe extern "system" fn create_android_surface(
+    instance: vk::Instance,
+    _create_info: *const c_void,
+    allocator: *const vk::AllocationCallbacks,
+    output: *mut vk::SurfaceKHR,
+) -> vk::Result {
+    let Some(window) = lock(&TARGET).as_ref().map(|target| target.window) else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    *lock(&SURFACE_OWNED) = true;
+    let result = match window {
+        Window::Wayland { display, surface } => host_call!(
+            instance,
+            c"vkCreateWaylandSurfaceKHR",
+            vk::PFN_vkCreateWaylandSurfaceKHR
+        )
+        .map(|create| {
+            let create_info = vk::WaylandSurfaceCreateInfoKHR {
+                display: display as *mut _,
+                surface: surface as *mut _,
+                ..Default::default()
+            };
+            create(instance, &create_info, allocator, output)
+        }),
+        Window::Xlib { display, window } => host_call!(
+            instance,
+            c"vkCreateXlibSurfaceKHR",
+            vk::PFN_vkCreateXlibSurfaceKHR
+        )
+        .map(|create| {
+            let create_info = vk::XlibSurfaceCreateInfoKHR {
+                dpy: display as *mut _,
+                window: window as _,
+                ..Default::default()
+            };
+            create(instance, &create_info, allocator, output)
+        }),
+    }
+    .unwrap_or(vk::Result::ERROR_EXTENSION_NOT_PRESENT);
+    info(&format!("Vulkan surface: {result:?}"));
+    result
+}
+
+/// Wayland leaves the size to the client; Android always reports one.
+fn with_window_extent(
+    mut capabilities: vk::SurfaceCapabilitiesKHR,
+    window: display_size::DisplaySize,
+) -> vk::SurfaceCapabilitiesKHR {
+    if capabilities.current_extent.width == u32::MAX {
+        let (minimum, maximum) = (capabilities.min_image_extent, capabilities.max_image_extent);
+        capabilities.current_extent = vk::Extent2D {
+            width: (window.width as u32).clamp(minimum.width, maximum.width),
+            height: (window.height as u32).clamp(minimum.height, maximum.height),
+        };
+    }
+    capabilities
+}
+
+unsafe fn surface_capabilities(
+    physical_device: vk::PhysicalDevice,
+    surface: vk::SurfaceKHR,
+) -> Result<vk::SurfaceCapabilitiesKHR, vk::Result> {
+    let query = host_call!(
+        instance(),
+        c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+        vk::PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR
+    )
+    .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+    let mut capabilities = vk::SurfaceCapabilitiesKHR::default();
+    query(physical_device, surface, &mut capabilities).result()?;
+    Ok(with_window_extent(
+        capabilities,
+        display_size::window_size(),
+    ))
+}
+
+unsafe extern "system" fn get_surface_capabilities(
+    physical_device: vk::PhysicalDevice,
+    surface: vk::SurfaceKHR,
+    output: *mut vk::SurfaceCapabilitiesKHR,
+) -> vk::Result {
+    match surface_capabilities(physical_device, surface) {
+        Ok(capabilities) => {
+            *output = capabilities;
+            vk::Result::SUCCESS
+        }
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn get_surface_capabilities2(
+    physical_device: vk::PhysicalDevice,
+    surface_info: *const vk::PhysicalDeviceSurfaceInfo2KHR,
+    output: *mut vk::SurfaceCapabilities2KHR,
+) -> vk::Result {
+    let Some(query) = host_call!(
+        instance(),
+        c"vkGetPhysicalDeviceSurfaceCapabilities2KHR",
+        vk::PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR
+    ) else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    let result = query(physical_device, surface_info, output);
+    if result == vk::Result::SUCCESS {
+        (*output).surface_capabilities =
+            with_window_extent((*output).surface_capabilities, display_size::window_size());
+    }
+    result
+}
+
+unsafe fn supported_modes(
+    physical_device: vk::PhysicalDevice,
+    surface: vk::SurfaceKHR,
+) -> Result<Vec<vk::PresentModeKHR>, vk::Result> {
+    let query = host_call!(
+        instance(),
+        c"vkGetPhysicalDeviceSurfacePresentModesKHR",
+        vk::PFN_vkGetPhysicalDeviceSurfacePresentModesKHR
+    )
+    .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+    read_list(|count, output| query(physical_device, surface, count, output))
+}
+
+fn pacing() -> Pacing {
+    lock(&TARGET)
+        .as_ref()
+        .map_or(Pacing::Vsync, |target| target.pacing)
+}
+
+unsafe extern "system" fn get_surface_present_modes(
+    physical_device: vk::PhysicalDevice,
+    surface: vk::SurfaceKHR,
+    count: *mut u32,
+    output: *mut vk::PresentModeKHR,
+) -> vk::Result {
+    match supported_modes(physical_device, surface) {
+        Ok(modes) => match pacing().choose(&modes) {
+            Some(mode) => write_list(&[mode], count, output),
+            None => write_list(&modes, count, output),
+        },
+        Err(error) => error,
+    }
+}
+
+unsafe extern "system" fn create_swapchain(
+    device: vk::Device,
+    create_info: *const vk::SwapchainCreateInfoKHR,
+    allocator: *const vk::AllocationCallbacks,
+    output: *mut vk::SwapchainKHR,
+) -> vk::Result {
+    let Some(create) = host_call!(
+        instance(),
+        c"vkCreateSwapchainKHR",
+        vk::PFN_vkCreateSwapchainKHR
+    ) else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    let requested = &*create_info;
+    let mut chosen = *requested;
+    let physical_device: vk::PhysicalDevice =
+        vk::Handle::from_raw(PHYSICAL_DEVICE.load(Ordering::Acquire) as u64);
+    let pacing = pacing();
+    if let Ok(capabilities) = surface_capabilities(physical_device, requested.surface) {
+        chosen.min_image_count = pacing.image_count(requested.min_image_count, &capabilities);
+    }
+    if let Some(mode) = supported_modes(physical_device, requested.surface)
+        .ok()
+        .and_then(|modes| pacing.choose(&modes))
+    {
+        chosen.present_mode = mode;
+    }
+    let mut result = create(device, &chosen, allocator, output);
+    if result != vk::Result::SUCCESS {
+        warn(&format!(
+            "Swapchain with {:?} failed: {result:?}; retrying as Roblox asked",
+            chosen.present_mode
+        ));
+        chosen = *requested;
+        // The failed attempt already retired it.
+        chosen.old_swapchain = vk::SwapchainKHR::null();
+        result = create(device, &chosen, allocator, output);
+    }
+    info(&format!(
+        "Swapchain: {}x{}, {:?}, {:?}, {} images, {result:?}",
+        chosen.image_extent.width,
+        chosen.image_extent.height,
+        chosen.image_format,
+        chosen.present_mode,
+        chosen.min_image_count
+    ));
+    result
+}
+
+/// Roblox treats a suboptimal swapchain as fatal, but its images still work.
+fn usable(result: vk::Result) -> vk::Result {
+    if result == vk::Result::SUBOPTIMAL_KHR {
+        vk::Result::SUCCESS
+    } else {
+        result
+    }
+}
+
+/// Caches a hot function per process; Roblox calls these every frame.
+macro_rules! cached_host_call {
+    ($name:literal, $type:ty) => {{
+        static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+        static FOR_INSTANCE: AtomicUsize = AtomicUsize::new(0);
+        let current = INSTANCE.load(Ordering::Acquire);
+        let mut address = ADDRESS.load(Ordering::Acquire);
+        if address == 0 || FOR_INSTANCE.load(Ordering::Acquire) != current {
+            address = host_function(instance(), $name).unwrap_or(0);
+            ADDRESS.store(address, Ordering::Release);
+            FOR_INSTANCE.store(current, Ordering::Release);
+        }
+        (address != 0).then(|| std::mem::transmute::<usize, $type>(address))
+    }};
+}
+
+unsafe extern "system" fn acquire_next_image(
+    device: vk::Device,
+    swapchain: vk::SwapchainKHR,
+    timeout: u64,
+    semaphore: vk::Semaphore,
+    fence: vk::Fence,
+    index: *mut u32,
+) -> vk::Result {
+    match cached_host_call!(c"vkAcquireNextImageKHR", vk::PFN_vkAcquireNextImageKHR) {
+        Some(acquire) => usable(acquire(device, swapchain, timeout, semaphore, fence, index)),
+        None => vk::Result::ERROR_INITIALIZATION_FAILED,
+    }
+}
+
+unsafe extern "system" fn acquire_next_image2(
+    device: vk::Device,
+    acquire_info: *const vk::AcquireNextImageInfoKHR,
+    index: *mut u32,
+) -> vk::Result {
+    match cached_host_call!(c"vkAcquireNextImage2KHR", vk::PFN_vkAcquireNextImage2KHR) {
+        Some(acquire) => usable(acquire(device, acquire_info, index)),
+        None => vk::Result::ERROR_INITIALIZATION_FAILED,
+    }
+}
+
+unsafe extern "system" fn queue_present(
+    queue: vk::Queue,
+    present_info: *const vk::PresentInfoKHR,
+) -> vk::Result {
+    let Some(present) = cached_host_call!(c"vkQueuePresentKHR", vk::PFN_vkQueuePresentKHR) else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    let result = usable(present(queue, present_info));
+    if !(*present_info).p_results.is_null() {
+        for index in 0..(*present_info).swapchain_count as usize {
+            let result = (*present_info).p_results.add(index);
+            *result = usable(*result);
+        }
+    }
+    if result == vk::Result::SUCCESS && FRAMES.fetch_add(1, Ordering::Relaxed) == 0 {
+        FIRST_FRAME.get_or_init(Instant::now);
+        info("First frame presented");
+    }
+    result
+}
+
+unsafe extern "system" fn get_instance_proc_addr(
+    instance: vk::Instance,
+    name: *const c_char,
+) -> Option<unsafe extern "system" fn()> {
+    let name = CStr::from_ptr(name);
+    let address = match name.to_bytes() {
+        b"vkGetInstanceProcAddr" => Some(get_instance_proc_addr as *const () as usize),
+        b"vkCreateInstance" => Some(create_instance as *const () as usize),
+        b"vkEnumerateInstanceExtensionProperties" => {
+            Some(enumerate_instance_extensions as *const () as usize)
+        }
+        _ if instance == vk::Instance::null() => host_function(instance, name),
+        b"vkCreateAndroidSurfaceKHR" => Some(create_android_surface as *const () as usize),
+        _ => host_function(instance, name).map(|host| instance_adapter(name).unwrap_or(host)),
+    };
+    address.map(|address| std::mem::transmute::<usize, unsafe extern "system" fn()>(address))
+}
+
+fn instance_adapter(name: &CStr) -> Option<usize> {
+    let function = match name.to_bytes() {
+        b"vkGetDeviceProcAddr" => get_device_proc_addr as *const (),
+        b"vkCreateDevice" => create_device as *const (),
+        b"vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => get_surface_capabilities as *const (),
+        b"vkGetPhysicalDeviceSurfaceCapabilities2KHR" => get_surface_capabilities2 as *const (),
+        b"vkGetPhysicalDeviceSurfacePresentModesKHR" => get_surface_present_modes as *const (),
+        _ => return device_adapter(name),
+    };
+    Some(function as usize)
+}
+
+fn device_adapter(name: &CStr) -> Option<usize> {
+    let function = match name.to_bytes() {
+        b"vkCreateSwapchainKHR" => create_swapchain as *const (),
+        b"vkAcquireNextImageKHR" => acquire_next_image as *const (),
+        b"vkAcquireNextImage2KHR" => acquire_next_image2 as *const (),
+        b"vkQueuePresentKHR" => queue_present as *const (),
+        _ => return None,
+    };
+    Some(function as usize)
+}
+
+unsafe extern "system" fn get_device_proc_addr(
+    device: vk::Device,
+    name: *const c_char,
+) -> Option<unsafe extern "system" fn()> {
+    let get = cached_host_call!(c"vkGetDeviceProcAddr", vk::PFN_vkGetDeviceProcAddr)?;
+    let host = get(device, name)?;
+    Some(match device_adapter(CStr::from_ptr(name)) {
+        Some(adapter) => std::mem::transmute::<usize, unsafe extern "system" fn()>(adapter),
+        None => host,
+    })
+}
+
+/// A symbol of Android's libvulkan.so, for `dlsym`.
+pub fn exported_symbol(name: &str) -> Option<usize> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let global = match name.to_bytes() {
+        b"vkGetInstanceProcAddr" => get_instance_proc_addr as *const () as usize,
+        b"vkCreateInstance" => create_instance as *const () as usize,
+        b"vkEnumerateInstanceExtensionProperties" => {
+            enumerate_instance_extensions as *const () as usize
+        }
+        b"vkCreateAndroidSurfaceKHR" => create_android_surface as *const () as usize,
+        _ => 0,
+    };
+    if global != 0 {
+        return Some(global);
+    }
+    instance_adapter(&name).or_else(|| {
+        let address = unsafe { libc::dlsym(host()?.library as *mut c_void, name.as_ptr()) };
+        (!address.is_null()).then_some(address as usize)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extension(name: &CStr) -> vk::ExtensionProperties {
+        let mut extension = vk::ExtensionProperties::default();
+        for (target, byte) in extension.extension_name.iter_mut().zip(name.to_bytes()) {
+            *target = *byte as c_char;
+        }
+        extension
+    }
+
+    #[test]
+    fn roblox_sees_android_surfaces_instead_of_desktop_ones() {
+        let visible = android_extensions(
+            [
+                c"VK_KHR_surface",
+                c"VK_KHR_wayland_surface",
+                c"VK_KHR_xcb_surface",
+                c"VK_KHR_xlib_surface",
+                c"VK_EXT_debug_utils",
+            ]
+            .map(extension)
+            .to_vec(),
+        );
+        let names: Vec<_> = visible
+            .iter()
+            .map(|extension| extension.extension_name_as_c_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [c"VK_KHR_surface", c"VK_EXT_debug_utils", ANDROID_SURFACE]
+        );
+    }
+
+    #[test]
+    fn lists_follow_the_two_call_protocol() {
+        unsafe {
+            let mut count = 0;
+            assert_eq!(
+                write_list(&[1, 2, 3], &mut count, std::ptr::null_mut()),
+                vk::Result::SUCCESS
+            );
+            assert_eq!(count, 3);
+            let mut output = [0; 3];
+            count = 2;
+            assert_eq!(
+                write_list(&[1, 2, 3], &mut count, output.as_mut_ptr()),
+                vk::Result::INCOMPLETE
+            );
+            assert_eq!((count, output), (2, [1, 2, 0]));
+        }
+    }
+
+    #[test]
+    fn pacing_follows_the_config_and_the_driver() {
+        use vk::PresentModeKHR as Mode;
+        assert_eq!(Pacing::from_config(Some("auto"), None), Pacing::Vsync);
+        assert_eq!(
+            Pacing::from_config(Some("auto"), Some("unlimited")),
+            Pacing::Unthrottled
+        );
+        assert_eq!(
+            Pacing::from_config(Some("on"), Some("unlimited")),
+            Pacing::Vsync
+        );
+        assert_eq!(Pacing::from_config(Some("off"), None), Pacing::Unthrottled);
+        let all = [Mode::FIFO, Mode::MAILBOX, Mode::IMMEDIATE];
+        assert_eq!(Pacing::Vsync.choose(&all), Some(Mode::MAILBOX));
+        assert_eq!(Pacing::Unthrottled.choose(&all), Some(Mode::IMMEDIATE));
+        assert_eq!(Pacing::Vsync.choose(&[Mode::FIFO]), Some(Mode::FIFO));
+
+        let mut capabilities = vk::SurfaceCapabilitiesKHR {
+            min_image_count: 3,
+            ..Default::default()
+        };
+        assert_eq!(Pacing::Vsync.image_count(2, &capabilities), 5);
+        capabilities.max_image_count = 4;
+        assert_eq!(Pacing::Unthrottled.image_count(2, &capabilities), 4);
+    }
+
+    #[test]
+    fn only_an_undefined_extent_is_replaced_by_the_window() {
+        let window = display_size::DisplaySize {
+            width: 1280,
+            height: 720,
+        };
+        let mut capabilities = vk::SurfaceCapabilitiesKHR {
+            current_extent: vk::Extent2D {
+                width: u32::MAX,
+                height: u32::MAX,
+            },
+            min_image_extent: vk::Extent2D {
+                width: 1,
+                height: 1,
+            },
+            max_image_extent: vk::Extent2D {
+                width: 1000,
+                height: 1000,
+            },
+            ..Default::default()
+        };
+        let extent = with_window_extent(capabilities, window).current_extent;
+        assert_eq!((extent.width, extent.height), (1000, 720));
+        capabilities.current_extent = vk::Extent2D {
+            width: 640,
+            height: 480,
+        };
+        let extent = with_window_extent(capabilities, window).current_extent;
+        assert_eq!((extent.width, extent.height), (640, 480));
+    }
+
+    #[test]
+    fn suboptimal_images_stay_usable() {
+        assert_eq!(usable(vk::Result::SUBOPTIMAL_KHR), vk::Result::SUCCESS);
+        assert_eq!(
+            usable(vk::Result::ERROR_OUT_OF_DATE_KHR),
+            vk::Result::ERROR_OUT_OF_DATE_KHR
+        );
+    }
+}

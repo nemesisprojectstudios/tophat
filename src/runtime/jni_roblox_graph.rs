@@ -452,7 +452,7 @@ pub fn ensure_device_params(vm: &mut Vm) -> Result<JObjectHandle, String> {
     Ok(params)
 }
 
-fn ensure_platform_params(
+pub fn ensure_platform_params(
     vm: &mut Vm,
     asset_path: &str,
     headless: bool,
@@ -484,8 +484,8 @@ fn ensure_platform_params(
     set_platform!("dpiScale", FieldValue::Float(1.0));
     set_platform!("headless", FieldValue::Boolean(headless));
     set_platform!("isHeadless", FieldValue::Boolean(headless));
-    set_platform!("isKeyboardDevice", FieldValue::Boolean(false));
-    set_platform!("isMouseDevice", FieldValue::Boolean(false));
+    set_platform!("isKeyboardDevice", FieldValue::Boolean(!headless));
+    set_platform!("isMouseDevice", FieldValue::Boolean(!headless));
     set_platform!("isTouchDevice", FieldValue::Boolean(false));
     set_platform!("isLuaHomePageEnabled", FieldValue::Boolean(true));
     set_platform!("isLuaGamesPageEnabled", FieldValue::Boolean(true));

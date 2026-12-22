@@ -1,6 +1,6 @@
 # Tophat pickup
 
-Checkpoint: guest thread, lock and exit fixes on top of `dc57917`.
+Checkpoint: Vulkan presentation, not yet tested with the real payload.
 
 ## Owner decisions
 
@@ -27,10 +27,13 @@ Checkpoint: guest thread, lock and exit fixes on top of `dc57917`.
 12. `src/runtime/android_assets.rs` serves `AAssetManager` from the payload, with `TOPHAT_ASSET_OVERLAY_DIR` on top. Before, every open failed.
 13. App-bridge and data-model notifications reach their listeners and are logged by type and size only, because payloads can hold account data.
 14. `tophat launch` opens a window (`src/runtime/window.rs`, winit: Wayland and X11) unless `runtime.headless` is true. Roblox's constructors and `JNI_OnLoad` run on the main thread and the rest of startup on its own thread, while the main thread serves the window, the task-scheduler foreground call and `nativeCallMessagesFromMainThread` (`src/runtime/windowed.rs`). Closing the window or Ctrl+C runs pause, background and destroy, limited to 5 seconds.
+15. `src/runtime/guest_dl.rs` answers Roblox's `dlopen`, `dlsym`, `dlclose` and `dlerror` from the shim registry. Before, they reached glibc, so Roblox could have loaded host libraries with a different ABI. Unknown libraries fail and are logged.
+16. `src/runtime/vulkan.rs` is Android's `libvulkan.so` on top of the host loader. It swaps the surface extension names, creates the surface from the winit window, fills in Wayland's undefined extent, chooses the present mode and image count from `graphics.vsync` and `graphics.frame_rate_limit`, and accepts suboptimal swapchains. Every other call is the driver's own function.
+17. With a window, Roblox starts with windowed parameters, `setActive`, `nativeOnFragmentStart` and the display refresh rate. A resize that has settled for 100 ms is sent through `nativeAppBridgeV2UpdateSurfaceAppWithPlatformParams`. Shader compilation on several threads is disabled for NVIDIA, as in Nightcap.
 
 ## Validation of this change
 
-- 245 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
+- 253 unit tests pass in debug and optimized builds, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -44,20 +47,24 @@ Checkpoint: guest thread, lock and exit fixes on top of `dc57917`.
 
 - The window was checked with a stand-in payload on Weston (native Wayland) and X11: open, resize, close, Ctrl+C and a hung shutdown.
 - The main loop makes about 8,000 polls a second and used 14% of a core on the cloud VM, where a bare 100 us sleep loop alone costs 11.5%. Measure it on real hardware.
-- Owner test at `6e2e60d` on Arch Linux with Roblox 2.749.1427: headless `tophat launch` ran 2,361 constructors, reported `APP_STARTED` and `APP_READY` about 3 seconds after launch, found every bridge entry point, ran for 38 seconds and exited with code 0 on Ctrl+C. The window has not been tested with the real payload.
+- Owner test at `6e2e60d` on Arch Linux with Roblox 2.749.1427: headless `tophat launch` ran 2,361 constructors, reported `APP_STARTED` and `APP_READY` about 3 seconds after launch, found every bridge entry point, ran for 38 seconds and exited with code 0 on Ctrl+C.
+- Owner test at `8987f7d` on Hyprland: the window opened and tiled, Roblox reached `APP_READY` in 3 seconds behind it, and closing it exited with code 0. CPU use was not measured.
+- Vulkan was checked with a stand-in library that clears the window through the adapter, on Mesa's software driver under Weston (Wayland) and Xvfb (X11): colour, X11 resize, close, Ctrl+C and clean teardown. A real GPU, NVIDIA's driver and Roblox itself are untested.
 
 ## Remaining increments
 
-1. Test the window on Hyprland: open, tile, resize, close.
+1. Test Vulkan with Roblox on the owner's RTX 2060.
 2. Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
-3. Vulkan: `ANativeWindow` and `vkCreateAndroidSurfaceKHR` on the winit window. Then start Roblox with windowed parameters, and pass surface changes and the display refresh rate.
+3. ETC2/EAC texture emulation (Nightcap's `vulkan_etc2_emulation.cc`). Desktop NVIDIA GPUs cannot sample these formats, and Android Roblox relies on them.
 4. Continue in this order: input, login and web views, joining games, audio, then the remaining Nightcap features.
 
 ## Known gaps
 
 - Cookies, the user ID and platform headers are not passed to NativeSettings until login exists.
 - `Vm::set_instance_field_named` stores values per class, not per object. This is only correct for classes with a single live object; fix it before starting games, which allocates parameter objects repeatedly.
-- Roblox still gets headless start parameters behind the window, because the graphics stubs cannot render. `JNIAppLifecycleNativeAdapter.setActive`, `nativeOnFragmentStart` and the display refresh rate belong to the switch.
+- Roblox is told a keyboard and mouse exist, but no input reaches it yet.
+- The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.
+- The surface update only covers Roblox's home app. Games need `nativeAppBridgeV2UpdateSurfaceGameWithPlatformParams`.
 - The main loop always rests by sleeping. Nightcap spins or uses TPAUSE without a performance governor to keep the CPU clock up. Port that with rendering, when frame times can be measured.
 - JNI exceptions are stored per VM, not per thread, so one thread can see another's.
 - winit panics if `libxkbcommon-x11` is missing on X11. GNOME on Wayland shows no title bar.
