@@ -7,8 +7,6 @@
 //! replay them for Nightcap-compatible interactive startup. Initialization
 //! resolves and calls `JNI_OnLoad`, and finalization requires an explicit call.
 
-#![cfg(all(unix, target_pointer_width = "64"))]
-
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -48,10 +46,10 @@ pub struct HeadlessStartupReport {
 const NATIVE_GL_CLASS: &str = "com/roblox/engine/jni/NativeGLInterface";
 const NATIVE_GL_PREFIX: &str = "Java_com_roblox_engine_jni_NativeGLInterface_";
 
-type NoArgument = unsafe extern "C" fn(*mut JniEnv, *mut c_void);
-type StartApp = unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void);
-type UpdateSurface = unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, *mut c_void);
-type SetBackground = unsafe extern "C" fn(*mut JniEnv, *mut c_void, u8, *mut c_void);
+type NoArgument = unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void);
+type StartApp = unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void);
+type UpdateSurface = unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void, *mut c_void);
+type SetBackground = unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, u8, *mut c_void);
 
 pub struct NativeCalls {
     jni: JniRuntime,
@@ -450,7 +448,7 @@ impl GuestLibrary {
             .jni_on_load
             .ok_or_else(|| "JNI_OnLoad symbol not found".to_string())?;
         self.ensure_callable(jni_on_load)?;
-        let function: unsafe extern "C" fn(*mut JavaVm, *mut c_void) -> i32 =
+        let function: unsafe extern "sysv64" fn(*mut JavaVm, *mut c_void) -> i32 =
             unsafe { std::mem::transmute(jni_on_load) };
         self.jni.attach_current_thread()?;
         let jni_version = unsafe { function(self.jni.java_vm_ptr(), std::ptr::null_mut()) };
@@ -503,7 +501,6 @@ impl GuestLibrary {
         );
         let mut steps = StepTimer::new();
         self.call_set_asset_path(elf, asset_path)?;
-        #[cfg(target_os = "linux")]
         super::startup_bridges::before_global_init(self, elf)?;
         steps.done("asset path");
         self.call_game_global_init(elf)?;
@@ -512,12 +509,10 @@ impl GuestLibrary {
         steps.done("adapter init");
         let client_settings_result = self.call_init_client_settings(elf)?;
         steps.done("client settings");
-        #[cfg(target_os = "linux")]
         super::startup_bridges::apply_native_settings(self, elf)?;
         steps.done("native settings");
         self.call_post_client_settings(elf)?;
         steps.done("after client settings");
-        #[cfg(target_os = "linux")]
         super::startup_bridges::before_app_start(self, elf)?;
         steps.done("bridges");
         self.call_app_bridge_app_start(elf)?;
@@ -525,7 +520,6 @@ impl GuestLibrary {
         let headless = main_thread.is_none();
         self.call_app_bridge_init(elf, asset_path, app_params, headless)?;
         steps.done("app bridge init");
-        #[cfg(target_os = "linux")]
         if let Some(main_thread) = main_thread {
             super::startup_bridges::enter_window(self, elf, main_thread.refresh_rate)?;
         }
@@ -595,12 +589,14 @@ impl GuestLibrary {
         unsafe {
             use std::mem::transmute;
             match *arguments {
-                [] => transmute::<u64, unsafe extern "C" fn(E, P)>(address)(env, receiver),
-                [a] => transmute::<u64, unsafe extern "C" fn(E, P, P)>(address)(env, receiver, a),
-                [a, b] => {
-                    transmute::<u64, unsafe extern "C" fn(E, P, P, P)>(address)(env, receiver, a, b)
+                [] => transmute::<u64, unsafe extern "sysv64" fn(E, P)>(address)(env, receiver),
+                [a] => {
+                    transmute::<u64, unsafe extern "sysv64" fn(E, P, P)>(address)(env, receiver, a)
                 }
-                [a, b, c] => transmute::<u64, unsafe extern "C" fn(E, P, P, P, P)>(address)(
+                [a, b] => transmute::<u64, unsafe extern "sysv64" fn(E, P, P, P)>(address)(
+                    env, receiver, a, b,
+                ),
+                [a, b, c] => transmute::<u64, unsafe extern "sysv64" fn(E, P, P, P, P)>(address)(
                     env, receiver, a, b, c,
                 ),
                 _ => return Err(format!("{symbol} has too many arguments")),
@@ -622,7 +618,7 @@ impl GuestLibrary {
         };
         self.ensure_callable(address)?;
         let env = self.jni.attach_current_thread()?;
-        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, f32) =
+        let function: unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, f32) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, receiver, value) };
         self.ensure_no_exception(symbol)
@@ -640,7 +636,7 @@ impl GuestLibrary {
         self.ensure_callable(address)?;
         let class = self.jni.class_handle(class_name)?;
         let env = self.jni.attach_current_thread()?;
-        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void) =
+        let function: unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void) };
         self.ensure_no_exception(symbol)?;
@@ -659,8 +655,8 @@ impl GuestLibrary {
             .jni
             .class_handle("com/roblox/client/startup/MainGameActivity")?;
         let env = self.jni.attach_current_thread()?;
-        let path = self.jni.new_string_utf(path)?;
-        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
+        let path = self.jni.new_string_utf(&super::guest_path(path.as_ref()))?;
+        let function: unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, path) };
         self.ensure_no_exception("nativeSetAssetPath")?;
@@ -704,7 +700,7 @@ impl GuestLibrary {
             &std::env::var("MOCKTAIL_CLIENT_SETTINGS_GROUP")
                 .unwrap_or_else(|_| "GoogleAndroidApp".to_string()),
         )?;
-        let function: unsafe extern "C" fn(
+        let function: unsafe extern "sysv64" fn(
             *mut JniEnv,
             *mut c_void,
             *mut c_void,
@@ -730,7 +726,7 @@ impl GuestLibrary {
             .class_handle("com/roblox/engine/jni/NativeGLInterface")?;
         let env = self.jni.attach_current_thread()?;
         let exit_info_list = self.jni.allocate_object("java/util/ArrayList")?;
-        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
+        let function: unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, exit_info_list) };
         self.ensure_no_exception("nativePostClientSettingsLoadedInitialization3")?;
@@ -765,7 +761,7 @@ impl GuestLibrary {
             asset_path,
             headless,
         )?;
-        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
+        let function: unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, params) };
         self.ensure_no_exception("nativeAppBridgeV2InitWithParams")?;
@@ -798,7 +794,7 @@ impl GuestLibrary {
             &std::env::var("MOCKTAIL_LAUNCH_SOURCE").unwrap_or_else(|_| "AppAndroidV".to_string()),
         )?;
         let empty = self.jni.new_string_utf("")?;
-        let function: unsafe extern "C" fn(
+        let function: unsafe extern "sysv64" fn(
             *mut JniEnv,
             *mut c_void,
             *mut c_void,
@@ -845,7 +841,7 @@ impl GuestLibrary {
         let params = self
             .jni
             .start_app_params(app_params, asset_path, headless)?;
-        let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
+        let function: unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, params) };
         self.ensure_no_exception("nativeAppBridgeV2StartAppWithParams")?;
@@ -874,7 +870,7 @@ impl GuestLibrary {
         let env = self.jni.attach_current_thread()?;
         let empty = self.jni.new_string_utf("")?;
         let home = self.jni.new_string_utf("Home")?;
-        let function: unsafe extern "C" fn(
+        let function: unsafe extern "sysv64" fn(
             *mut JniEnv,
             *mut c_void,
             *mut c_void,
@@ -901,7 +897,6 @@ impl GuestLibrary {
             }
         }
         // C++ destroys the finalizing thread's thread_locals before statics.
-        #[cfg(target_os = "linux")]
         super::bionic_pthread::run_thread_destructors();
         while let Some(destructor) = self.lifecycle.next_destructor() {
             if let Err(error) = self.call_destructor(destructor) {
@@ -960,11 +955,11 @@ impl GuestLibrary {
     fn call_destructor(&self, destructor: GuestDestructor) -> Result<(), String> {
         self.ensure_callable(destructor.function as u64)?;
         if destructor.with_argument {
-            let function: unsafe extern "C" fn(*mut c_void) =
+            let function: unsafe extern "sysv64" fn(*mut c_void) =
                 unsafe { std::mem::transmute(destructor.function) };
             unsafe { function(destructor.argument as *mut c_void) };
         } else {
-            let function: unsafe extern "C" fn() =
+            let function: unsafe extern "sysv64" fn() =
                 unsafe { std::mem::transmute(destructor.function) };
             unsafe { function() };
         }
@@ -974,7 +969,7 @@ impl GuestLibrary {
     fn call_jni_unload(&self, address: u64) -> Result<(), String> {
         self.ensure_callable(address)?;
         self.jni.attach_current_thread()?;
-        let function: unsafe extern "C" fn(*mut JavaVm, *mut c_void) =
+        let function: unsafe extern "sysv64" fn(*mut JavaVm, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(self.jni.java_vm_ptr(), std::ptr::null_mut()) };
         self.jni.restore_functions()?;
@@ -1020,7 +1015,7 @@ impl GuestLibrary {
 
     fn call_void(&self, address: u64) -> Result<(), String> {
         self.ensure_callable(address)?;
-        let function: unsafe extern "C" fn() = unsafe { std::mem::transmute(address) };
+        let function: unsafe extern "sysv64" fn() = unsafe { std::mem::transmute(address) };
         unsafe { function() };
         Ok(())
     }
@@ -1114,7 +1109,7 @@ fn symbol_address(
     Ok(Some(address))
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::elfid::PT_LOAD;

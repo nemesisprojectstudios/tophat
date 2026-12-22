@@ -58,7 +58,7 @@ fn command(payload: &str) {
     }
 }
 
-unsafe extern "C" fn on_item_set(_: Env, callback: Object, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn on_item_set(_: Env, callback: Object, args: *const JValue) -> JValue {
     let (Some(jni), false) = (JNI.get(), args.is_null()) else {
         return JValue::zero();
     };
@@ -77,7 +77,7 @@ unsafe extern "C" fn on_item_set(_: Env, callback: Object, args: *const JValue) 
 
 /// Must run before Roblox's app starts.
 pub fn install(guest: &GuestLibrary, elf: &ElfFile) -> Result<(), String> {
-    type Bind = unsafe extern "C" fn(Env, Object, Object, Object) -> Object;
+    type Bind = unsafe extern "sysv64" fn(Env, Object, Object, Object) -> Object;
     let entry = |name: &str| {
         let symbol = format!("Java_{}_{name}", STORE.replace('/', "_"));
         guest.entry_point(elf, &symbol)

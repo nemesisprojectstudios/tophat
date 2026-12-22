@@ -62,14 +62,14 @@ struct Endpoint {
     logged: AtomicBool,
 }
 
-type Subscribe = unsafe extern "C" fn(Env, Object, Object, Object, Object, u8) -> Object;
-type SubscribeRaw = unsafe extern "C" fn(Env, Object, Object, Object, u8) -> Object;
-type SetHandler = unsafe extern "C" fn(Env, Object, Object, Object, Object);
-type Publish = unsafe extern "C" fn(Env, Object, Object, Object, Object, i32, Object);
-type Respond = unsafe extern "C" fn(Env, Object, Object, Object);
-type GetString = unsafe extern "C" fn(Env, Object) -> Object;
-type GetLast = unsafe extern "C" fn(Env, Object, Object) -> Object;
-type GetMessageId = unsafe extern "C" fn(Env, Object, Object, Object) -> Object;
+type Subscribe = unsafe extern "sysv64" fn(Env, Object, Object, Object, Object, u8) -> Object;
+type SubscribeRaw = unsafe extern "sysv64" fn(Env, Object, Object, Object, u8) -> Object;
+type SetHandler = unsafe extern "sysv64" fn(Env, Object, Object, Object, Object);
+type Publish = unsafe extern "sysv64" fn(Env, Object, Object, Object, Object, i32, Object);
+type Respond = unsafe extern "sysv64" fn(Env, Object, Object, Object);
+type GetString = unsafe extern "sysv64" fn(Env, Object) -> Object;
+type GetLast = unsafe extern "sysv64" fn(Env, Object, Object) -> Object;
+type GetMessageId = unsafe extern "sysv64" fn(Env, Object, Object, Object) -> Object;
 
 struct Bus {
     jni: JniRuntime,
@@ -233,7 +233,7 @@ pub fn last_launch() -> Option<String> {
         .filter(|last| !last.is_empty())
 }
 
-unsafe extern "C" fn run_callback(
+unsafe extern "sysv64" fn run_callback(
     env: *mut JniEnv,
     handler: Object,
     args: *const JValue,
@@ -244,14 +244,22 @@ unsafe extern "C" fn run_callback(
     JValue::zero()
 }
 
-unsafe extern "C" fn run_async(env: *mut JniEnv, handler: Object, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn run_async(
+    env: *mut JniEnv,
+    handler: Object,
+    args: *const JValue,
+) -> JValue {
     if let Some(bus) = BUS.get() {
         bus.reply(env, handler, bus.argument(args, 0), bus.argument(args, 1));
     }
     JValue::zero()
 }
 
-unsafe extern "C" fn run_direct(_: *mut JniEnv, handler: Object, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn run_direct(
+    _: *mut JniEnv,
+    handler: Object,
+    args: *const JValue,
+) -> JValue {
     let answer = BUS.get().and_then(|bus| {
         let endpoint = bus.endpoint(handler)?;
         endpoint.log_once();
@@ -335,7 +343,7 @@ fn names<const N: usize>(
     Ok(Some(names))
 }
 
-unsafe extern "C" fn on_set_cookie(_: Env, _: Object, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn on_set_cookie(_: Env, _: Object, args: *const JValue) -> JValue {
     if let (Some(bus), false) = (BUS.get(), args.is_null()) {
         for cookie in bus.jni.string_array((*args).l) {
             session::store(&cookie);
@@ -375,9 +383,9 @@ fn web_entries(
         };
     }
     const ENGINE: &str = "com/roblox/engine/jni/NativeGLInterface";
-    type Three = unsafe extern "C" fn(Env, Object, Object);
-    type Four = unsafe extern "C" fn(Env, Object, Object, Object);
-    type Five = unsafe extern "C" fn(Env, Object, Object, Object, Object);
+    type Three = unsafe extern "sysv64" fn(Env, Object, Object);
+    type Four = unsafe extern "sysv64" fn(Env, Object, Object, Object);
+    type Five = unsafe extern "sysv64" fn(Env, Object, Object, Object, Object);
     let publish = entry!(format!("{PREFIX}publishRaw"), Four);
     let focus = entry!(
         format!(

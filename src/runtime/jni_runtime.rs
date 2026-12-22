@@ -8,9 +8,11 @@
 //! the lifetime of their owning allocation. Registry entries are weak, so an
 //! active callback keeps its runtime alive without leaking unused VMs.
 
+use super::guest_abi::VaList;
+use crate::guest_variadic;
 use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
-use std::ffi::{c_void, VaList};
+use std::ffi::c_void;
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -32,8 +34,11 @@ const MAX_STRING_UNITS: usize = 16 * 1024 * 1024;
 const MAX_NATIVE_METHODS: i32 = 4096;
 const MAX_ARRAY_ELEMENTS: usize = 16 * 1024 * 1024;
 
-pub type MethodHandler =
-    unsafe extern "C" fn(env: *mut JniEnv, receiver: *mut c_void, args: *const JValue) -> JValue;
+pub type MethodHandler = unsafe extern "sysv64" fn(
+    env: *mut JniEnv,
+    receiver: *mut c_void,
+    args: *const JValue,
+) -> JValue;
 
 struct JniShared {
     vm: Mutex<Vm>,
@@ -217,6 +222,8 @@ impl JniRuntime {
     }
 
     pub fn attach_current_thread(&self) -> Result<*mut JniEnv, String> {
+        #[cfg(windows)]
+        super::winlibc::prepare_thread();
         attach_shared(&self.shared)
     }
 
@@ -256,7 +263,6 @@ impl JniRuntime {
     }
 
     /// Reads and frees the `NativeTextBoxInfo` Roblox returned.
-    #[cfg(target_os = "linux")]
     pub fn take_text_box(&self, info: *mut c_void) -> Option<super::text_editor::TextBox> {
         if info.is_null() {
             return None;
@@ -524,11 +530,11 @@ fn class_handle(vm: &Vm, raw: u64) -> Option<JObjectHandle> {
     }
 }
 
-unsafe extern "C" fn get_version_ffi(_env: *mut JniEnv) -> i32 {
+unsafe extern "sysv64" fn get_version_ffi(_env: *mut JniEnv) -> i32 {
     JNI_VERSION_1_6
 }
 
-unsafe extern "C" fn find_class_ffi(env: *mut JniEnv, name: *const c_char) -> *mut c_void {
+unsafe extern "sysv64" fn find_class_ffi(env: *mut JniEnv, name: *const c_char) -> *mut c_void {
     let Some(shared) = shared_from_env(env) else {
         return std::ptr::null_mut();
     };
@@ -560,7 +566,7 @@ unsafe fn resolve_method(
     Some(id.get() as *mut c_void)
 }
 
-unsafe extern "C" fn get_method_id_ffi(
+unsafe extern "sysv64" fn get_method_id_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     name: *const c_char,
@@ -569,7 +575,7 @@ unsafe extern "C" fn get_method_id_ffi(
     resolve_method(env, class, name, signature).unwrap_or(std::ptr::null_mut())
 }
 
-unsafe extern "C" fn get_static_method_id_ffi(
+unsafe extern "sysv64" fn get_static_method_id_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     name: *const c_char,
@@ -578,7 +584,7 @@ unsafe extern "C" fn get_static_method_id_ffi(
     resolve_method(env, class, name, signature).unwrap_or(std::ptr::null_mut())
 }
 
-unsafe extern "C" fn register_natives_ffi(
+unsafe extern "sysv64" fn register_natives_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     methods: *const JniNativeMethod,
@@ -631,7 +637,7 @@ unsafe extern "C" fn register_natives_ffi(
     }
 }
 
-unsafe extern "C" fn unregister_natives_ffi(env: *mut JniEnv, class: *mut c_void) -> i32 {
+unsafe extern "sysv64" fn unregister_natives_ffi(env: *mut JniEnv, class: *mut c_void) -> i32 {
     let Some(shared) = shared_from_env(env) else {
         return JNI_EINVAL;
     };
@@ -656,7 +662,7 @@ unsafe extern "C" fn unregister_natives_ffi(env: *mut JniEnv, class: *mut c_void
     }
 }
 
-unsafe extern "C" fn new_string_utf_ffi(env: *mut JniEnv, utf: *const c_char) -> *mut c_void {
+unsafe extern "sysv64" fn new_string_utf_ffi(env: *mut JniEnv, utf: *const c_char) -> *mut c_void {
     let Some(shared) = shared_from_env(env) else {
         return std::ptr::null_mut();
     };
@@ -669,7 +675,7 @@ unsafe extern "C" fn new_string_utf_ffi(env: *mut JniEnv, utf: *const c_char) ->
     vm.new_string_utf(&utf).get() as *mut c_void
 }
 
-unsafe extern "C" fn new_string_ffi(
+unsafe extern "sysv64" fn new_string_ffi(
     env: *mut JniEnv,
     unicode: *const u16,
     length: i32,
@@ -705,15 +711,15 @@ unsafe fn with_string<R>(
     Some(callback(string))
 }
 
-unsafe extern "C" fn get_string_length_ffi(env: *mut JniEnv, string: *mut c_void) -> i32 {
+unsafe extern "sysv64" fn get_string_length_ffi(env: *mut JniEnv, string: *mut c_void) -> i32 {
     with_string(env, string, |string| string.len() as i32).unwrap_or(0)
 }
 
-unsafe extern "C" fn get_string_utf_length_ffi(env: *mut JniEnv, string: *mut c_void) -> i32 {
+unsafe extern "sysv64" fn get_string_utf_length_ffi(env: *mut JniEnv, string: *mut c_void) -> i32 {
     with_string(env, string, |string| string.modified_utf8().len() as i32).unwrap_or(0)
 }
 
-unsafe extern "C" fn get_string_chars_ffi(
+unsafe extern "sysv64" fn get_string_chars_ffi(
     env: *mut JniEnv,
     string: *mut c_void,
     is_copy: *mut u8,
@@ -724,7 +730,7 @@ unsafe extern "C" fn get_string_chars_ffi(
     with_string(env, string, |string| string.utf16().as_ptr()).unwrap_or(std::ptr::null())
 }
 
-unsafe extern "C" fn get_string_utf_chars_ffi(
+unsafe extern "sysv64" fn get_string_utf_chars_ffi(
     env: *mut JniEnv,
     string: *mut c_void,
     is_copy: *mut u8,
@@ -736,21 +742,21 @@ unsafe extern "C" fn get_string_utf_chars_ffi(
         .unwrap_or(std::ptr::null())
 }
 
-unsafe extern "C" fn release_string_chars_ffi(
+unsafe extern "sysv64" fn release_string_chars_ffi(
     _env: *mut JniEnv,
     _string: *mut c_void,
     _chars: *const u16,
 ) {
 }
 
-unsafe extern "C" fn release_string_utf_chars_ffi(
+unsafe extern "sysv64" fn release_string_utf_chars_ffi(
     _env: *mut JniEnv,
     _string: *mut c_void,
     _chars: *const c_char,
 ) {
 }
 
-unsafe extern "C" fn get_java_vm_ffi(env: *mut JniEnv, vm_out: *mut *mut JavaVm) -> i32 {
+unsafe extern "sysv64" fn get_java_vm_ffi(env: *mut JniEnv, vm_out: *mut *mut JavaVm) -> i32 {
     if vm_out.is_null() {
         return JNI_EINVAL;
     }
@@ -761,7 +767,7 @@ unsafe extern "C" fn get_java_vm_ffi(env: *mut JniEnv, vm_out: *mut *mut JavaVm)
     JNI_OK
 }
 
-unsafe extern "C" fn exception_occurred_ffi(env: *mut JniEnv) -> *mut c_void {
+unsafe extern "sysv64" fn exception_occurred_ffi(env: *mut JniEnv) -> *mut c_void {
     let Some(shared) = shared_from_env(env) else {
         return std::ptr::null_mut();
     };
@@ -773,9 +779,9 @@ unsafe extern "C" fn exception_occurred_ffi(env: *mut JniEnv) -> *mut c_void {
         .unwrap_or(std::ptr::null_mut())
 }
 
-unsafe extern "C" fn exception_describe_ffi(_env: *mut JniEnv) {}
+unsafe extern "sysv64" fn exception_describe_ffi(_env: *mut JniEnv) {}
 
-unsafe extern "C" fn exception_clear_ffi(env: *mut JniEnv) {
+unsafe extern "sysv64" fn exception_clear_ffi(env: *mut JniEnv) {
     if let Some(shared) = shared_from_env(env) {
         if let Ok(mut vm) = shared.vm.lock() {
             vm.clear_exception();
@@ -783,14 +789,14 @@ unsafe extern "C" fn exception_clear_ffi(env: *mut JniEnv) {
     }
 }
 
-unsafe extern "C" fn exception_check_ffi(env: *mut JniEnv) -> u8 {
+unsafe extern "sysv64" fn exception_check_ffi(env: *mut JniEnv) -> u8 {
     let Some(shared) = shared_from_env(env) else {
         return 0;
     };
     u8::from(shared.exception_flag.load(Ordering::Acquire))
 }
 
-unsafe extern "C" fn throw_ffi(env: *mut JniEnv, object: *mut c_void) -> i32 {
+unsafe extern "sysv64" fn throw_ffi(env: *mut JniEnv, object: *mut c_void) -> i32 {
     let Some(shared) = shared_from_env(env) else {
         return JNI_EINVAL;
     };
@@ -803,7 +809,7 @@ unsafe extern "C" fn throw_ffi(env: *mut JniEnv, object: *mut c_void) -> i32 {
     }
 }
 
-unsafe extern "C" fn throw_new_ffi(
+unsafe extern "sysv64" fn throw_new_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     _message: *const c_char,
@@ -819,7 +825,7 @@ unsafe extern "C" fn throw_new_ffi(
         .unwrap_or(JNI_ERR)
 }
 
-unsafe extern "C" fn get_object_ref_type_ffi(env: *mut JniEnv, object: *mut c_void) -> i32 {
+unsafe extern "sysv64" fn get_object_ref_type_ffi(env: *mut JniEnv, object: *mut c_void) -> i32 {
     if object.is_null() {
         return 0;
     }
@@ -857,31 +863,34 @@ fn delete_reference_ffi(env: *mut JniEnv, reference: *mut c_void, kind: Referenc
     }
 }
 
-unsafe extern "C" fn new_global_ref_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
+unsafe extern "sysv64" fn new_global_ref_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
     make_reference_ffi(env, object, ReferenceKind::Global)
 }
 
-unsafe extern "C" fn new_local_ref_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
+unsafe extern "sysv64" fn new_local_ref_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
     make_reference_ffi(env, object, ReferenceKind::Local)
 }
 
-unsafe extern "C" fn new_weak_global_ref_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
+unsafe extern "sysv64" fn new_weak_global_ref_ffi(
+    env: *mut JniEnv,
+    object: *mut c_void,
+) -> *mut c_void {
     make_reference_ffi(env, object, ReferenceKind::WeakGlobal)
 }
 
-unsafe extern "C" fn delete_global_ref_ffi(env: *mut JniEnv, reference: *mut c_void) {
+unsafe extern "sysv64" fn delete_global_ref_ffi(env: *mut JniEnv, reference: *mut c_void) {
     delete_reference_ffi(env, reference, ReferenceKind::Global);
 }
 
-unsafe extern "C" fn delete_local_ref_ffi(env: *mut JniEnv, reference: *mut c_void) {
+unsafe extern "sysv64" fn delete_local_ref_ffi(env: *mut JniEnv, reference: *mut c_void) {
     delete_reference_ffi(env, reference, ReferenceKind::Local);
 }
 
-unsafe extern "C" fn delete_weak_global_ref_ffi(env: *mut JniEnv, reference: *mut c_void) {
+unsafe extern "sysv64" fn delete_weak_global_ref_ffi(env: *mut JniEnv, reference: *mut c_void) {
     delete_reference_ffi(env, reference, ReferenceKind::WeakGlobal);
 }
 
-unsafe extern "C" fn is_same_object_ffi(
+unsafe extern "sysv64" fn is_same_object_ffi(
     env: *mut JniEnv,
     first: *mut c_void,
     second: *mut c_void,
@@ -895,7 +904,7 @@ unsafe extern "C" fn is_same_object_ffi(
     u8::from(vm.is_same_object(first as u64, second as u64))
 }
 
-unsafe extern "C" fn ensure_local_capacity_ffi(_env: *mut JniEnv, capacity: i32) -> i32 {
+unsafe extern "sysv64" fn ensure_local_capacity_ffi(_env: *mut JniEnv, capacity: i32) -> i32 {
     if capacity < 0 {
         JNI_EINVAL
     } else {
@@ -903,7 +912,7 @@ unsafe extern "C" fn ensure_local_capacity_ffi(_env: *mut JniEnv, capacity: i32)
     }
 }
 
-unsafe extern "C" fn alloc_object_ffi(env: *mut JniEnv, class: *mut c_void) -> *mut c_void {
+unsafe extern "sysv64" fn alloc_object_ffi(env: *mut JniEnv, class: *mut c_void) -> *mut c_void {
     let Some(shared) = shared_from_env(env) else {
         return std::ptr::null_mut();
     };
@@ -918,7 +927,10 @@ unsafe extern "C" fn alloc_object_ffi(env: *mut JniEnv, class: *mut c_void) -> *
         .unwrap_or(std::ptr::null_mut())
 }
 
-unsafe extern "C" fn get_object_class_ffi(env: *mut JniEnv, object: *mut c_void) -> *mut c_void {
+unsafe extern "sysv64" fn get_object_class_ffi(
+    env: *mut JniEnv,
+    object: *mut c_void,
+) -> *mut c_void {
     let Some(shared) = shared_from_env(env) else {
         return std::ptr::null_mut();
     };
@@ -933,7 +945,7 @@ unsafe extern "C" fn get_object_class_ffi(env: *mut JniEnv, object: *mut c_void)
         .unwrap_or(std::ptr::null_mut())
 }
 
-unsafe extern "C" fn is_instance_of_ffi(
+unsafe extern "sysv64" fn is_instance_of_ffi(
     env: *mut JniEnv,
     object: *mut c_void,
     class: *mut c_void,
@@ -950,7 +962,7 @@ unsafe extern "C" fn is_instance_of_ffi(
     u8::from(vm.is_instance_of(object as u64, class))
 }
 
-unsafe extern "C" fn is_assignable_from_ffi(
+unsafe extern "sysv64" fn is_assignable_from_ffi(
     env: *mut JniEnv,
     sub: *mut c_void,
     sup: *mut c_void,
@@ -989,7 +1001,7 @@ unsafe fn field_id_ffi(
         .map(|handle| handle.get() as *mut c_void)
 }
 
-unsafe extern "C" fn get_field_id_ffi(
+unsafe extern "sysv64" fn get_field_id_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     name: *const c_char,
@@ -998,7 +1010,7 @@ unsafe extern "C" fn get_field_id_ffi(
     field_id_ffi(env, class, name, signature, false).unwrap_or(std::ptr::null_mut())
 }
 
-unsafe extern "C" fn get_static_field_id_ffi(
+unsafe extern "sysv64" fn get_static_field_id_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     name: *const c_char,
@@ -1009,7 +1021,7 @@ unsafe extern "C" fn get_static_field_id_ffi(
 
 macro_rules! primitive_fields {
     ($get:ident, $set:ident, $get_static:ident, $set_static:ident, $variant:ident, $ty:ty) => {
-        unsafe extern "C" fn $get(
+        unsafe extern "sysv64" fn $get(
             env: *mut JniEnv,
             object: *mut c_void,
             field: *mut c_void,
@@ -1026,7 +1038,7 @@ macro_rules! primitive_fields {
             }
         }
 
-        unsafe extern "C" fn $set(
+        unsafe extern "sysv64" fn $set(
             env: *mut JniEnv,
             object: *mut c_void,
             field: *mut c_void,
@@ -1043,7 +1055,7 @@ macro_rules! primitive_fields {
             }
         }
 
-        unsafe extern "C" fn $get_static(
+        unsafe extern "sysv64" fn $get_static(
             env: *mut JniEnv,
             class: *mut c_void,
             field: *mut c_void,
@@ -1060,7 +1072,7 @@ macro_rules! primitive_fields {
             }
         }
 
-        unsafe extern "C" fn $set_static(
+        unsafe extern "sysv64" fn $set_static(
             env: *mut JniEnv,
             class: *mut c_void,
             field: *mut c_void,
@@ -1136,7 +1148,7 @@ primitive_fields!(
     f64
 );
 
-unsafe extern "C" fn get_boolean_field_ffi(
+unsafe extern "sysv64" fn get_boolean_field_ffi(
     env: *mut JniEnv,
     object: *mut c_void,
     field: *mut c_void,
@@ -1153,7 +1165,7 @@ unsafe extern "C" fn get_boolean_field_ffi(
     }
 }
 
-unsafe extern "C" fn set_boolean_field_ffi(
+unsafe extern "sysv64" fn set_boolean_field_ffi(
     env: *mut JniEnv,
     object: *mut c_void,
     field: *mut c_void,
@@ -1170,7 +1182,7 @@ unsafe extern "C" fn set_boolean_field_ffi(
     }
 }
 
-unsafe extern "C" fn get_static_boolean_field_ffi(
+unsafe extern "sysv64" fn get_static_boolean_field_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     field: *mut c_void,
@@ -1187,7 +1199,7 @@ unsafe extern "C" fn get_static_boolean_field_ffi(
     }
 }
 
-unsafe extern "C" fn set_static_boolean_field_ffi(
+unsafe extern "sysv64" fn set_static_boolean_field_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     field: *mut c_void,
@@ -1204,7 +1216,7 @@ unsafe extern "C" fn set_static_boolean_field_ffi(
     }
 }
 
-unsafe extern "C" fn get_object_field_ffi(
+unsafe extern "sysv64" fn get_object_field_ffi(
     env: *mut JniEnv,
     object: *mut c_void,
     field: *mut c_void,
@@ -1221,7 +1233,7 @@ unsafe extern "C" fn get_object_field_ffi(
     }
 }
 
-unsafe extern "C" fn set_object_field_ffi(
+unsafe extern "sysv64" fn set_object_field_ffi(
     env: *mut JniEnv,
     object: *mut c_void,
     field: *mut c_void,
@@ -1238,7 +1250,7 @@ unsafe extern "C" fn set_object_field_ffi(
     }
 }
 
-unsafe extern "C" fn get_static_object_field_ffi(
+unsafe extern "sysv64" fn get_static_object_field_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     field: *mut c_void,
@@ -1255,7 +1267,7 @@ unsafe extern "C" fn get_static_object_field_ffi(
     }
 }
 
-unsafe extern "C" fn set_static_object_field_ffi(
+unsafe extern "sysv64" fn set_static_object_field_ffi(
     env: *mut JniEnv,
     class: *mut c_void,
     field: *mut c_void,
@@ -1272,7 +1284,7 @@ unsafe extern "C" fn set_static_object_field_ffi(
     }
 }
 
-unsafe extern "C" fn get_string_region_ffi(
+unsafe extern "sysv64" fn get_string_region_ffi(
     env: *mut JniEnv,
     string: *mut c_void,
     start: i32,
@@ -1292,7 +1304,7 @@ unsafe extern "C" fn get_string_region_ffi(
     });
 }
 
-unsafe extern "C" fn get_string_utf_region_ffi(
+unsafe extern "sysv64" fn get_string_utf_region_ffi(
     env: *mut JniEnv,
     string: *mut c_void,
     start: i32,
@@ -1336,7 +1348,7 @@ fn with_array_mut<R>(
 
 macro_rules! array_constructors {
     ($name:ident, $variant:ident) => {
-        unsafe extern "C" fn $name(env: *mut JniEnv, length: i32) -> *mut c_void {
+        unsafe extern "sysv64" fn $name(env: *mut JniEnv, length: i32) -> *mut c_void {
             let Some(length) = checked_array_length(length) else {
                 return std::ptr::null_mut();
             };
@@ -1361,7 +1373,7 @@ array_constructors!(new_long_array_ffi, Long);
 array_constructors!(new_float_array_ffi, Float);
 array_constructors!(new_double_array_ffi, Double);
 
-unsafe extern "C" fn new_object_array_ffi(
+unsafe extern "sysv64" fn new_object_array_ffi(
     env: *mut JniEnv,
     length: i32,
     class: *mut c_void,
@@ -1385,11 +1397,11 @@ unsafe extern "C" fn new_object_array_ffi(
         .get() as *mut c_void
 }
 
-unsafe extern "C" fn get_array_length_ffi(env: *mut JniEnv, array: *mut c_void) -> i32 {
+unsafe extern "sysv64" fn get_array_length_ffi(env: *mut JniEnv, array: *mut c_void) -> i32 {
     with_array(env, array as u64, |array| array.len() as i32).unwrap_or(0)
 }
 
-unsafe extern "C" fn get_object_array_element_ffi(
+unsafe extern "sysv64" fn get_object_array_element_ffi(
     env: *mut JniEnv,
     array: *mut c_void,
     index: i32,
@@ -1408,7 +1420,7 @@ unsafe extern "C" fn get_object_array_element_ffi(
         .unwrap_or(std::ptr::null_mut())
 }
 
-unsafe extern "C" fn set_object_array_element_ffi(
+unsafe extern "sysv64" fn set_object_array_element_ffi(
     env: *mut JniEnv,
     array: *mut c_void,
     index: i32,
@@ -1426,7 +1438,7 @@ unsafe extern "C" fn set_object_array_element_ffi(
 
 macro_rules! primitive_arrays {
     ($get:ident, $release:ident, $get_region:ident, $set_region:ident, $variant:ident, $ty:ty) => {
-        unsafe extern "C" fn $get(
+        unsafe extern "sysv64" fn $get(
             env: *mut JniEnv,
             array: *mut c_void,
             is_copy: *mut u8,
@@ -1441,7 +1453,7 @@ macro_rules! primitive_arrays {
             .unwrap_or(std::ptr::null_mut())
         }
 
-        unsafe extern "C" fn $release(
+        unsafe extern "sysv64" fn $release(
             _env: *mut JniEnv,
             _array: *mut c_void,
             _elements: *mut $ty,
@@ -1449,7 +1461,7 @@ macro_rules! primitive_arrays {
         ) {
         }
 
-        unsafe extern "C" fn $get_region(
+        unsafe extern "sysv64" fn $get_region(
             env: *mut JniEnv,
             array: *mut c_void,
             start: i32,
@@ -1473,7 +1485,7 @@ macro_rules! primitive_arrays {
             });
         }
 
-        unsafe extern "C" fn $set_region(
+        unsafe extern "sysv64" fn $set_region(
             env: *mut JniEnv,
             array: *mut c_void,
             start: i32,
@@ -1909,7 +1921,7 @@ fn restore_shared(shared: &JniShared) -> Result<(), String> {
     Ok(())
 }
 
-unsafe extern "C" fn attach_current_thread_ffi(
+unsafe extern "sysv64" fn attach_current_thread_ffi(
     vm: *mut JavaVm,
     environment: *mut *mut c_void,
     args: *mut c_void,
@@ -1924,7 +1936,6 @@ unsafe extern "C" fn attach_current_thread_ffi(
     let Some(shared) = shared_from_java(vm) else {
         return JNI_EINVAL;
     };
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     if let Some(args) = args.cast::<JavaVmAttachArgs>().as_ref() {
         if !args.name.is_null() {
             super::audio::prepare_thread(std::ffi::CStr::from_ptr(args.name));
@@ -1939,7 +1950,7 @@ unsafe extern "C" fn attach_current_thread_ffi(
     }
 }
 
-unsafe extern "C" fn detach_current_thread_ffi(vm: *mut JavaVm) -> i32 {
+unsafe extern "sysv64" fn detach_current_thread_ffi(vm: *mut JavaVm) -> i32 {
     let Some(shared) = shared_from_java(vm) else {
         return JNI_EINVAL;
     };
@@ -1960,7 +1971,7 @@ unsafe extern "C" fn detach_current_thread_ffi(vm: *mut JavaVm) -> i32 {
     JNI_OK
 }
 
-unsafe extern "C" fn get_env_ffi(
+unsafe extern "sysv64" fn get_env_ffi(
     vm: *mut JavaVm,
     environment: *mut *mut c_void,
     version: i32,
@@ -1992,7 +2003,7 @@ unsafe extern "C" fn get_env_ffi(
     JNI_OK
 }
 
-unsafe extern "C" fn destroy_java_vm_ffi(_vm: *mut JavaVm) -> i32 {
+unsafe extern "sysv64" fn destroy_java_vm_ffi(_vm: *mut JavaVm) -> i32 {
     JNI_OK
 }
 
@@ -2017,7 +2028,7 @@ mod tests {
         }};
     }
 
-    extern "C" fn dummy_native() {}
+    extern "sysv64" fn dummy_native() {}
 
     #[test]
     fn invocation_class_method_and_string_callbacks_roundtrip() {
@@ -2026,7 +2037,7 @@ mod tests {
         let attached = invoke_call!(
             runtime,
             ATTACH_CURRENT_THREAD,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
             runtime.java_vm_ptr(),
             &mut env,
             std::ptr::null_mut()
@@ -2039,7 +2050,7 @@ mod tests {
         let class = native_call!(
             runtime,
             FIND_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             class_name.as_ptr()
         );
@@ -2049,7 +2060,7 @@ mod tests {
         let method = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -2066,7 +2077,7 @@ mod tests {
         let string = native_call!(
             runtime,
             NEW_STRING_UTF,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             utf.as_ptr()
         );
@@ -2074,7 +2085,7 @@ mod tests {
         let length = native_call!(
             runtime,
             GET_STRING_UTF_LENGTH,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> i32,
             env,
             string
         );
@@ -2082,7 +2093,7 @@ mod tests {
         let chars = native_call!(
             runtime,
             GET_STRING_UTF_CHARS,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut u8) -> *const c_char,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut u8) -> *const c_char,
             env,
             string,
             std::ptr::null_mut()
@@ -2093,14 +2104,14 @@ mod tests {
         let string_class = native_call!(
             runtime,
             GET_OBJECT_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             string
         );
         let get_bytes = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -2115,7 +2126,7 @@ mod tests {
         let bytes = native_call!(
             runtime,
             CALL_OBJECT_METHOD_A,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *mut c_void,
@@ -2136,7 +2147,7 @@ mod tests {
         let detached = invoke_call!(
             runtime,
             DETACH_CURRENT_THREAD,
-            unsafe extern "C" fn(*mut JavaVm) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm) -> i32,
             runtime.java_vm_ptr()
         );
         assert_eq!(detached, JNI_OK);
@@ -2144,7 +2155,7 @@ mod tests {
         let get_env = invoke_call!(
             runtime,
             GET_ENV,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, i32) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, i32) -> i32,
             runtime.java_vm_ptr(),
             &mut after_detach,
             JNI_VERSION_1_6
@@ -2173,7 +2184,7 @@ mod tests {
         let result = invoke_call!(
             runtime,
             GET_ENV,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, i32) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, i32) -> i32,
             runtime.java_vm_ptr(),
             &mut current,
             JNI_VERSION_1_6
@@ -2192,7 +2203,7 @@ mod tests {
         invoke_call!(
             runtime,
             ATTACH_CURRENT_THREAD,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
             runtime.java_vm_ptr(),
             &mut env,
             std::ptr::null_mut()
@@ -2202,7 +2213,7 @@ mod tests {
         let class = native_call!(
             runtime,
             FIND_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             class_name.as_ptr()
         );
@@ -2216,7 +2227,7 @@ mod tests {
         let result = native_call!(
             runtime,
             REGISTER_NATIVES,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *const JniNativeMethod, i32) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *const JniNativeMethod, i32) -> i32,
             env,
             class,
             &method,
@@ -2251,7 +2262,7 @@ mod tests {
         invoke_call!(
             runtime,
             ATTACH_CURRENT_THREAD,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
             runtime.java_vm_ptr(),
             &mut env,
             std::ptr::null_mut()
@@ -2261,7 +2272,7 @@ mod tests {
         let invalid = native_call!(
             runtime,
             REGISTER_NATIVES,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *const JniNativeMethod, i32) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *const JniNativeMethod, i32) -> i32,
             env,
             std::ptr::null_mut(),
             std::ptr::null(),
@@ -2271,7 +2282,7 @@ mod tests {
         let empty = native_call!(
             runtime,
             REGISTER_NATIVES,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *const JniNativeMethod, i32) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *const JniNativeMethod, i32) -> i32,
             env,
             std::ptr::null_mut(),
             std::ptr::null(),
@@ -2288,7 +2299,7 @@ mod tests {
         let invalid_attach = invoke_call!(
             runtime,
             ATTACH_CURRENT_THREAD,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
             runtime.java_vm_ptr(),
             &mut invalid_attach_env,
             (&mut invalid_args as *mut JavaVmAttachArgs).cast()
@@ -2301,7 +2312,7 @@ mod tests {
         let class = native_call!(
             runtime,
             FIND_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             modified_name.as_ptr().cast()
         );
@@ -2320,7 +2331,7 @@ mod tests {
         let get_env = invoke_call!(
             runtime,
             GET_ENV,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, i32) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, i32) -> i32,
             runtime.java_vm_ptr(),
             &mut after_error,
             0
@@ -2336,7 +2347,7 @@ mod tests {
         invoke_call!(
             runtime,
             ATTACH_CURRENT_THREAD,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
             runtime.java_vm_ptr(),
             &mut env,
             std::ptr::null_mut()
@@ -2346,14 +2357,14 @@ mod tests {
         let class = native_call!(
             runtime,
             FIND_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             class_name.as_ptr()
         );
         let object = native_call!(
             runtime,
             ALLOC_OBJECT,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             class
         );
@@ -2361,7 +2372,7 @@ mod tests {
         let object_class = native_call!(
             runtime,
             GET_OBJECT_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             object
         );
@@ -2369,7 +2380,7 @@ mod tests {
         let instance = native_call!(
             runtime,
             IS_INSTANCE_OF,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> u8,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) -> u8,
             env,
             object,
             class
@@ -2381,7 +2392,7 @@ mod tests {
         let field = native_call!(
             runtime,
             GET_FIELD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -2396,7 +2407,7 @@ mod tests {
         let initial = native_call!(
             runtime,
             GET_INT_FIELD,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) -> i32,
             env,
             object,
             field
@@ -2405,7 +2416,7 @@ mod tests {
         native_call!(
             runtime,
             SET_INT_FIELD,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, i32),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void, i32),
             env,
             object,
             field,
@@ -2414,7 +2425,7 @@ mod tests {
         let updated = native_call!(
             runtime,
             GET_INT_FIELD,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) -> i32,
             env,
             object,
             field
@@ -2425,7 +2436,7 @@ mod tests {
         let static_field = native_call!(
             runtime,
             GET_STATIC_FIELD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -2439,7 +2450,7 @@ mod tests {
         native_call!(
             runtime,
             SET_STATIC_INT_FIELD,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, i32),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void, i32),
             env,
             class,
             static_field,
@@ -2448,7 +2459,7 @@ mod tests {
         let static_value = native_call!(
             runtime,
             GET_STATIC_INT_FIELD,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) -> i32,
             env,
             class,
             static_field
@@ -2458,7 +2469,7 @@ mod tests {
         let global = native_call!(
             runtime,
             NEW_GLOBAL_REF,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             object
         );
@@ -2466,7 +2477,7 @@ mod tests {
         let same = native_call!(
             runtime,
             IS_SAME_OBJECT,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) -> u8,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void) -> u8,
             env,
             global,
             object
@@ -2475,7 +2486,7 @@ mod tests {
         let reference_type = native_call!(
             runtime,
             GET_OBJECT_REF_TYPE,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> i32,
             env,
             global
         );
@@ -2483,14 +2494,14 @@ mod tests {
         native_call!(
             runtime,
             DELETE_GLOBAL_REF,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void),
             env,
             global
         );
         let deleted_type = native_call!(
             runtime,
             GET_OBJECT_REF_TYPE,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> i32,
             env,
             global
         );
@@ -2500,14 +2511,14 @@ mod tests {
         let string = native_call!(
             runtime,
             NEW_STRING_UTF,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             utf.as_ptr()
         );
         let local_string = native_call!(
             runtime,
             NEW_LOCAL_REF,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             string
         );
@@ -2515,7 +2526,7 @@ mod tests {
         native_call!(
             runtime,
             GET_STRING_REGION,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *mut u16),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, i32, i32, *mut u16),
             env,
             local_string,
             1,
@@ -2527,7 +2538,7 @@ mod tests {
         native_call!(
             runtime,
             GET_STRING_UTF_REGION,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *mut c_char),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, i32, i32, *mut c_char),
             env,
             local_string,
             1,
@@ -2539,7 +2550,7 @@ mod tests {
         let thrown = native_call!(
             runtime,
             THROW_NEW,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *const c_char) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *const c_char) -> i32,
             env,
             class,
             utf.as_ptr()
@@ -2548,7 +2559,7 @@ mod tests {
         let pending = native_call!(
             runtime,
             EXCEPTION_CHECK,
-            unsafe extern "C" fn(*mut JniEnv) -> u8,
+            unsafe extern "sysv64" fn(*mut JniEnv) -> u8,
             env
         );
         assert_eq!(pending, 1);
@@ -2556,13 +2567,13 @@ mod tests {
         native_call!(
             runtime,
             EXCEPTION_CLEAR,
-            unsafe extern "C" fn(*mut JniEnv),
+            unsafe extern "sysv64" fn(*mut JniEnv),
             env
         );
         let cleared = native_call!(
             runtime,
             EXCEPTION_CHECK,
-            unsafe extern "C" fn(*mut JniEnv) -> u8,
+            unsafe extern "sysv64" fn(*mut JniEnv) -> u8,
             env
         );
         assert!(!runtime.has_exception().unwrap());
@@ -2576,7 +2587,7 @@ mod tests {
         invoke_call!(
             runtime,
             ATTACH_CURRENT_THREAD,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
             runtime.java_vm_ptr(),
             &mut env,
             std::ptr::null_mut()
@@ -2586,14 +2597,14 @@ mod tests {
         let class = native_call!(
             runtime,
             FIND_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             class_name.as_ptr()
         );
         let object = native_call!(
             runtime,
             ALLOC_OBJECT,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             class
         );
@@ -2601,7 +2612,7 @@ mod tests {
         let bytes = native_call!(
             runtime,
             NEW_BYTE_ARRAY,
-            unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, i32) -> *mut c_void,
             env,
             3
         );
@@ -2609,7 +2620,7 @@ mod tests {
         let length = native_call!(
             runtime,
             GET_ARRAY_LENGTH,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> i32,
             env,
             bytes
         );
@@ -2618,7 +2629,7 @@ mod tests {
         let elements = native_call!(
             runtime,
             GET_BYTE_ARRAY_ELEMENTS,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut i8,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut i8,
             env,
             bytes,
             &mut is_copy
@@ -2634,7 +2645,7 @@ mod tests {
         native_call!(
             runtime,
             GET_BYTE_ARRAY_REGION,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *mut i8),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, i32, i32, *mut i8),
             env,
             bytes,
             1,
@@ -2646,7 +2657,7 @@ mod tests {
         native_call!(
             runtime,
             SET_BYTE_ARRAY_REGION,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *const i8),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, i32, i32, *const i8),
             env,
             bytes,
             0,
@@ -2657,7 +2668,7 @@ mod tests {
             native_call!(
                 runtime,
                 NEW_BYTE_ARRAY,
-                unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+                unsafe extern "sysv64" fn(*mut JniEnv, i32) -> *mut c_void,
                 env,
                 1
             );
@@ -2667,7 +2678,7 @@ mod tests {
         native_call!(
             runtime,
             RELEASE_BYTE_ARRAY_ELEMENTS,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut i8, i32),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut i8, i32),
             env,
             bytes,
             elements,
@@ -2677,7 +2688,7 @@ mod tests {
         let objects = native_call!(
             runtime,
             NEW_OBJECT_ARRAY,
-            unsafe extern "C" fn(*mut JniEnv, i32, *mut c_void, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, i32, *mut c_void, *mut c_void) -> *mut c_void,
             env,
             2,
             class,
@@ -2686,7 +2697,7 @@ mod tests {
         native_call!(
             runtime,
             SET_OBJECT_ARRAY_ELEMENT,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, *mut c_void),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, i32, *mut c_void),
             env,
             objects,
             0,
@@ -2695,14 +2706,14 @@ mod tests {
         let local_objects = native_call!(
             runtime,
             NEW_LOCAL_REF,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             objects
         );
         let element = native_call!(
             runtime,
             GET_OBJECT_ARRAY_ELEMENT,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, i32) -> *mut c_void,
             env,
             local_objects,
             0
@@ -2712,14 +2723,14 @@ mod tests {
         let floats = native_call!(
             runtime,
             NEW_FLOAT_ARRAY,
-            unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, i32) -> *mut c_void,
             env,
             2
         );
         let float_elements = native_call!(
             runtime,
             GET_FLOAT_ARRAY_ELEMENTS,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut f32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut f32,
             env,
             floats,
             std::ptr::null_mut()
@@ -2732,7 +2743,7 @@ mod tests {
         native_call!(
             runtime,
             GET_FLOAT_ARRAY_REGION,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i32, i32, *mut f32),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, i32, i32, *mut f32),
             env,
             floats,
             1,
@@ -2743,7 +2754,7 @@ mod tests {
         let invalid = native_call!(
             runtime,
             NEW_BYTE_ARRAY,
-            unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, i32) -> *mut c_void,
             env,
             -1
         );
@@ -2758,7 +2769,7 @@ mod tests {
         invoke_call!(
             runtime,
             ATTACH_CURRENT_THREAD,
-            unsafe extern "C" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
+            unsafe extern "sysv64" fn(*mut JavaVm, *mut *mut c_void, *mut c_void) -> i32,
             vm,
             &mut env,
             std::ptr::null_mut()
@@ -2768,7 +2779,7 @@ mod tests {
         assert!(shared_from_env(env.cast()).is_none());
     }
 
-    unsafe extern "C" fn answer_handler(
+    unsafe extern "sysv64" fn answer_handler(
         _env: *mut JniEnv,
         _receiver: *mut c_void,
         _args: *const JValue,
@@ -2776,7 +2787,7 @@ mod tests {
         JValue { i: 77 }
     }
 
-    unsafe extern "C" fn sum_handler(
+    unsafe extern "sysv64" fn sum_handler(
         _env: *mut JniEnv,
         _receiver: *mut c_void,
         args: *const JValue,
@@ -2787,7 +2798,7 @@ mod tests {
         }
     }
 
-    unsafe extern "C" fn many_handler(
+    unsafe extern "sysv64" fn many_handler(
         _env: *mut JniEnv,
         _receiver: *mut c_void,
         args: *const JValue,
@@ -2800,7 +2811,7 @@ mod tests {
         JValue { j: sum }
     }
 
-    unsafe extern "C" fn double_sum_handler(
+    unsafe extern "sysv64" fn double_sum_handler(
         _env: *mut JniEnv,
         _receiver: *mut c_void,
         args: *const JValue,
@@ -2813,14 +2824,7 @@ mod tests {
         JValue { d: sum }
     }
 
-    unsafe extern "C" fn forward_sum_v(
-        env: *mut JniEnv,
-        receiver: *mut c_void,
-        method: *mut c_void,
-        args: ...
-    ) -> i64 {
-        call_long_method_v_ffi(env, receiver, method, args)
-    }
+    guest_variadic!(fn forward_sum_v(*mut JniEnv, *mut c_void, *mut c_void) -> i64, "24", "rcx", call_long_method_v_ffi);
 
     #[test]
     fn method_dispatch_supports_handlers_defaults_and_constructors() {
@@ -2830,14 +2834,14 @@ mod tests {
         let class = native_call!(
             runtime,
             FIND_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             class_name.as_ptr()
         );
         let object = native_call!(
             runtime,
             ALLOC_OBJECT,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             class
         );
@@ -2846,7 +2850,7 @@ mod tests {
         let field = native_call!(
             runtime,
             GET_FIELD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -2860,7 +2864,7 @@ mod tests {
         native_call!(
             runtime,
             SET_INT_FIELD,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, i32),
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void, i32),
             env,
             object,
             field,
@@ -2871,7 +2875,7 @@ mod tests {
         let getter = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -2885,7 +2889,7 @@ mod tests {
         let fallback = native_call!(
             runtime,
             CALL_INT_METHOD_A,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, *const JValue) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void, *const JValue) -> i32,
             env,
             object,
             getter,
@@ -2896,7 +2900,7 @@ mod tests {
         let long_getter = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -2910,7 +2914,7 @@ mod tests {
         let long_fallback = native_call!(
             runtime,
             CALL_LONG_METHOD_A,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, *const JValue) -> i64,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void, *const JValue) -> i64,
             env,
             object,
             long_getter,
@@ -2925,7 +2929,7 @@ mod tests {
         let answer = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -2941,7 +2945,7 @@ mod tests {
             .native_table
             .slot(slot::CALL_INT_METHOD)
             .unwrap();
-        let call: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, ...) -> i32 =
+        let call: unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void, ...) -> i32 =
             unsafe { std::mem::transmute(address) };
         assert_eq!(unsafe { call(env, object, answer) }, 77);
 
@@ -2950,7 +2954,7 @@ mod tests {
         let constructor = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -2964,7 +2968,7 @@ mod tests {
         let constructed = native_call!(
             runtime,
             NEW_OBJECT_A,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *mut c_void,
@@ -2979,7 +2983,6 @@ mod tests {
         assert_ne!(constructed, object);
     }
 
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     #[test]
     fn variadic_dispatch_decodes_promoted_arguments() {
         let runtime = JniRuntime::new().unwrap();
@@ -2988,14 +2991,14 @@ mod tests {
         let class = native_call!(
             runtime,
             FIND_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             class_name.as_ptr()
         );
         let object = native_call!(
             runtime,
             ALLOC_OBJECT,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             class
         );
@@ -3007,7 +3010,7 @@ mod tests {
         let sum = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -3023,11 +3026,19 @@ mod tests {
             .native_table
             .slot(slot::CALL_LONG_METHOD)
             .unwrap();
-        let call: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, ...) -> i64 =
+        let call: unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void, ...) -> i64 =
             unsafe { std::mem::transmute(address) };
         assert_eq!(unsafe { call(env, object, sum, 7i32, 1.5f64, 2.5f64) }, 10);
         assert_eq!(
-            unsafe { forward_sum_v(env, object, sum, 7i32, 1.5f64, 2.5f64) },
+            unsafe {
+                let forward: unsafe extern "sysv64" fn(
+                    *mut JniEnv,
+                    *mut c_void,
+                    *mut c_void,
+                    ...
+                ) -> i64 = std::mem::transmute(forward_sum_v as *const ());
+                forward(env, object, sum, 7i32, 1.5f64, 2.5f64)
+            },
             10
         );
 
@@ -3039,7 +3050,7 @@ mod tests {
         let many = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -3073,7 +3084,7 @@ mod tests {
         let double_sum = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -3089,8 +3100,12 @@ mod tests {
             .native_table
             .slot(slot::CALL_DOUBLE_METHOD)
             .unwrap();
-        let double_call: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, ...) -> f64 =
-            unsafe { std::mem::transmute(double_address) };
+        let double_call: unsafe extern "sysv64" fn(
+            *mut JniEnv,
+            *mut c_void,
+            *mut c_void,
+            ...
+        ) -> f64 = unsafe { std::mem::transmute(double_address) };
         assert_eq!(
             unsafe {
                 double_call(
@@ -3104,7 +3119,7 @@ mod tests {
 
     #[test]
     fn a_handler_knows_an_object_by_any_reference() {
-        unsafe extern "C" fn itself(
+        unsafe extern "sysv64" fn itself(
             _: *mut JniEnv,
             receiver: *mut c_void,
             _: *const JValue,
@@ -3140,7 +3155,11 @@ mod tests {
 
     #[test]
     fn a_handler_serves_only_its_class() {
-        unsafe extern "C" fn other(_: *mut JniEnv, _: *mut c_void, _: *const JValue) -> JValue {
+        unsafe extern "sysv64" fn other(
+            _: *mut JniEnv,
+            _: *mut c_void,
+            _: *const JValue,
+        ) -> JValue {
             JValue { i: 7 }
         }
         let runtime = JniRuntime::new().unwrap();
@@ -3176,14 +3195,14 @@ mod tests {
         let bytes = native_call!(
             runtime,
             NEW_BYTE_ARRAY,
-            unsafe extern "C" fn(*mut JniEnv, i32) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, i32) -> *mut c_void,
             env,
             2
         );
         let elements = native_call!(
             runtime,
             GET_BYTE_ARRAY_ELEMENTS,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut i8,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut i8,
             env,
             bytes,
             std::ptr::null_mut()
@@ -3195,7 +3214,7 @@ mod tests {
         let critical = native_call!(
             runtime,
             GET_PRIMITIVE_ARRAY_CRITICAL,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut u8) -> *mut c_void,
             env,
             bytes,
             std::ptr::null_mut()
@@ -3206,7 +3225,7 @@ mod tests {
         let buffer = native_call!(
             runtime,
             NEW_DIRECT_BYTE_BUFFER,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, i64) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, i64) -> *mut c_void,
             env,
             critical,
             128
@@ -3215,7 +3234,7 @@ mod tests {
         let address = native_call!(
             runtime,
             GET_DIRECT_BUFFER_ADDRESS,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             buffer
         );
@@ -3223,7 +3242,7 @@ mod tests {
         let capacity = native_call!(
             runtime,
             GET_DIRECT_BUFFER_CAPACITY,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i64,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> i64,
             env,
             buffer
         );
@@ -3231,7 +3250,7 @@ mod tests {
         let unknown = native_call!(
             runtime,
             GET_DIRECT_BUFFER_CAPACITY,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> i64,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> i64,
             env,
             std::ptr::null_mut()
         );
@@ -3241,14 +3260,14 @@ mod tests {
         let class = native_call!(
             runtime,
             FIND_CLASS,
-            unsafe extern "C" fn(*mut JniEnv, *const c_char) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *const c_char) -> *mut c_void,
             env,
             class_name.as_ptr()
         );
         let superclass = native_call!(
             runtime,
             GET_SUPERCLASS,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             class
         );
@@ -3258,7 +3277,7 @@ mod tests {
         let method = native_call!(
             runtime,
             GET_METHOD_ID,
-            unsafe extern "C" fn(
+            unsafe extern "sysv64" fn(
                 *mut JniEnv,
                 *mut c_void,
                 *const c_char,
@@ -3272,7 +3291,7 @@ mod tests {
         let reflected = native_call!(
             runtime,
             TO_REFLECTED_METHOD,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void, u8) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void, *mut c_void, u8) -> *mut c_void,
             env,
             class,
             method,
@@ -3282,7 +3301,7 @@ mod tests {
         let roundtrip = native_call!(
             runtime,
             FROM_REFLECTED_METHOD,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             reflected
         );
@@ -3290,7 +3309,7 @@ mod tests {
         let invalid_frame = native_call!(
             runtime,
             PUSH_LOCAL_FRAME,
-            unsafe extern "C" fn(*mut JniEnv, i32) -> i32,
+            unsafe extern "sysv64" fn(*mut JniEnv, i32) -> i32,
             env,
             -1
         );
@@ -3298,7 +3317,7 @@ mod tests {
         let result = native_call!(
             runtime,
             POP_LOCAL_FRAME,
-            unsafe extern "C" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
+            unsafe extern "sysv64" fn(*mut JniEnv, *mut c_void) -> *mut c_void,
             env,
             bytes
         );
@@ -3557,7 +3576,6 @@ fn dispatch_method(
         return string_bytes(shared, receiver);
     }
     let Some(return_type) = return_kind(&signature) else {
-        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         if matches!(
             name.as_str(),
             "gameDidLeave" | "gameActivity_onLuaAppDidReturn"
@@ -3565,7 +3583,6 @@ fn dispatch_method(
             super::games::returned_to_app();
             return JValue::zero();
         }
-        #[cfg(target_os = "linux")]
         {
             let command = shared.vm.lock().ok().and_then(|vm| {
                 super::jni_text_box::command(&vm, &name, &signature, receiver as u64, args)
@@ -3590,14 +3607,12 @@ fn dispatch_method(
         if let Some((kind, data)) = notification {
             let size = data.len();
             crate::logger::info(&format!("Roblox notification: {kind} ({size} bytes)"));
-            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             {
                 super::web_pages::notified(&kind, &data);
                 super::session::notified(&kind);
             }
             return JValue::zero();
         }
-        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         {
             let page = shared.vm.lock().ok().and_then(|vm| {
                 super::jni_roblox::web_page(&vm, &name, &signature, receiver as u64, args)
@@ -3651,7 +3666,6 @@ fn dispatch_new_object(
             Err(_) => return std::ptr::null_mut(),
         }
     };
-    #[cfg(target_os = "linux")]
     if let (Some((_, signature)), Ok(mut vm)) = (method_info(shared, method), shared.vm.lock()) {
         let object = JObjectHandle::from_raw(object as u64);
         super::jni_text_box::constructed(&mut vm, object, &signature, args);
@@ -3664,119 +3678,47 @@ fn dispatch_new_object(
     object
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-#[repr(C)]
-struct VaListTag {
-    gp_offset: u32,
-    fp_offset: u32,
-    overflow_arg_area: *mut c_void,
-    reg_save_area: *mut c_void,
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-unsafe fn next_gp(tag: &mut VaListTag, wide: bool) -> Option<u64> {
-    let pointer = if tag.gp_offset <= 40 {
-        if tag.reg_save_area.is_null() {
-            return None;
-        }
-        let pointer = tag.reg_save_area.add(tag.gp_offset as usize);
-        tag.gp_offset += 8;
-        pointer
-    } else {
-        if tag.overflow_arg_area.is_null() {
-            return None;
-        }
-        let pointer = tag.overflow_arg_area;
-        tag.overflow_arg_area = pointer.add(8);
-        pointer
-    };
-    if pointer.is_null() {
-        return None;
-    }
-    if wide {
-        Some(pointer.cast::<u64>().read_unaligned())
-    } else {
-        Some(pointer.cast::<u32>().read_unaligned() as u64)
-    }
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-unsafe fn next_fp(tag: &mut VaListTag) -> Option<f64> {
-    let pointer = if tag.fp_offset <= 168 {
-        if tag.reg_save_area.is_null() {
-            return None;
-        }
-        let pointer = tag.reg_save_area.add(tag.fp_offset as usize);
-        tag.fp_offset += 16;
-        pointer
-    } else {
-        if tag.overflow_arg_area.is_null() {
-            return None;
-        }
-        let pointer = tag.overflow_arg_area;
-        tag.overflow_arg_area = pointer.add(8);
-        pointer
-    };
-    if pointer.is_null() {
-        return None;
-    }
-    Some(pointer.cast::<f64>().read_unaligned())
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn read_variadic_args(args: VaList, signature: &str) -> Option<Vec<JValue>> {
     let (parameters, _) = signature_parts(signature)?;
     let kinds = parameter_kinds(parameters)?;
     if kinds.is_empty() {
         return Some(Vec::new());
     }
-    let mut tag: VaListTag = unsafe { std::mem::transmute(args) };
+    let mut tag = unsafe { *args };
     let mut values = Vec::with_capacity(kinds.len());
     for kind in kinds {
         let value = unsafe {
             match kind {
                 ParameterKind::Boolean => JValue {
-                    z: next_gp(&mut tag, false)? as u8,
+                    z: tag.integer() as u8,
                 },
                 ParameterKind::Byte => JValue {
-                    b: next_gp(&mut tag, false)? as u8 as i8,
+                    b: tag.integer() as u8 as i8,
                 },
                 ParameterKind::Char => JValue {
-                    c: next_gp(&mut tag, false)? as u16,
+                    c: tag.integer() as u16,
                 },
                 ParameterKind::Short => JValue {
-                    s: next_gp(&mut tag, false)? as u16 as i16,
+                    s: tag.integer() as u16 as i16,
                 },
                 ParameterKind::Int => JValue {
-                    i: next_gp(&mut tag, false)? as u32 as i32,
+                    i: tag.integer() as u32 as i32,
                 },
                 ParameterKind::Long => JValue {
-                    j: next_gp(&mut tag, true)? as i64,
+                    j: tag.integer() as i64,
                 },
                 ParameterKind::Float => JValue {
-                    f: next_fp(&mut tag)? as f32,
+                    f: tag.double() as f32,
                 },
-                ParameterKind::Double => JValue {
-                    d: next_fp(&mut tag)?,
-                },
+                ParameterKind::Double => JValue { d: tag.double() },
                 ParameterKind::Object => JValue {
-                    l: next_gp(&mut tag, true)? as *mut c_void,
+                    l: tag.integer() as *mut c_void,
                 },
             }
         };
         values.push(value);
     }
     Some(values)
-}
-
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-fn read_variadic_args(args: VaList, signature: &str) -> Option<Vec<JValue>> {
-    let (parameters, _) = signature_parts(signature)?;
-    if parameter_kinds(parameters)?.is_empty() {
-        return Some(Vec::new());
-    }
-    let _ = args;
-    None
 }
 
 fn decode_variadic(shared: &JniShared, method: *mut c_void, args: VaList) -> Option<Vec<JValue>> {
@@ -3794,30 +3736,9 @@ fn args_pointer(args: &[JValue]) -> *const JValue {
 
 macro_rules! method_callbacks {
     ($plain:ident, $vector:ident, $array:ident, $field:ident, $ty:ty, $zero:expr, $is_static:expr) => {
-        unsafe extern "C" fn $plain(
-            env: *mut JniEnv,
-            receiver: *mut c_void,
-            method: *mut c_void,
-            args: ...
-        ) -> $ty {
-            let Some(shared) = shared_from_env(env) else {
-                return $zero;
-            };
-            let Some(values) = decode_variadic(&shared, method, args) else {
-                return $zero;
-            };
-            let value = dispatch_method(
-                &shared,
-                env,
-                receiver,
-                method,
-                $is_static,
-                args_pointer(&values),
-            );
-            unsafe { value.$field as $ty }
-        }
+        guest_variadic!(fn $plain(*mut JniEnv, *mut c_void, *mut c_void) -> $ty, "24", "rcx", $vector);
 
-        unsafe extern "C" fn $vector(
+        unsafe extern "sysv64" fn $vector(
             env: *mut JniEnv,
             receiver: *mut c_void,
             method: *mut c_void,
@@ -3840,7 +3761,7 @@ macro_rules! method_callbacks {
             unsafe { value.$field as $ty }
         }
 
-        unsafe extern "C" fn $array(
+        unsafe extern "sysv64" fn $array(
             env: *mut JniEnv,
             receiver: *mut c_void,
             method: *mut c_void,
@@ -3857,29 +3778,9 @@ macro_rules! method_callbacks {
 
 macro_rules! void_method_callbacks {
     ($plain:ident, $vector:ident, $array:ident, $is_static:expr) => {
-        unsafe extern "C" fn $plain(
-            env: *mut JniEnv,
-            receiver: *mut c_void,
-            method: *mut c_void,
-            args: ...
-        ) {
-            let Some(shared) = shared_from_env(env) else {
-                return;
-            };
-            let Some(values) = decode_variadic(&shared, method, args) else {
-                return;
-            };
-            dispatch_method(
-                &shared,
-                env,
-                receiver,
-                method,
-                $is_static,
-                args_pointer(&values),
-            );
-        }
+        guest_variadic!(fn $plain(*mut JniEnv, *mut c_void, *mut c_void), "24", "rcx", $vector);
 
-        unsafe extern "C" fn $vector(
+        unsafe extern "sysv64" fn $vector(
             env: *mut JniEnv,
             receiver: *mut c_void,
             method: *mut c_void,
@@ -3901,7 +3802,7 @@ macro_rules! void_method_callbacks {
             );
         }
 
-        unsafe extern "C" fn $array(
+        unsafe extern "sysv64" fn $array(
             env: *mut JniEnv,
             receiver: *mut c_void,
             method: *mut c_void,
@@ -3917,22 +3818,9 @@ macro_rules! void_method_callbacks {
 
 macro_rules! new_object_callbacks {
     ($plain:ident, $vector:ident, $array:ident) => {
-        unsafe extern "C" fn $plain(
-            env: *mut JniEnv,
-            class: *mut c_void,
-            method: *mut c_void,
-            args: ...
-        ) -> *mut c_void {
-            let Some(shared) = shared_from_env(env) else {
-                return std::ptr::null_mut();
-            };
-            let Some(values) = decode_variadic(&shared, method, args) else {
-                return std::ptr::null_mut();
-            };
-            dispatch_new_object(&shared, env, class, method, args_pointer(&values))
-        }
+        guest_variadic!(fn $plain(*mut JniEnv, *mut c_void, *mut c_void) -> *mut c_void, "24", "rcx", $vector);
 
-        unsafe extern "C" fn $vector(
+        unsafe extern "sysv64" fn $vector(
             env: *mut JniEnv,
             class: *mut c_void,
             method: *mut c_void,
@@ -3947,7 +3835,7 @@ macro_rules! new_object_callbacks {
             dispatch_new_object(&shared, env, class, method, args_pointer(&values))
         }
 
-        unsafe extern "C" fn $array(
+        unsafe extern "sysv64" fn $array(
             env: *mut JniEnv,
             class: *mut c_void,
             method: *mut c_void,
@@ -4362,14 +4250,14 @@ fn install_method_callbacks(table: &mut JniNativeInterface) -> Result<(), String
     Ok(())
 }
 
-unsafe extern "C" fn fatal_error_ffi(_env: *mut JniEnv, message: *const c_char) {
+unsafe extern "sysv64" fn fatal_error_ffi(_env: *mut JniEnv, message: *const c_char) {
     if let Some(message) = read_c_bytes(message, MAX_CLASS_NAME_BYTES) {
         eprintln!("[JNI] FatalError: {}", String::from_utf8_lossy(&message));
     }
     std::process::abort();
 }
 
-unsafe extern "C" fn push_local_frame_ffi(_env: *mut JniEnv, capacity: i32) -> i32 {
+unsafe extern "sysv64" fn push_local_frame_ffi(_env: *mut JniEnv, capacity: i32) -> i32 {
     if capacity < 0 {
         JNI_EINVAL
     } else {
@@ -4377,11 +4265,14 @@ unsafe extern "C" fn push_local_frame_ffi(_env: *mut JniEnv, capacity: i32) -> i
     }
 }
 
-unsafe extern "C" fn pop_local_frame_ffi(_env: *mut JniEnv, result: *mut c_void) -> *mut c_void {
+unsafe extern "sysv64" fn pop_local_frame_ffi(
+    _env: *mut JniEnv,
+    result: *mut c_void,
+) -> *mut c_void {
     result
 }
 
-unsafe extern "C" fn get_superclass_ffi(env: *mut JniEnv, _class: *mut c_void) -> *mut c_void {
+unsafe extern "sysv64" fn get_superclass_ffi(env: *mut JniEnv, _class: *mut c_void) -> *mut c_void {
     let Some(shared) = shared_from_env(env) else {
         return std::ptr::null_mut();
     };
@@ -4391,21 +4282,21 @@ unsafe extern "C" fn get_superclass_ffi(env: *mut JniEnv, _class: *mut c_void) -
     vm.class_handle("java/lang/Object").get() as *mut c_void
 }
 
-unsafe extern "C" fn from_reflected_method_ffi(
+unsafe extern "sysv64" fn from_reflected_method_ffi(
     _env: *mut JniEnv,
     method: *mut c_void,
 ) -> *mut c_void {
     method
 }
 
-unsafe extern "C" fn from_reflected_field_ffi(
+unsafe extern "sysv64" fn from_reflected_field_ffi(
     _env: *mut JniEnv,
     field: *mut c_void,
 ) -> *mut c_void {
     field
 }
 
-unsafe extern "C" fn to_reflected_method_ffi(
+unsafe extern "sysv64" fn to_reflected_method_ffi(
     _env: *mut JniEnv,
     _class: *mut c_void,
     method: *mut c_void,
@@ -4414,7 +4305,7 @@ unsafe extern "C" fn to_reflected_method_ffi(
     method
 }
 
-unsafe extern "C" fn to_reflected_field_ffi(
+unsafe extern "sysv64" fn to_reflected_field_ffi(
     _env: *mut JniEnv,
     _class: *mut c_void,
     field: *mut c_void,
@@ -4423,7 +4314,7 @@ unsafe extern "C" fn to_reflected_field_ffi(
     field
 }
 
-unsafe extern "C" fn get_string_critical_ffi(
+unsafe extern "sysv64" fn get_string_critical_ffi(
     env: *mut JniEnv,
     string: *mut c_void,
     is_copy: *mut u8,
@@ -4434,14 +4325,14 @@ unsafe extern "C" fn get_string_critical_ffi(
     with_string(env, string, |string| string.utf16().as_ptr()).unwrap_or(std::ptr::null())
 }
 
-unsafe extern "C" fn release_string_critical_ffi(
+unsafe extern "sysv64" fn release_string_critical_ffi(
     _env: *mut JniEnv,
     _string: *mut c_void,
     _chars: *const u16,
 ) {
 }
 
-unsafe extern "C" fn get_primitive_array_critical_ffi(
+unsafe extern "sysv64" fn get_primitive_array_critical_ffi(
     env: *mut JniEnv,
     array: *mut c_void,
     is_copy: *mut u8,
@@ -4464,7 +4355,7 @@ unsafe extern "C" fn get_primitive_array_critical_ffi(
     .unwrap_or(std::ptr::null_mut())
 }
 
-unsafe extern "C" fn release_primitive_array_critical_ffi(
+unsafe extern "sysv64" fn release_primitive_array_critical_ffi(
     _env: *mut JniEnv,
     _array: *mut c_void,
     _elements: *mut c_void,
@@ -4472,7 +4363,7 @@ unsafe extern "C" fn release_primitive_array_critical_ffi(
 ) {
 }
 
-unsafe extern "C" fn new_direct_byte_buffer_ffi(
+unsafe extern "sysv64" fn new_direct_byte_buffer_ffi(
     env: *mut JniEnv,
     address: *mut c_void,
     capacity: i64,
@@ -4490,14 +4381,17 @@ unsafe extern "C" fn new_direct_byte_buffer_ffi(
     address
 }
 
-unsafe extern "C" fn get_direct_buffer_address_ffi(
+unsafe extern "sysv64" fn get_direct_buffer_address_ffi(
     _env: *mut JniEnv,
     buffer: *mut c_void,
 ) -> *mut c_void {
     buffer
 }
 
-unsafe extern "C" fn get_direct_buffer_capacity_ffi(env: *mut JniEnv, buffer: *mut c_void) -> i64 {
+unsafe extern "sysv64" fn get_direct_buffer_capacity_ffi(
+    env: *mut JniEnv,
+    buffer: *mut c_void,
+) -> i64 {
     let Some(shared) = shared_from_env(env) else {
         return -1;
     };
@@ -4509,11 +4403,11 @@ unsafe extern "C" fn get_direct_buffer_capacity_ffi(env: *mut JniEnv, buffer: *m
         .unwrap_or(-1)
 }
 
-unsafe extern "C" fn monitor_enter_ffi(_env: *mut JniEnv, _object: *mut c_void) -> i32 {
+unsafe extern "sysv64" fn monitor_enter_ffi(_env: *mut JniEnv, _object: *mut c_void) -> i32 {
     JNI_OK
 }
 
-unsafe extern "C" fn monitor_exit_ffi(_env: *mut JniEnv, _object: *mut c_void) -> i32 {
+unsafe extern "sysv64" fn monitor_exit_ffi(_env: *mut JniEnv, _object: *mut c_void) -> i32 {
     JNI_OK
 }
 

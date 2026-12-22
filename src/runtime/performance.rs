@@ -4,6 +4,8 @@
 //! performance_policy.cc, texture_memory_policy.cc and frame_rate_policy.cc.
 //! Roblox tunes its Android app for phones; these fit a desktop instead.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -22,7 +24,37 @@ const MEBIBYTE: u64 = 1024 * 1024;
 /// Roblox's own limit for its scheduler. Its settings menu goes further.
 const MAXIMUM_SCHEDULER_RATE: u32 = 240;
 
+/// The processor's cores, without counting hyperthreads twice.
+#[cfg(windows)]
+fn physical_cores() -> usize {
+    use windows_sys::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformation, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
+    };
+    let size = std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>();
+    let mut bytes = 0;
+    unsafe { GetLogicalProcessorInformation(std::ptr::null_mut(), &mut bytes) };
+    let mut entries = Vec::with_capacity(bytes as usize / size);
+    let cores = unsafe {
+        if GetLogicalProcessorInformation(entries.as_mut_ptr(), &mut bytes) == 0 {
+            0
+        } else {
+            entries.set_len(bytes as usize / size);
+            entries
+                .iter()
+                .filter(|entry| entry.Relationship == RelationProcessorCore)
+                .count()
+        }
+    };
+    let logical = std::thread::available_parallelism().map_or(1, usize::from);
+    if cores == 0 {
+        logical
+    } else {
+        cores.min(logical)
+    }
+}
+
 /// The cores this process may use, without counting hyperthreads twice.
+#[cfg(unix)]
 fn physical_cores() -> usize {
     let logical = std::thread::available_parallelism().map_or(1, usize::from);
     let mut allowed: libc::cpu_set_t = unsafe { std::mem::zeroed() };
@@ -108,6 +140,7 @@ fn frame_rate_cap(limit: Option<&str>) -> Option<u32> {
 const MEMORY_CHECK: Duration = Duration::from_millis(500);
 
 /// RAM and swap in use, from `/proc/self/status`.
+#[cfg_attr(windows, allow(dead_code))]
 fn committed_memory(status: &str) -> Option<u64> {
     let field = |name: &str| -> Option<u64> {
         let line = status.lines().find_map(|line| line.strip_prefix(name))?;
@@ -128,8 +161,12 @@ pub fn limit_memory() {
         return;
     };
     std::thread::spawn(move || loop {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        if committed_memory(&status).is_some_and(|used| used / MEBIBYTE >= limit) {
+        #[cfg(unix)]
+        let used =
+            committed_memory(&std::fs::read_to_string("/proc/self/status").unwrap_or_default());
+        #[cfg(windows)]
+        let used = Some(libc::memory_in_use().1);
+        if used.is_some_and(|used| used / MEBIBYTE >= limit) {
             crate::logger::error(&format!(
                 "Roblox used more than {limit} MB of RAM; closing (performance.memory_limit_mb)"
             ));
@@ -209,7 +246,9 @@ mod tests {
         assert_eq!(committed_memory(status), Some(3 * MEBIBYTE));
         assert_eq!(committed_memory("VmRSS: 1024 kB\n"), Some(MEBIBYTE));
         assert_eq!(committed_memory("VmSwap: 1024 kB\n"), None);
+        #[cfg(unix)]
         let own = std::fs::read_to_string("/proc/self/status").unwrap();
+        #[cfg(unix)]
         assert!(committed_memory(&own).unwrap() > 0);
     }
 

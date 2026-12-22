@@ -4,12 +4,20 @@
 //!
 //! Without Android's native audio APIs, Roblox's sound engine (FMOD) falls back
 //! to a Java `AudioDevice`: it opens one and writes finished blocks to it from
-//! its own thread. PulseAudio's simple client blocks a write for as long as
-//! Android's AudioTrack would, so FMOD's thread needs no queue in between.
-//! PipeWire serves the same client.
+//! its own thread. A write blocks for as long as Android's AudioTrack would, so
+//! FMOD's thread needs no queue in between.
+
+#[cfg(unix)]
+mod pulse;
+#[cfg(windows)]
+mod wasapi;
+#[cfg(unix)]
+use pulse::Stream;
+#[cfg(windows)]
+use wasapi::Stream;
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -27,115 +35,6 @@ pub enum Direction {
 const DEVICE_CLASS: &str = "org/fmod/AudioDevice";
 const MAXIMUM_BUFFER: usize = 4 * 1024 * 1024;
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
-
-#[repr(C)]
-struct SampleSpec {
-    format: c_int,
-    rate: u32,
-    channels: u8,
-}
-
-#[repr(C)]
-struct ChannelMap {
-    channels: u8,
-    map: [c_int; 32],
-}
-
-#[repr(C)]
-struct BufferAttributes {
-    maximum: u32,
-    target: u32,
-    before_start: u32,
-    minimum_request: u32,
-    fragment: u32,
-}
-
-const SIGNED_16_LITTLE_ENDIAN: c_int = 3;
-/// Android's channel order.
-const WAVE_ORDER: c_int = 3;
-const SERVER_DEFAULT: u32 = u32::MAX;
-
-type New = unsafe extern "C" fn(
-    *const c_char,
-    *const c_char,
-    c_int,
-    *const c_char,
-    *const c_char,
-    *const SampleSpec,
-    *const ChannelMap,
-    *const BufferAttributes,
-    *mut c_int,
-) -> *mut c_void;
-
-struct Pulse {
-    new: New,
-    write: unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int,
-    read: unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_int) -> c_int,
-    free: unsafe extern "C" fn(*mut c_void),
-    map: unsafe extern "C" fn(*mut ChannelMap, u32, c_int) -> *mut ChannelMap,
-    error: unsafe extern "C" fn(c_int) -> *const c_char,
-}
-
-impl Pulse {
-    fn get() -> Option<&'static Pulse> {
-        static PULSE: OnceLock<Option<Pulse>> = OnceLock::new();
-        PULSE
-            .get_or_init(|| {
-                let pulse = Pulse::open();
-                if pulse.is_none() {
-                    warn("There is no sound: libpulse-simple.so.0 is missing (Arch: libpulse)");
-                }
-                pulse
-            })
-            .as_ref()
-    }
-
-    fn open() -> Option<Pulse> {
-        let library = unsafe { libc::dlopen(c"libpulse-simple.so.0".as_ptr(), libc::RTLD_NOW) };
-        if library.is_null() {
-            return None;
-        }
-        // Also finds libpulse's functions, which the library depends on.
-        let find = |name: &CStr| {
-            let address = unsafe { libc::dlsym(library, name.as_ptr()) };
-            (!address.is_null()).then_some(address)
-        };
-        unsafe {
-            Some(Pulse {
-                new: std::mem::transmute::<*mut c_void, New>(find(c"pa_simple_new")?),
-                write: std::mem::transmute::<
-                    *mut c_void,
-                    unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int,
-                >(find(c"pa_simple_write")?),
-                read: std::mem::transmute::<
-                    *mut c_void,
-                    unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_int) -> c_int,
-                >(find(c"pa_simple_read")?),
-                free: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(find(
-                    c"pa_simple_free",
-                )?),
-                map: std::mem::transmute::<
-                    *mut c_void,
-                    unsafe extern "C" fn(*mut ChannelMap, u32, c_int) -> *mut ChannelMap,
-                >(find(c"pa_channel_map_init_auto")?),
-                error: std::mem::transmute::<
-                    *mut c_void,
-                    unsafe extern "C" fn(c_int) -> *const c_char,
-                >(find(c"pa_strerror")?),
-            })
-        }
-    }
-
-    fn describe(&self, error: c_int) -> String {
-        let text = unsafe { (self.error)(error) };
-        if text.is_null() {
-            return format!("error {error}");
-        }
-        unsafe { CStr::from_ptr(text) }
-            .to_string_lossy()
-            .into_owned()
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Format {
@@ -173,9 +72,9 @@ impl Format {
 }
 
 /// The device config.yaml names, or none for the system's default.
-fn device_name(direction: Direction) -> Option<&'static CStr> {
-    static OUTPUT: OnceLock<Option<CString>> = OnceLock::new();
-    static INPUT: OnceLock<Option<CString>> = OnceLock::new();
+fn device_name(direction: Direction) -> Option<&'static str> {
+    static OUTPUT: OnceLock<Option<String>> = OnceLock::new();
+    static INPUT: OnceLock<Option<String>> = OnceLock::new();
     let (name, path) = match direction {
         Direction::Play => (&OUTPUT, "audio.output_device"),
         Direction::Record => (&INPUT, "audio.input_device"),
@@ -184,85 +83,8 @@ fn device_name(direction: Direction) -> Option<&'static CStr> {
         let config = crate::config::load_text();
         crate::yamlcfg::get(&config, path)
             .filter(|device| !device.is_empty() && device != "default")
-            .and_then(|device| CString::new(device).ok())
     })
     .as_deref()
-}
-
-struct Stream(*mut c_void);
-
-// The simple client may move between threads, but not be shared; the device's
-// lock sees to that.
-unsafe impl Send for Stream {}
-
-impl Stream {
-    fn open(pulse: &Pulse, format: &Format, direction: Direction) -> Result<Stream, String> {
-        let spec = SampleSpec {
-            format: SIGNED_16_LITTLE_ENDIAN,
-            rate: format.rate,
-            channels: format.channels,
-        };
-        let mut map = ChannelMap {
-            channels: 0,
-            map: [0; 32],
-        };
-        let map = unsafe { (pulse.map)(&mut map, u32::from(format.channels), WAVE_ORDER) };
-        let buffer = BufferAttributes {
-            maximum: SERVER_DEFAULT,
-            target: format.buffer,
-            before_start: SERVER_DEFAULT,
-            minimum_request: SERVER_DEFAULT,
-            // How much a microphone collects before handing it over.
-            fragment: format.buffer / 4,
-        };
-        let mut error = 0;
-        let device = device_name(direction);
-        let stream = unsafe {
-            (pulse.new)(
-                std::ptr::null(),
-                c"Tophat".as_ptr(),
-                direction as c_int,
-                device.map_or(std::ptr::null(), |device| device.as_ptr()),
-                c"Roblox".as_ptr(),
-                &spec,
-                map,
-                &buffer,
-                &mut error,
-            )
-        };
-        if stream.is_null() {
-            return Err(pulse.describe(error));
-        }
-        Ok(Stream(stream))
-    }
-
-    fn write(&self, pulse: &Pulse, bytes: &[i8]) -> Result<(), String> {
-        let mut error = 0;
-        let result =
-            unsafe { (pulse.write)(self.0, bytes.as_ptr().cast(), bytes.len(), &mut error) };
-        if result < 0 {
-            return Err(pulse.describe(error));
-        }
-        Ok(())
-    }
-
-    fn read(&self, pulse: &Pulse, bytes: &mut [i8]) -> Result<(), String> {
-        let mut error = 0;
-        let result =
-            unsafe { (pulse.read)(self.0, bytes.as_mut_ptr().cast(), bytes.len(), &mut error) };
-        if result < 0 {
-            return Err(pulse.describe(error));
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Stream {
-    fn drop(&mut self) {
-        if let Some(pulse) = Pulse::get() {
-            unsafe { (pulse.free)(self.0) };
-        }
-    }
 }
 
 struct Output {
@@ -306,8 +128,10 @@ impl Device {
     }
 
     fn connect(&self, output: &mut Output) {
-        let Some(pulse) = Pulse::get() else { return };
-        match Stream::open(pulse, &self.format, self.direction) {
+        let Some(stream) = Stream::open(&self.format, self.direction) else {
+            return;
+        };
+        match stream {
             Ok(stream) => {
                 let Format { channels, rate, .. } = self.format;
                 let delay = self.format.duration(self.format.buffer as usize);
@@ -339,10 +163,10 @@ impl Device {
         if output.retry_at.is_some_and(|at| Instant::now() >= at) {
             self.connect(&mut output);
         }
-        if let (Some(pulse), Some(stream)) = (Pulse::get(), &output.stream) {
+        if let Some(stream) = &mut output.stream {
             let result = match self.direction {
-                Direction::Play => stream.write(pulse, bytes),
-                Direction::Record => stream.read(pulse, bytes),
+                Direction::Play => stream.write(bytes),
+                Direction::Record => stream.read(bytes),
             };
             match result {
                 Ok(()) => return,
@@ -384,7 +208,7 @@ fn replace(object: *mut c_void, device: Option<Arc<Device>>) {
     }
 }
 
-unsafe extern "C" fn init(_: *mut JniEnv, object: *mut c_void, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn init(_: *mut JniEnv, object: *mut c_void, args: *const JValue) -> JValue {
     let refused = JValue { z: 0 };
     if args.is_null() {
         return refused;
@@ -398,7 +222,11 @@ unsafe extern "C" fn init(_: *mut JniEnv, object: *mut c_void, args: *const JVal
     JValue { z: 1 }
 }
 
-unsafe extern "C" fn write(_: *mut JniEnv, object: *mut c_void, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn write(
+    _: *mut JniEnv,
+    object: *mut c_void,
+    args: *const JValue,
+) -> JValue {
     thread_local! {
         static BLOCK: std::cell::RefCell<Vec<i8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -417,7 +245,7 @@ unsafe extern "C" fn write(_: *mut JniEnv, object: *mut c_void, args: *const JVa
     JValue::zero()
 }
 
-unsafe extern "C" fn close(_: *mut JniEnv, object: *mut c_void, _: *const JValue) -> JValue {
+unsafe extern "sysv64" fn close(_: *mut JniEnv, object: *mut c_void, _: *const JValue) -> JValue {
     replace(object, None);
     JValue::zero()
 }
@@ -433,8 +261,7 @@ pub fn install(jni: &JniRuntime) -> Result<(), String> {
 /// Lets the processor treat vanishingly small numbers as zero on FMOD's
 /// threads. Fading voice effects produce them, and each one costs the processor
 /// a slow detour that can fill a core.
-#[cfg(target_arch = "x86_64")]
-pub fn prepare_thread(name: &CStr) {
+pub fn prepare_thread(name: &std::ffi::CStr) {
     const FLUSH_AND_TREAT_AS_ZERO: u32 = 1 << 15 | 1 << 6;
     let is_mixing = matches!(
         name.to_bytes(),
@@ -473,7 +300,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn mixing_threads_flush_tiny_numbers() {
         let halves = || std::hint::black_box(f32::MIN_POSITIVE) * std::hint::black_box(0.5);

@@ -2,8 +2,9 @@
 
 //! Small Bionic/host libc ABI adapters from Nightcap's host runtime.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(windows)]
+use super::winlibc as libc;
+#[cfg(unix)]
 use super::bionic_stdio::ScopedBionicCLocale;
 use super::errno;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -45,11 +46,11 @@ pub struct BionicControlMessageHeader {
     pub cmsg_type: c_int,
 }
 
-pub extern "C" fn bionic_getuid_ffi() -> libc::uid_t {
+pub extern "sysv64" fn bionic_getuid_ffi() -> libc::uid_t {
     normalize_uid(unsafe { libc::getuid() })
 }
 
-pub extern "C" fn bionic_geteuid_ffi() -> libc::uid_t {
+pub extern "sysv64" fn bionic_geteuid_ffi() -> libc::uid_t {
     normalize_uid(unsafe { libc::geteuid() })
 }
 
@@ -61,7 +62,7 @@ fn normalize_uid(uid: libc::uid_t) -> libc::uid_t {
     }
 }
 
-pub unsafe extern "C" fn bionic_sysinfo_ffi(info: *mut libc::sysinfo) -> c_int {
+pub unsafe extern "sysv64" fn bionic_sysinfo_ffi(info: *mut libc::sysinfo) -> c_int {
     let result = libc::sysinfo(info);
     if result == 0 && !info.is_null() {
         let high_bit = (1 as libc::c_ulong) << (std::mem::size_of::<libc::c_ulong>() * 8 - 1);
@@ -76,7 +77,7 @@ pub unsafe extern "C" fn bionic_sysinfo_ffi(info: *mut libc::sysinfo) -> c_int {
     result
 }
 
-pub unsafe extern "C" fn bionic_uname_ffi(name: *mut libc::utsname) -> c_int {
+pub unsafe extern "sysv64" fn bionic_uname_ffi(name: *mut libc::utsname) -> c_int {
     let result = libc::uname(name);
     if result != 0 || name.is_null() {
         return result;
@@ -134,7 +135,7 @@ fn host_mallinfo() -> BionicMallinfoSnapshot {
     }
 }
 
-pub extern "C" fn bionic_mallinfo_ffi() -> BionicMallinfoSnapshot {
+pub extern "sysv64" fn bionic_mallinfo_ffi() -> BionicMallinfoSnapshot {
     static CACHE: OnceLock<Mutex<(Instant, BionicMallinfoSnapshot)>> = OnceLock::new();
     let cache = CACHE
         .get_or_init(|| Mutex::new((Instant::now() - Duration::from_secs(1), Default::default())));
@@ -183,7 +184,7 @@ fn copy_message(buffer: *mut c_char, buffer_size: usize, message: &[u8]) -> c_in
     0
 }
 
-pub unsafe extern "C" fn bionic_strerror_r_ffi(
+pub unsafe extern "sysv64" fn bionic_strerror_r_ffi(
     error: c_int,
     buffer: *mut c_char,
     buffer_size: usize,
@@ -198,7 +199,7 @@ pub unsafe extern "C" fn bionic_strerror_r_ffi(
     result
 }
 
-pub unsafe extern "C" fn bionic_gnu_strerror_r_ffi(
+pub unsafe extern "sysv64" fn bionic_gnu_strerror_r_ffi(
     error: c_int,
     buffer: *mut c_char,
     buffer_size: usize,
@@ -215,7 +216,7 @@ pub unsafe extern "C" fn bionic_gnu_strerror_r_ffi(
     buffer
 }
 
-pub unsafe extern "C" fn bionic_arc4random_buf_ffi(buffer: *mut c_void, size: usize) {
+pub unsafe extern "sysv64" fn bionic_arc4random_buf_ffi(buffer: *mut c_void, size: usize) {
     if size == 0 {
         return;
     }
@@ -262,7 +263,7 @@ pub unsafe extern "C" fn bionic_arc4random_buf_ffi(buffer: *mut c_void, size: us
     }
 }
 
-pub unsafe extern "C" fn bionic_cmsg_nxthdr_ffi(
+pub unsafe extern "sysv64" fn bionic_cmsg_nxthdr_ffi(
     message: *mut BionicMessageHeader,
     current: *mut BionicControlMessageHeader,
 ) -> *mut BionicControlMessageHeader {
@@ -302,7 +303,8 @@ pub unsafe extern "C" fn bionic_cmsg_nxthdr_ffi(
     next as *mut BionicControlMessageHeader
 }
 
-pub unsafe extern "C" fn bionic_strtoll_l_ffi(
+#[cfg(unix)]
+pub unsafe extern "sysv64" fn bionic_strtoll_l_ffi(
     text: *const c_char,
     end: *mut *mut c_char,
     base: c_int,
@@ -312,7 +314,8 @@ pub unsafe extern "C" fn bionic_strtoll_l_ffi(
     libc::strtoll(text, end, base)
 }
 
-pub unsafe extern "C" fn bionic_strtoull_l_ffi(
+#[cfg(unix)]
+pub unsafe extern "sysv64" fn bionic_strtoull_l_ffi(
     text: *const c_char,
     end: *mut *mut c_char,
     base: c_int,

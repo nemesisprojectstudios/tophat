@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#![cfg(unix)]
-
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -170,7 +170,7 @@ fn register(
     )
 }
 
-pub unsafe extern "C" fn atexit_ffi(function: Option<unsafe extern "C" fn()>) -> c_int {
+pub unsafe extern "sysv64" fn atexit_ffi(function: Option<unsafe extern "sysv64" fn()>) -> c_int {
     let Some(function) = function else {
         return libc::EINVAL;
     };
@@ -180,8 +180,8 @@ pub unsafe extern "C" fn atexit_ffi(function: Option<unsafe extern "C" fn()>) ->
     }
 }
 
-pub unsafe extern "C" fn cxa_atexit_ffi(
-    function: Option<unsafe extern "C" fn(*mut c_void)>,
+pub unsafe extern "sysv64" fn cxa_atexit_ffi(
+    function: Option<unsafe extern "sysv64" fn(*mut c_void)>,
     argument: *mut c_void,
     dso_handle: *mut c_void,
 ) -> c_int {
@@ -203,8 +203,8 @@ pub unsafe extern "C" fn cxa_atexit_ffi(
 mod tests {
     use super::*;
 
-    unsafe extern "C" fn first() {}
-    unsafe extern "C" fn second() {}
+    unsafe extern "sysv64" fn first() {}
+    unsafe extern "sysv64" fn second() {}
 
     #[test]
     fn destructor_queue_is_lifo() {
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn cxa_registration_uses_the_dso_handle() {
-        unsafe extern "C" fn destructor(_: *mut c_void) {}
+        unsafe extern "sysv64" fn destructor(_: *mut c_void) {}
         let function = destructor as *const () as usize;
         let dso = second as *const () as usize;
         let lifecycle = GuestLifecycle::new(vec![

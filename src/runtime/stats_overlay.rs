@@ -3,6 +3,8 @@
 //! The performance overlay. Nightcap shows the frame rate and ping; the lows,
 //! frame times, graph and resource use are Tophat's own.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -137,6 +139,12 @@ impl Usage {
     }
 }
 
+#[cfg(windows)]
+fn resident_bytes() -> u64 {
+    libc::memory_in_use().0
+}
+
+#[cfg(unix)]
 fn resident_bytes() -> u64 {
     let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
     let pages: u64 = statm

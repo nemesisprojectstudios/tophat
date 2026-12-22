@@ -64,7 +64,7 @@ impl Drop for Session {
     }
 }
 
-type Exchange = unsafe extern "C" fn(Env, Object, i32, i64);
+type Exchange = unsafe extern "sysv64" fn(Env, Object, i32, i64);
 
 impl Session {
     fn new(direction: Direction, rate: i32, channels: i32) -> Option<Session> {
@@ -148,7 +148,7 @@ fn owner(object: Object) -> Option<i64> {
     owners.as_ref()?.get(&(object as usize)).copied()
 }
 
-unsafe extern "C" fn construct(_: Env, object: Object, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn construct(_: Env, object: Object, args: *const JValue) -> JValue {
     if let Some(argument) = argument(args, 0) {
         lock(&OWNERS)
             .get_or_insert_default()
@@ -157,9 +157,28 @@ unsafe extern "C" fn construct(_: Env, object: Object, args: *const JValue) -> J
     JValue::zero()
 }
 
-unsafe extern "C" fn construct_manager(env: Env, object: Object, args: *const JValue) -> JValue {
-    type CacheParameters =
-        unsafe extern "C" fn(Env, Object, i32, i32, i32, u8, u8, u8, u8, u8, u8, u8, i32, i32, i64);
+unsafe extern "sysv64" fn construct_manager(
+    env: Env,
+    object: Object,
+    args: *const JValue,
+) -> JValue {
+    type CacheParameters = unsafe extern "sysv64" fn(
+        Env,
+        Object,
+        i32,
+        i32,
+        i32,
+        u8,
+        u8,
+        u8,
+        u8,
+        u8,
+        u8,
+        u8,
+        i32,
+        i32,
+        i64,
+    );
     let native = JNI.get().and_then(|jni| {
         jni.native_method(MANAGER, "nativeCacheAudioParameters", "(IIIZZZZZZZIIJ)V")
     });
@@ -177,24 +196,24 @@ unsafe extern "C" fn construct_manager(env: Env, object: Object, args: *const JV
     JValue::zero()
 }
 
-unsafe extern "C" fn manager_ready(_: Env, _: Object, _: *const JValue) -> JValue {
+unsafe extern "sysv64" fn manager_ready(_: Env, _: Object, _: *const JValue) -> JValue {
     JValue {
         z: u8::from(MANAGER_READY.load(Ordering::Acquire)),
     }
 }
 
-unsafe extern "C" fn mute(_: Env, _: Object, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn mute(_: Env, _: Object, args: *const JValue) -> JValue {
     if let Some(argument) = argument(args, 0) {
         MUTED.store(argument.z != 0, Ordering::Relaxed);
     }
     JValue::zero()
 }
 
-unsafe extern "C" fn yes(_: Env, _: Object, _: *const JValue) -> JValue {
+unsafe extern "sysv64" fn yes(_: Env, _: Object, _: *const JValue) -> JValue {
     JValue { z: 1 }
 }
 
-unsafe extern "C" fn full_volume(_: Env, _: Object, _: *const JValue) -> JValue {
+unsafe extern "sysv64" fn full_volume(_: Env, _: Object, _: *const JValue) -> JValue {
     JValue { i: 100 }
 }
 
@@ -205,7 +224,7 @@ fn session(object: Object) -> Option<Arc<Session>> {
 
 /// Prepares one direction and tells WebRTC where its buffer is.
 fn prepare(env: Env, object: Object, class: &str, session: Session) -> Option<()> {
-    type CacheBuffer = unsafe extern "C" fn(Env, Object, Object, i64);
+    type CacheBuffer = unsafe extern "sysv64" fn(Env, Object, Object, i64);
     let jni = JNI.get()?;
     let signature = "(Ljava/nio/ByteBuffer;J)V";
     let cache = jni.native_method(class, "nativeCacheDirectBufferAddress", signature)?;
@@ -222,7 +241,11 @@ fn prepare(env: Env, object: Object, class: &str, session: Session) -> Option<()
 }
 
 /// The size of a buffer in frames, or -1.
-unsafe extern "C" fn prepare_recorder(env: Env, object: Object, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn prepare_recorder(
+    env: Env,
+    object: Object,
+    args: *const JValue,
+) -> JValue {
     let refused = JValue { i: -1 };
     let (Some(rate), Some(channels), true) =
         (argument(args, 0), argument(args, 1), microphone_enabled())
@@ -243,7 +266,7 @@ fn player_frames(rate: i32, factor: f64) -> Option<i32> {
 }
 
 /// The size of the player's queue in bytes, or -1.
-unsafe extern "C" fn prepare_player(env: Env, object: Object, args: *const JValue) -> JValue {
+unsafe extern "sysv64" fn prepare_player(env: Env, object: Object, args: *const JValue) -> JValue {
     let refused = JValue { i: -1 };
     let (Some(rate), Some(channels), Some(factor)) =
         (argument(args, 0), argument(args, 1), argument(args, 2))
@@ -260,7 +283,7 @@ unsafe extern "C" fn prepare_player(env: Env, object: Object, args: *const JValu
         })
 }
 
-unsafe extern "C" fn player_size(_: Env, object: Object, _: *const JValue) -> JValue {
+unsafe extern "sysv64" fn player_size(_: Env, object: Object, _: *const JValue) -> JValue {
     let frames = session(object).map_or(0, |session| session.size / session.format.frame_size());
     JValue { i: frames as i32 }
 }
@@ -292,7 +315,7 @@ fn start(object: Object, class: &str, native: &str) -> Option<()> {
     Some(())
 }
 
-unsafe extern "C" fn start_recorder(_: Env, object: Object, _: *const JValue) -> JValue {
+unsafe extern "sysv64" fn start_recorder(_: Env, object: Object, _: *const JValue) -> JValue {
     let started = microphone_enabled() && start(object, RECORDER, "nativeDataIsRecorded").is_some();
     if started {
         info("Voice chat: the microphone is on");
@@ -302,12 +325,12 @@ unsafe extern "C" fn start_recorder(_: Env, object: Object, _: *const JValue) ->
     JValue { z: started.into() }
 }
 
-unsafe extern "C" fn start_player(_: Env, object: Object, _: *const JValue) -> JValue {
+unsafe extern "sysv64" fn start_player(_: Env, object: Object, _: *const JValue) -> JValue {
     let started = start(object, PLAYER, "nativeGetPlayoutData").is_some();
     JValue { z: started.into() }
 }
 
-unsafe extern "C" fn stop(_: Env, object: Object, _: *const JValue) -> JValue {
+unsafe extern "sysv64" fn stop(_: Env, object: Object, _: *const JValue) -> JValue {
     let session = lock(&SESSIONS)
         .as_mut()
         .and_then(|sessions| sessions.remove(&(object as usize)));
@@ -375,7 +398,7 @@ mod tests {
 
     #[test]
     fn nothing_is_called_after_a_stop() {
-        unsafe extern "C" fn count(_: Env, calls: Object, _: i32, _: i64) {
+        unsafe extern "sysv64" fn count(_: Env, calls: Object, _: i32, _: i64) {
             *calls.cast::<i32>() += 1;
         }
         let session = Session::new(Direction::Play, 16_000, 1).unwrap();

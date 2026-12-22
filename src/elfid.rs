@@ -148,7 +148,6 @@ pub struct ElfFile {
 /// seconds of every launch.
 struct SymbolTable {
     symbols: Vec<DynamicSymbol>,
-    #[cfg_attr(not(unix), allow(dead_code))]
     by_name: HashMap<String, usize>,
 }
 
@@ -316,10 +315,8 @@ impl ElfFile {
             .map_err(|error| format!("{}: {error}", self.display))
     }
 
-    #[cfg(unix)]
-    pub(crate) fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        use std::os::fd::AsRawFd;
-        self.file.as_raw_fd()
+    pub(crate) fn file(&self) -> &std::fs::File {
+        &self.file
     }
 
     pub fn program_headers(&self) -> Result<Vec<ProgramHeader>, String> {
@@ -794,7 +791,6 @@ impl ElfFile {
     }
 
     /// Find a dynamic symbol by name using a bounded symbol-table walk.
-    #[cfg(any(unix, test))]
     pub fn dynamic_symbol_named(&self, name: &str) -> Result<Option<DynamicSymbol>, String> {
         if let Some(table) = self.symbol_table() {
             let index = table.by_name.get(name);

@@ -3,6 +3,8 @@
 //! Runs Roblox behind a window: startup on its own thread, while the main
 //! thread serves the window and Roblox's main-thread messages.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::time::{Duration, Instant};
 
 use crate::elfid::ElfFile;
@@ -24,6 +26,7 @@ use super::{
 // Roblox posts main-thread work without any signal to wait for, so it has to be
 // polled. Only a waiting drawing thread ends the rest early. The default 50 us timer slack would stretch every rest by half.
 const REST: Duration = Duration::from_micros(100);
+#[cfg(unix)]
 const TIMER_SLACK_NANOS: libc::c_ulong = 10_000;
 // Input wakes the loop at once. This only catches events the display library
 // had already read, which do not wake it.
@@ -192,6 +195,7 @@ pub fn run(
     }
     let segments = guest.data_segments(session.elf);
     let started_size = display_size::window_size();
+    #[cfg(unix)]
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS) };
 
     let mut pumped = Instant::now();

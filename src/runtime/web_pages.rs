@@ -9,7 +9,9 @@
 
 use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -60,12 +62,24 @@ pub struct Request {
     pub domain_as_title: bool,
 }
 
+/// The way to the window's process, and back.
+#[cfg(unix)]
+type Commands = UnixStream;
+#[cfg(unix)]
+type Events = UnixStream;
+#[cfg(windows)]
+type Commands = std::process::ChildStdin;
+#[cfg(windows)]
+type Events = std::process::ChildStdout;
+
 struct OpenPage {
     id: u64,
     source: Source,
-    commands: UnixStream,
+    commands: Commands,
 }
 
+// On Windows, dropping the pipe already ends the process.
+#[cfg(unix)]
 impl Drop for OpenPage {
     /// Ends the window's process. `listen` still holds the socket, so dropping
     /// this end alone would not.
@@ -202,25 +216,41 @@ fn user_agent(version: &str) -> String {
     )
 }
 
-fn write(stream: &UnixStream, command: &Command) -> std::io::Result<()> {
+fn write(stream: &mut Commands, command: &Command) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(command)?;
     line.push(b'\n');
-    let mut stream = stream;
     stream.write_all(&line)
 }
 
-fn start_window(page: Page) -> std::io::Result<(UnixStream, std::process::Child)> {
-    let (ours, theirs) = UnixStream::pair()?;
+#[cfg(windows)]
+fn start_window(page: Page) -> std::io::Result<(Commands, Events, std::process::Child)> {
+    use std::process::Stdio;
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .arg(web_window::ARGUMENT)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let missing = || std::io::Error::other("the web window has no pipes");
+    let mut commands = child.stdin.take().ok_or_else(missing)?;
+    let events = child.stdout.take().ok_or_else(missing)?;
+    write(&mut commands, &Command::Open(page))?;
+    Ok((commands, events, child))
+}
+
+#[cfg(unix)]
+fn start_window(page: Page) -> std::io::Result<(Commands, Events, std::process::Child)> {
+    let (mut ours, theirs) = UnixStream::pair()?;
     let child = std::process::Command::new("/proc/self/exe")
         .arg(web_window::ARGUMENT)
         .stdin(OwnedFd::from(theirs))
         .stdout(std::process::Stdio::null())
         .spawn()?;
-    write(&ours, &Command::Open(page))?;
-    Ok((ours, child))
+    write(&mut ours, &Command::Open(page))?;
+    let events = ours.try_clone()?;
+    Ok((ours, events, child))
 }
 
-fn listen(id: u64, events: UnixStream, mut child: std::process::Child) {
+fn listen(id: u64, events: Events, mut child: std::process::Child) {
     for line in BufReader::new(events).lines() {
         let Ok(line) = line else { break };
         match serde_json::from_str(&line) {
@@ -268,11 +298,7 @@ pub fn open(request: Request, source: Source) {
         user_agent: user_agent(&version),
         cookie: super::session::current(),
     };
-    let started = start_window(page).and_then(|(commands, child)| {
-        let events = commands.try_clone()?;
-        Ok((commands, events, child))
-    });
-    match started {
+    match start_window(page) {
         Ok((commands, events, child)) => {
             state.last_id += 1;
             let id = state.last_id;
@@ -313,22 +339,24 @@ pub fn change_from_bus(json: &str) {
 }
 
 pub fn change(title: Option<&str>, visible: Option<bool>, domain_as_title: Option<bool>) {
-    let state = state();
-    let Some(page) = &state.page else { return };
+    let mut state = state();
+    let Some(page) = &mut state.page else {
+        return;
+    };
     let commands = [
         title.map(|title| Command::Title(title.to_string())),
         visible.map(Command::Visible),
         domain_as_title.map(Command::DomainAsTitle),
     ];
     for command in commands.into_iter().flatten() {
-        let _ = write(&page.commands, &command);
+        let _ = write(&mut page.commands, &command);
     }
 }
 
 /// Runs a script Roblox wrote for its own page.
 pub fn run_script(script: &str) {
-    if let Some(page) = &state().page {
-        let _ = write(&page.commands, &Command::Run(script.to_string()));
+    if let Some(page) = &mut state().page {
+        let _ = write(&mut page.commands, &Command::Run(script.to_string()));
     }
 }
 
@@ -378,20 +406,20 @@ type Object = *mut c_void;
 pub struct Entries {
     pub jni: JniRuntime,
     pub bus: Object,
-    pub publish: unsafe extern "C" fn(Env, Object, Object, Object),
+    pub publish: unsafe extern "sysv64" fn(Env, Object, Object, Object),
     /// The message that tells Roblox its window is gone.
     pub closed_message: String,
     pub engine_class: Object,
-    pub focus: unsafe extern "C" fn(Env, Object, Object, Object, Object),
+    pub focus: unsafe extern "sysv64" fn(Env, Object, Object, Object, Object),
     pub protocol_class: Object,
-    pub page_message: unsafe extern "C" fn(Env, Object, Object),
+    pub page_message: unsafe extern "sysv64" fn(Env, Object, Object),
 }
 
 // The Java objects are never freed, and only the main thread makes calls.
 unsafe impl Send for Entries {}
 unsafe impl Sync for Entries {}
 
-pub type Fire = unsafe extern "C" fn(Env, Object, Object, Object);
+pub type Fire = unsafe extern "sysv64" fn(Env, Object, Object, Object);
 
 /// How to answer BrowserService.
 pub struct Store {

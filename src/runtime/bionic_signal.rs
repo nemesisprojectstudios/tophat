@@ -2,8 +2,6 @@
 
 //! Bionic-to-glibc sigaction layout translation.
 
-#![cfg(target_os = "linux")]
-
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
@@ -30,7 +28,7 @@ struct HostSigaction {
     restorer: *mut c_void,
 }
 
-unsafe extern "C" {
+unsafe extern "sysv64" {
     #[link_name = "sigaction"]
     fn host_sigaction(
         signal: c_int,
@@ -64,7 +62,7 @@ unsafe fn host_mask_to_guest(host: *const HostSigSet) -> u64 {
     mask
 }
 
-pub unsafe extern "C" fn bionic_sigaction_ffi(
+pub unsafe extern "sysv64" fn bionic_sigaction_ffi(
     signal: c_int,
     action: *const BionicSigaction,
     old_action: *mut BionicSigaction,

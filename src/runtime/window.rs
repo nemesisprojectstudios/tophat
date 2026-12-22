@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Roblox window on Wayland or X11.
+//! The Roblox window on Wayland, X11 or Windows.
 //!
 //! The main thread owns it and pumps its events between Roblox's main-thread
 //! messages, so nothing here may block.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::num::NonZeroU32;
+#[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +22,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::platform::scancode::PhysicalKeyExtScancode;
+#[cfg(unix)]
 use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesExtWayland};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
@@ -81,9 +85,10 @@ impl App {
     fn create(&self, event_loop: &ActiveEventLoop) -> Result<Surface, String> {
         let attributes = Window::default_attributes()
             .with_title("Roblox")
-            .with_name("tophat", "tophat")
             .with_inner_size(LogicalSize::new(self.options.width, self.options.height))
             .with_min_inner_size(LogicalSize::new(MINIMUM.0, MINIMUM.1));
+        #[cfg(unix)]
+        let attributes = attributes.with_name("tophat", "tophat");
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| format!("cannot create the window: {error}"))?;
@@ -95,7 +100,10 @@ impl App {
         Ok(Surface {
             window,
             painter: Some(painter),
+            #[cfg(unix)]
             wayland: event_loop.is_wayland(),
+            #[cfg(windows)]
+            wayland: false,
         })
     }
 
@@ -143,6 +151,37 @@ impl App {
     }
 }
 
+/// The Linux kernel's number for a key, which Android uses. Both systems took
+/// the first ones from the original PC keyboard.
+fn kernel_code(code: u32) -> u32 {
+    if cfg!(unix) || code == 0 {
+        return code;
+    }
+    match code {
+        0x45 => 119,
+        0xe045 => 69,
+        0xe01c => 96,
+        0xe01d => 97,
+        0xe035 => 98,
+        0xe037 => 99,
+        0xe038 => 100,
+        0xe047 => 102,
+        0xe048 => 103,
+        0xe049 => 104,
+        0xe04b => 105,
+        0xe04d => 106,
+        0xe04f => 107,
+        0xe050 => 108,
+        0xe051 => 109,
+        0xe052 => 110,
+        0xe053 => 111,
+        0xe05b => 125,
+        0xe05c => 126,
+        0xe05d => 127,
+        code => code & 0x7f,
+    }
+}
+
 /// Roblox's number for a mouse button.
 fn button_number(button: MouseButton) -> Option<i32> {
     Some(match button {
@@ -167,7 +206,7 @@ impl App {
 
     fn key(&self, event: &KeyEvent) -> Option<InputEvent> {
         Some(InputEvent::Key(Key {
-            scan_code: event.physical_key.to_scancode()?,
+            scan_code: kernel_code(event.physical_key.to_scancode()?),
             pressed: event.state.is_pressed(),
             repeat: event.repeat,
             control: self.modifiers.control_key(),
@@ -345,7 +384,13 @@ impl GameWindow {
                 size.width,
                 size.height,
                 monitor.refresh_rate_millihertz().unwrap_or(0) as f64 / 1000.0,
-                if surface.wayland { "Wayland" } else { "X11" }
+                if cfg!(windows) {
+                    "Windows"
+                } else if surface.wayland {
+                    "Wayland"
+                } else {
+                    "X11"
+                }
             ));
             std::env::set_var(
                 display_size::DISPLAY_SIZE_ENVIRONMENT,
@@ -365,6 +410,44 @@ impl GameWindow {
 
     /// Rests until an event arrives or `timeout` passes. Returns whether events
     /// are waiting.
+    #[cfg(windows)]
+    pub fn wait(&self, timeout: Duration) -> bool {
+        use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{
+            CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT,
+        };
+        // Other waits end only at whole milliseconds.
+        thread_local!(static TIMER: HANDLE = unsafe {
+            let flags = CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
+            CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), flags, TIMER_ALL_ACCESS)
+        });
+        let mut has_events = false;
+        vulkan_slow::rest(|doorbell| {
+            let timer = TIMER.with(|timer| *timer);
+            let due = -((timeout.as_nanos() / 100).max(1) as i64);
+            let watched = [doorbell as HANDLE, timer];
+            // Windows before version 1803 has no such timer.
+            let (count, limit) = if timer.is_null() { (1, 1) } else { (2, 100) };
+            let ended = unsafe {
+                if !timer.is_null() {
+                    SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0);
+                }
+                let flags = MWMO_INPUTAVAILABLE;
+                MsgWaitForMultipleObjectsEx(count, watched.as_ptr(), limit, QS_ALLINPUT, flags)
+            };
+            has_events = ended == WAIT_OBJECT_0 + count;
+            ended == WAIT_OBJECT_0
+        });
+        has_events
+    }
+
+    /// Rests until an event arrives or `timeout` passes. Returns whether events
+    /// are waiting.
+    #[cfg(unix)]
     pub fn wait(&self, timeout: Duration) -> bool {
         let watch = |fd| libc::pollfd {
             fd,
@@ -410,7 +493,7 @@ impl GameWindow {
         };
         let window = &surface.window;
         if locked {
-            // X11 cannot hold the pointer still, only keep it inside.
+            // X11 and Windows cannot hold the pointer still, only keep it inside.
             let grabbed = window
                 .set_cursor_grab(CursorGrabMode::Locked)
                 .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));

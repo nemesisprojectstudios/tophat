@@ -6,8 +6,6 @@
 //! Local dependencies must be regular files beside the requesting library;
 //! cycles, links, path traversal and incompatible ELF identities are errors.
 
-#![cfg(all(unix, target_pointer_width = "64"))]
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 

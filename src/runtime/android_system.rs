@@ -2,9 +2,10 @@
 
 //! Android system properties, assertions and stack-check ABI symbols.
 
-#![cfg(unix)]
 #![allow(non_snake_case, non_upper_case_globals)]
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
@@ -44,7 +45,10 @@ fn property(name: *const c_char) -> String {
     }
 }
 
-pub unsafe extern "C" fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int {
+pub unsafe extern "sysv64" fn __system_property_get(
+    name: *const c_char,
+    value: *mut c_char,
+) -> c_int {
     if value.is_null() {
         return 0;
     }
@@ -60,7 +64,7 @@ fn abort_message() -> &'static Mutex<CString> {
     MESSAGE.get_or_init(|| Mutex::new(CString::new("").unwrap()))
 }
 
-pub unsafe extern "C" fn android_set_abort_message(message: *const c_char) {
+pub unsafe extern "sysv64" fn android_set_abort_message(message: *const c_char) {
     let message = if message.is_null() {
         CString::new("").unwrap()
     } else {
@@ -71,7 +75,7 @@ pub unsafe extern "C" fn android_set_abort_message(message: *const c_char) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = message;
 }
 
-pub unsafe extern "C" fn __assert(
+pub unsafe extern "sysv64" fn __assert(
     file: *const c_char,
     line: c_int,
     expression: *const c_char,
@@ -90,7 +94,7 @@ pub unsafe extern "C" fn __assert(
     libc::abort()
 }
 
-pub unsafe extern "C" fn __assert2(
+pub unsafe extern "sysv64" fn __assert2(
     file: *const c_char,
     line: c_int,
     function: *const c_char,
@@ -115,7 +119,7 @@ pub unsafe extern "C" fn __assert2(
     libc::abort()
 }
 
-pub extern "C" fn __stack_chk_fail_ffi() -> ! {
+pub extern "sysv64" fn __stack_chk_fail_ffi() -> ! {
     unsafe { libc::abort() }
 }
 

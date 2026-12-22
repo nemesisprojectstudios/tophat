@@ -2,8 +2,8 @@
 
 //! Android path translation and libc file-API adapters.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(windows)]
+use super::winlibc as libc;
 use super::paths::RuntimePaths;
 use super::ProcessEnvironment;
 use std::ffi::{c_char, c_int, CStr, CString};
@@ -29,7 +29,7 @@ const CA_BUNDLE_ALIASES: [&str; 8] = [
 ];
 
 fn bytes(path: &Path) -> Vec<u8> {
-    path.to_string_lossy().into_owned().into_bytes()
+    super::guest_path(path).into_bytes()
 }
 
 fn default_mappings() -> Vec<Mapping> {
@@ -72,6 +72,14 @@ fn default_mappings() -> Vec<Mapping> {
         register("rbx_bin/assets/content", active.assets_content.clone());
         register("rbx_bin/assets", active.root.join("assets"));
         register("content", active.assets_content.clone());
+        // Windows asks for special rights to make links, so there are none.
+        #[cfg(windows)]
+        for name in ["assets", "sober_apk", "libroblox.so"] {
+            let target = active.root.join(name);
+            register(&format!("rbx_bin/{name}"), target.clone());
+            let link = paths.data_root.join("rbx_bin").join(name);
+            register(&super::guest_path(&link), target);
+        }
     }
     if let Some(bundle) = HOST_CA_BUNDLES
         .iter()
@@ -83,7 +91,7 @@ fn default_mappings() -> Vec<Mapping> {
         if active.active {
             for directory in [active.assets_content, active.root.join("assets")] {
                 let alias = directory.join("ssl/cacert.pem");
-                register(&alias.to_string_lossy(), bundle.into());
+                register(&super::guest_path(&alias), bundle.into());
             }
         }
     }
@@ -122,11 +130,14 @@ fn translate_with(mappings: &[(Vec<u8>, Vec<u8>)], path: &[u8]) -> Vec<u8> {
 
 /// Host location of a path as the guest names it.
 pub fn host_location(android_path: &str) -> PathBuf {
-    use std::os::unix::ffi::OsStringExt;
     let mappings = mappings()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    std::ffi::OsString::from_vec(translate_with(&mappings, android_path.as_bytes())).into()
+    let path = translate_with(&mappings, android_path.as_bytes());
+    #[cfg(windows)]
+    return libc::host_path(&path);
+    #[cfg(unix)]
+    <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(path).into()
 }
 
 fn host_path(path: *const c_char) -> Option<CString> {
@@ -140,7 +151,7 @@ fn host_path(path: *const c_char) -> Option<CString> {
     CString::new(translate_with(&mappings, path)).ok()
 }
 
-pub unsafe extern "C" fn bionic_open_ffi(
+pub unsafe extern "sysv64" fn bionic_open_ffi(
     path: *const c_char,
     flags: c_int,
     mode: libc::mode_t,
@@ -151,18 +162,18 @@ pub unsafe extern "C" fn bionic_open_ffi(
     libc::open(path.as_ptr(), flags, mode)
 }
 
-pub unsafe extern "C" fn bionic_open_2_ffi(path: *const c_char, flags: c_int) -> c_int {
+pub unsafe extern "sysv64" fn bionic_open_2_ffi(path: *const c_char, flags: c_int) -> c_int {
     let Some(path) = host_path(path) else {
         return -1;
     };
     if flags & libc::O_CREAT != 0 {
         libc::open(path.as_ptr(), flags, 0o600)
     } else {
-        libc::open(path.as_ptr(), flags)
+        libc::open(path.as_ptr(), flags, 0)
     }
 }
 
-pub unsafe extern "C" fn bionic_fopen_ffi(
+pub unsafe extern "sysv64" fn bionic_fopen_ffi(
     path: *const c_char,
     mode: *const c_char,
 ) -> *mut libc::FILE {
@@ -172,28 +183,34 @@ pub unsafe extern "C" fn bionic_fopen_ffi(
     libc::fopen(path.as_ptr(), mode)
 }
 
-pub unsafe extern "C" fn bionic_access_ffi(path: *const c_char, mode: c_int) -> c_int {
+pub unsafe extern "sysv64" fn bionic_access_ffi(path: *const c_char, mode: c_int) -> c_int {
     let Some(path) = host_path(path) else {
         return -1;
     };
     libc::access(path.as_ptr(), mode)
 }
 
-pub unsafe extern "C" fn bionic_stat_ffi(path: *const c_char, output: *mut libc::stat) -> c_int {
+pub unsafe extern "sysv64" fn bionic_stat_ffi(
+    path: *const c_char,
+    output: *mut libc::stat,
+) -> c_int {
     let Some(path) = host_path(path) else {
         return -1;
     };
     libc::stat(path.as_ptr(), output)
 }
 
-pub unsafe extern "C" fn bionic_lstat_ffi(path: *const c_char, output: *mut libc::stat) -> c_int {
+pub unsafe extern "sysv64" fn bionic_lstat_ffi(
+    path: *const c_char,
+    output: *mut libc::stat,
+) -> c_int {
     let Some(path) = host_path(path) else {
         return -1;
     };
     libc::lstat(path.as_ptr(), output)
 }
 
-pub unsafe extern "C" fn bionic_statvfs_ffi(
+pub unsafe extern "sysv64" fn bionic_statvfs_ffi(
     path: *const c_char,
     output: *mut libc::statvfs,
 ) -> c_int {
@@ -203,7 +220,7 @@ pub unsafe extern "C" fn bionic_statvfs_ffi(
     libc::statvfs(path.as_ptr(), output)
 }
 
-pub unsafe extern "C" fn bionic_statfs_ffi(
+pub unsafe extern "sysv64" fn bionic_statfs_ffi(
     path: *const c_char,
     output: *mut libc::statfs,
 ) -> c_int {
@@ -213,21 +230,21 @@ pub unsafe extern "C" fn bionic_statfs_ffi(
     libc::statfs(path.as_ptr(), output)
 }
 
-pub unsafe extern "C" fn bionic_mkdir_ffi(path: *const c_char, mode: libc::mode_t) -> c_int {
+pub unsafe extern "sysv64" fn bionic_mkdir_ffi(path: *const c_char, mode: libc::mode_t) -> c_int {
     let Some(path) = host_path(path) else {
         return -1;
     };
     libc::mkdir(path.as_ptr(), mode)
 }
 
-pub unsafe extern "C" fn bionic_opendir_ffi(path: *const c_char) -> *mut libc::DIR {
+pub unsafe extern "sysv64" fn bionic_opendir_ffi(path: *const c_char) -> *mut libc::DIR {
     let Some(path) = host_path(path) else {
         return ptr::null_mut();
     };
     libc::opendir(path.as_ptr())
 }
 
-pub unsafe extern "C" fn bionic_rename_ffi(
+pub unsafe extern "sysv64" fn bionic_rename_ffi(
     old_path: *const c_char,
     new_path: *const c_char,
 ) -> c_int {
@@ -237,21 +254,21 @@ pub unsafe extern "C" fn bionic_rename_ffi(
     libc::rename(old_path.as_ptr(), new_path.as_ptr())
 }
 
-pub unsafe extern "C" fn bionic_unlink_ffi(path: *const c_char) -> c_int {
+pub unsafe extern "sysv64" fn bionic_unlink_ffi(path: *const c_char) -> c_int {
     let Some(path) = host_path(path) else {
         return -1;
     };
     libc::unlink(path.as_ptr())
 }
 
-pub unsafe extern "C" fn bionic_rmdir_ffi(path: *const c_char) -> c_int {
+pub unsafe extern "sysv64" fn bionic_rmdir_ffi(path: *const c_char) -> c_int {
     let Some(path) = host_path(path) else {
         return -1;
     };
     libc::rmdir(path.as_ptr())
 }
 
-pub unsafe extern "C" fn bionic_realpath_ffi(
+pub unsafe extern "sysv64" fn bionic_realpath_ffi(
     path: *const c_char,
     resolved: *mut c_char,
 ) -> *mut c_char {
@@ -261,7 +278,7 @@ pub unsafe extern "C" fn bionic_realpath_ffi(
     libc::realpath(path.as_ptr(), resolved)
 }
 
-pub unsafe extern "C" fn bionic_readlink_ffi(
+pub unsafe extern "sysv64" fn bionic_readlink_ffi(
     path: *const c_char,
     buffer: *mut c_char,
     size: usize,
@@ -272,7 +289,7 @@ pub unsafe extern "C" fn bionic_readlink_ffi(
     libc::readlink(path.as_ptr(), buffer, size)
 }
 
-pub unsafe extern "C" fn bionic_readlink_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_readlink_chk_ffi(
     path: *const c_char,
     buffer: *mut c_char,
     length: usize,

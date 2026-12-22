@@ -37,6 +37,13 @@ url = "2"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 crc32fast = "1"
 
+# Characters and words as users see them, for cursor movement. Already in the
+# lock tree through egui.
+unicode-segmentation = "1"
+# Vulkan types only (src/runtime/vulkan.rs). The host loader is opened at run
+# time, so nothing links to it.
+ash = { version = "0.38", default-features = false, features = ["debug", "std"] }
+
 [dev-dependencies]
 rand = "0.8"
 rcgen = "0.13"
@@ -47,19 +54,37 @@ rcgen = "0.13"
 # exposes mi_collect/mi_option_set for src/memory.rs (see docs/memory.md).
 mimalloc = "0.1"
 libmimalloc-sys = { version = "0.1", features = ["extended"] }
+# The Win32 functions behind src/runtime/winlibc.rs. Already in the lock tree.
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Globalization", "Win32_Media", "Win32_Networking_WinSock",
+    "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com",
+    "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_IO",
+    "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory",
+    "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time",
+    "Win32_UI_Input_XboxController", "Win32_UI_WindowsAndMessaging",
+] }
+# The same three as on Linux, below.
+arboard = { version = "3", default-features = false }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+softbuffer = { version = "0.4", default-features = false }
+# The pages Roblox opens for signing in and verification, in the browser engine
+# that Windows includes. The crate brings Microsoft's loader for it.
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader",
+    "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging",
+] }
+# Tells instructions from bytes that look like them in Roblox's code, before
+# src/runtime/winlibc/fault.rs changes any.
+iced-x86 = { version = "1", default-features = false, features = ["std", "decoder"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Copy and paste in Roblox's text boxes. A desktop without the data-control
 # protocol falls back to XWayland.
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
-# Characters and words as users see them, for cursor movement. Already in the
-# lock tree through egui.
-unicode-segmentation = "1"
 # The game window. winit is already in the lock tree through eframe.
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
-# Vulkan types only (src/runtime/vulkan.rs). The host loader is opened at run
-# time, so nothing links to it.
-ash = { version = "0.38", default-features = false, features = ["debug", "std"] }
 # A Wayland window only appears once it has a buffer. This paints it until
 # Roblox renders, without starting a GPU stack for a black rectangle.
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }

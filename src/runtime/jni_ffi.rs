@@ -641,21 +641,18 @@ pub struct JavaVmAttachArgs {
     pub group: *mut std::ffi::c_void,
 }
 
-#[cfg(target_pointer_width = "64")]
-unsafe extern "C" fn stub_word() -> u64 {
+unsafe extern "sysv64" fn stub_word() -> u64 {
     0
 }
 
-#[cfg(target_pointer_width = "64")]
-unsafe extern "C" fn stub_real() -> f64 {
+unsafe extern "sysv64" fn stub_real() -> f64 {
     0.0
 }
 
-unsafe extern "C" fn get_version_ffi(_env: *mut JniEnv) -> i32 {
+unsafe extern "sysv64" fn get_version_ffi(_env: *mut JniEnv) -> i32 {
     0x0001_0006
 }
 
-#[cfg(target_pointer_width = "64")]
 fn stubbed_native_interface() -> Result<JniNativeInterface, String> {
     let mut table = JniNativeInterface::zeroed();
     for (index, name) in NATIVE_SLOT_NAMES.iter().enumerate() {
@@ -693,7 +690,7 @@ mod tests {
         let mut table = JniNativeInterface::stubbed().unwrap();
         assert!(table.slot(slot::FIND_CLASS).is_some_and(|value| value != 0));
         // Call it: function addresses are not unique across codegen units.
-        let get_version: unsafe extern "C" fn(*mut JniEnv) -> i32 =
+        let get_version: unsafe extern "sysv64" fn(*mut JniEnv) -> i32 =
             unsafe { std::mem::transmute(table.slot(slot::GET_VERSION).unwrap()) };
         assert_eq!(unsafe { get_version(std::ptr::null_mut()) }, 0x0001_0006);
         assert_eq!(table.slot(NATIVE_SLOT_COUNT), None);
@@ -725,7 +722,6 @@ mod tests {
         assert_eq!(table.slot(INVOKE_SLOT_COUNT), None);
     }
 
-    #[cfg(target_pointer_width = "64")]
     #[test]
     fn c_byte_offsets_match_the_reference_probe() {
         assert_eq!(std::mem::size_of::<JniNativeInterface>(), 1872);
@@ -738,7 +734,6 @@ mod tests {
         assert_eq!(invoke_slot::GET_ENV * 8, 48);
     }
 
-    #[cfg(target_pointer_width = "64")]
     #[test]
     fn version_stub_returns_jni_1_6() {
         assert_eq!(

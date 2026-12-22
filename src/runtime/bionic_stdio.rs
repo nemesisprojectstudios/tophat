@@ -5,10 +5,10 @@
 //! Android's public LP64 FILE stride is 152 bytes. The guest sees three opaque
 //! standard-stream objects; host stdio remains responsible for the actual I/O.
 
-#![cfg(target_os = "linux")]
-
 use super::errno;
-use std::ffi::{c_char, c_int, c_void, VaList};
+use super::guest_abi::VaList;
+use crate::guest_variadic;
+use std::ffi::{c_char, c_int, c_void};
 use std::sync::Once;
 use std::sync::OnceLock;
 
@@ -28,7 +28,7 @@ static mut BIONIC_STDOUT: *mut libc::FILE = std::ptr::null_mut();
 static mut BIONIC_STDERR: *mut libc::FILE = std::ptr::null_mut();
 static INITIALIZE: Once = Once::new();
 
-unsafe extern "C" {
+unsafe extern "sysv64" {
     #[link_name = "stdin"]
     static mut HOST_STDIN: *mut libc::FILE;
     #[link_name = "stdout"]
@@ -141,7 +141,7 @@ pub(crate) unsafe fn call_vsnprintf(
     vsnprintf(buffer, size, format, arguments)
 }
 
-pub unsafe extern "C" fn bionic_fwrite_ffi(
+pub unsafe extern "sysv64" fn bionic_fwrite_ffi(
     buffer: *const c_void,
     size: usize,
     count: usize,
@@ -155,7 +155,7 @@ pub unsafe extern "C" fn bionic_fwrite_ffi(
     }
 }
 
-pub unsafe extern "C" fn bionic_fread_ffi(
+pub unsafe extern "sysv64" fn bionic_fread_ffi(
     buffer: *mut c_void,
     size: usize,
     count: usize,
@@ -169,7 +169,7 @@ pub unsafe extern "C" fn bionic_fread_ffi(
     }
 }
 
-pub unsafe extern "C" fn bionic_fflush_ffi(stream: *mut libc::FILE) -> c_int {
+pub unsafe extern "sysv64" fn bionic_fflush_ffi(stream: *mut libc::FILE) -> c_int {
     if stream.is_null() {
         return 0;
     }
@@ -181,7 +181,7 @@ pub unsafe extern "C" fn bionic_fflush_ffi(stream: *mut libc::FILE) -> c_int {
     }
 }
 
-pub unsafe extern "C" fn bionic_fclose_ffi(stream: *mut libc::FILE) -> c_int {
+pub unsafe extern "sysv64" fn bionic_fclose_ffi(stream: *mut libc::FILE) -> c_int {
     let stream = host_stream(stream);
     if stream.is_null() {
         libc::EOF
@@ -190,7 +190,7 @@ pub unsafe extern "C" fn bionic_fclose_ffi(stream: *mut libc::FILE) -> c_int {
     }
 }
 
-pub unsafe extern "C" fn bionic_feof_ffi(stream: *mut libc::FILE) -> c_int {
+pub unsafe extern "sysv64" fn bionic_feof_ffi(stream: *mut libc::FILE) -> c_int {
     let stream = host_stream(stream);
     if stream.is_null() {
         0
@@ -199,7 +199,7 @@ pub unsafe extern "C" fn bionic_feof_ffi(stream: *mut libc::FILE) -> c_int {
     }
 }
 
-pub unsafe extern "C" fn bionic_ferror_ffi(stream: *mut libc::FILE) -> c_int {
+pub unsafe extern "sysv64" fn bionic_ferror_ffi(stream: *mut libc::FILE) -> c_int {
     let stream = host_stream(stream);
     if stream.is_null() {
         0
@@ -208,14 +208,14 @@ pub unsafe extern "C" fn bionic_ferror_ffi(stream: *mut libc::FILE) -> c_int {
     }
 }
 
-pub unsafe extern "C" fn bionic_clearerr_ffi(stream: *mut libc::FILE) {
+pub unsafe extern "sysv64" fn bionic_clearerr_ffi(stream: *mut libc::FILE) {
     let stream = host_stream(stream);
     if !stream.is_null() {
         libc::clearerr(stream);
     }
 }
 
-pub unsafe extern "C" fn bionic_fileno_ffi(stream: *mut libc::FILE) -> c_int {
+pub unsafe extern "sysv64" fn bionic_fileno_ffi(stream: *mut libc::FILE) -> c_int {
     let stream = host_stream(stream);
     if stream.is_null() {
         -1
@@ -224,7 +224,7 @@ pub unsafe extern "C" fn bionic_fileno_ffi(stream: *mut libc::FILE) -> c_int {
     }
 }
 
-pub unsafe extern "C" fn bionic_fseek_ffi(
+pub unsafe extern "sysv64" fn bionic_fseek_ffi(
     stream: *mut libc::FILE,
     offset: libc::c_long,
     whence: c_int,
@@ -237,7 +237,7 @@ pub unsafe extern "C" fn bionic_fseek_ffi(
     }
 }
 
-pub unsafe extern "C" fn bionic_ftell_ffi(stream: *mut libc::FILE) -> libc::c_long {
+pub unsafe extern "sysv64" fn bionic_ftell_ffi(stream: *mut libc::FILE) -> libc::c_long {
     let stream = host_stream(stream);
     if stream.is_null() {
         -1
@@ -246,7 +246,7 @@ pub unsafe extern "C" fn bionic_ftell_ffi(stream: *mut libc::FILE) -> libc::c_lo
     }
 }
 
-pub unsafe extern "C" fn bionic_fseeko_ffi(
+pub unsafe extern "sysv64" fn bionic_fseeko_ffi(
     stream: *mut libc::FILE,
     offset: libc::off_t,
     whence: c_int,
@@ -259,7 +259,7 @@ pub unsafe extern "C" fn bionic_fseeko_ffi(
     }
 }
 
-pub unsafe extern "C" fn bionic_ftello_ffi(stream: *mut libc::FILE) -> libc::off_t {
+pub unsafe extern "sysv64" fn bionic_ftello_ffi(stream: *mut libc::FILE) -> libc::off_t {
     let stream = host_stream(stream);
     if stream.is_null() {
         -1
@@ -268,7 +268,7 @@ pub unsafe extern "C" fn bionic_ftello_ffi(stream: *mut libc::FILE) -> libc::off
     }
 }
 
-pub unsafe extern "C" fn bionic_fgets_ffi(
+pub unsafe extern "sysv64" fn bionic_fgets_ffi(
     string: *mut c_char,
     count: c_int,
     stream: *mut libc::FILE,
@@ -281,7 +281,7 @@ pub unsafe extern "C" fn bionic_fgets_ffi(
     }
 }
 
-pub unsafe extern "C" fn bionic_fputc_ffi(character: c_int, stream: *mut libc::FILE) -> c_int {
+pub unsafe extern "sysv64" fn bionic_fputc_ffi(character: c_int, stream: *mut libc::FILE) -> c_int {
     let stream = host_stream(stream);
     if stream.is_null() {
         libc::EOF
@@ -290,7 +290,10 @@ pub unsafe extern "C" fn bionic_fputc_ffi(character: c_int, stream: *mut libc::F
     }
 }
 
-pub unsafe extern "C" fn bionic_fputs_ffi(string: *const c_char, stream: *mut libc::FILE) -> c_int {
+pub unsafe extern "sysv64" fn bionic_fputs_ffi(
+    string: *const c_char,
+    stream: *mut libc::FILE,
+) -> c_int {
     let stream = host_stream(stream);
     if string.is_null() || stream.is_null() {
         libc::EOF
@@ -299,7 +302,7 @@ pub unsafe extern "C" fn bionic_fputs_ffi(string: *const c_char, stream: *mut li
     }
 }
 
-pub unsafe extern "C" fn bionic_getc_ffi(stream: *mut libc::FILE) -> c_int {
+pub unsafe extern "sysv64" fn bionic_getc_ffi(stream: *mut libc::FILE) -> c_int {
     let stream = host_stream(stream);
     if stream.is_null() {
         libc::EOF
@@ -308,7 +311,7 @@ pub unsafe extern "C" fn bionic_getc_ffi(stream: *mut libc::FILE) -> c_int {
     }
 }
 
-pub unsafe extern "C" fn bionic_fputwc_ffi(
+pub unsafe extern "sysv64" fn bionic_fputwc_ffi(
     character: libc::wchar_t,
     stream: *mut libc::FILE,
 ) -> u32 {
@@ -320,7 +323,7 @@ pub unsafe extern "C" fn bionic_fputwc_ffi(
     }
 }
 
-pub unsafe extern "C" fn bionic_setvbuf_ffi(
+pub unsafe extern "sysv64" fn bionic_setvbuf_ffi(
     stream: *mut libc::FILE,
     buffer: *mut c_char,
     mode: c_int,
@@ -334,7 +337,10 @@ pub unsafe extern "C" fn bionic_setvbuf_ffi(
     }
 }
 
-pub unsafe extern "C" fn bionic_ungetc_ffi(character: c_int, stream: *mut libc::FILE) -> c_int {
+pub unsafe extern "sysv64" fn bionic_ungetc_ffi(
+    character: c_int,
+    stream: *mut libc::FILE,
+) -> c_int {
     let stream = host_stream(stream);
     if stream.is_null() {
         libc::EOF
@@ -343,7 +349,7 @@ pub unsafe extern "C" fn bionic_ungetc_ffi(character: c_int, stream: *mut libc::
     }
 }
 
-pub unsafe extern "C" fn bionic_vfprintf_ffi(
+pub unsafe extern "sysv64" fn bionic_vfprintf_ffi(
     stream: *mut libc::FILE,
     format: *const c_char,
     arguments: VaList,
@@ -356,20 +362,9 @@ pub unsafe extern "C" fn bionic_vfprintf_ffi(
     vfprintf(stream, format, arguments)
 }
 
-pub unsafe extern "C" fn bionic_fprintf_ffi(
-    stream: *mut libc::FILE,
-    format: *const c_char,
-    arguments: ...
-) -> c_int {
-    let stream = host_stream(stream);
-    if format.is_null() || stream.is_null() {
-        return -1;
-    }
-    let _locale = ScopedBionicCLocale::new();
-    vfprintf(stream, format, arguments)
-}
+guest_variadic!(pub fn bionic_fprintf_ffi(*mut libc::FILE, *const c_char) -> c_int, "16", "rdx", bionic_vfprintf_ffi);
 
-pub unsafe extern "C" fn bionic_vfscanf_ffi(
+pub unsafe extern "sysv64" fn bionic_vfscanf_ffi(
     stream: *mut libc::FILE,
     format: *const c_char,
     arguments: VaList,
@@ -382,18 +377,7 @@ pub unsafe extern "C" fn bionic_vfscanf_ffi(
     vfscanf(stream, format, arguments)
 }
 
-pub unsafe extern "C" fn bionic_fscanf_ffi(
-    stream: *mut libc::FILE,
-    format: *const c_char,
-    arguments: ...
-) -> c_int {
-    let stream = host_stream(stream);
-    if format.is_null() || stream.is_null() {
-        return libc::EOF;
-    }
-    let _locale = ScopedBionicCLocale::new();
-    vfscanf(stream, format, arguments)
-}
+guest_variadic!(pub fn bionic_fscanf_ffi(*mut libc::FILE, *const c_char) -> c_int, "16", "rdx", bionic_vfscanf_ffi);
 
 unsafe fn checked_count(buffer_size: usize, size: usize, count: usize) -> usize {
     if size != 0 && count > buffer_size / size {
@@ -404,7 +388,7 @@ unsafe fn checked_count(buffer_size: usize, size: usize, count: usize) -> usize 
     }
 }
 
-pub unsafe extern "C" fn bionic_fread_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_fread_chk_ffi(
     buffer: *mut c_void,
     buffer_size: usize,
     size: usize,
@@ -418,7 +402,7 @@ pub unsafe extern "C" fn bionic_fread_chk_ffi(
     bionic_fread_ffi(buffer, size, count, stream)
 }
 
-pub unsafe extern "C" fn bionic_fwrite_chk_ffi(
+pub unsafe extern "sysv64" fn bionic_fwrite_chk_ffi(
     buffer: *const c_void,
     buffer_size: usize,
     size: usize,
@@ -500,7 +484,9 @@ mod tests {
     fn variadic_formatting_uses_the_host_stream() {
         unsafe {
             let stream = temporary_stream();
-            let written = bionic_fprintf_ffi(stream, c"value=%d".as_ptr(), 42);
+            type Print = unsafe extern "sysv64" fn(*mut libc::FILE, *const c_char, ...) -> c_int;
+            let print: Print = std::mem::transmute(bionic_fprintf_ffi as *const ());
+            let written = print(stream, c"value=%d".as_ptr(), 42);
             assert_eq!(written, 8);
             assert_eq!(bionic_fseek_ffi(stream, 0, libc::SEEK_SET), 0);
             let mut buffer = [0_u8; 16];

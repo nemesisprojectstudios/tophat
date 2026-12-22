@@ -5,9 +5,10 @@
 //! Scalar pthread handles remain host handles. Guest attribute buffers and
 //! TLS keys use Bionic's layouts and are translated at this boundary.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(unix)]
 use super::errno;
+#[cfg(windows)]
+use super::winlibc as libc;
 use super::guest_lifecycle::{self, GuestOwner};
 use std::cell::Cell;
 use std::ffi::{c_int, c_void};
@@ -16,6 +17,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 
 pub const BIONIC_DEFAULT_THREAD_STACK_SIZE: usize = 1024 * 1024 - 32 * 1024;
+#[cfg(unix)]
 const BIONIC_FALLBACK_THREAD_STACK_SIZE: usize = 2 * 1024 * 1024;
 const ATTR_FLAG_DETACHED: u32 = 1;
 const ATTR_FLAG_USER_STACK: u32 = 2;
@@ -35,12 +37,13 @@ pub struct BionicPthreadAttr {
     reserved: [u8; 16],
 }
 
-unsafe extern "C" {
+#[cfg(unix)]
+unsafe extern "sysv64" {
     #[link_name = "pthread_create"]
     fn host_pthread_create(
         thread: *mut libc::pthread_t,
         attr: *const libc::pthread_attr_t,
-        start: Option<unsafe extern "C-unwind" fn(*mut c_void) -> *mut c_void>,
+        start: Option<unsafe extern "sysv64-unwind" fn(*mut c_void) -> *mut c_void>,
         argument: *mut c_void,
     ) -> c_int;
     #[link_name = "pthread_attr_setguardsize"]
@@ -84,15 +87,50 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+#[cfg(windows)]
+pub use super::winlibc::{
+    bionic_pthread_create_ffi, bionic_pthread_getattr_np_ffi, bionic_pthread_setschedparam_ffi,
+    bionic_sched_setscheduler_ffi,
+};
+
+#[cfg(windows)]
+impl BionicPthreadAttr {
+    pub fn stack_size(&self) -> usize {
+        if self.stack_size == 0 {
+            BIONIC_DEFAULT_THREAD_STACK_SIZE
+        } else {
+            self.stack_size
+        }
+    }
+
+    pub fn is_detached(&self) -> bool {
+        self.flags & ATTR_FLAG_DETACHED != 0
+    }
+
+    pub fn with_stack(stack_base: *mut c_void, stack_size: usize, guard_size: usize) -> Self {
+        BionicPthreadAttr {
+            flags: 0,
+            stack_base,
+            stack_size,
+            guard_size,
+            sched_policy: libc::SCHED_OTHER,
+            sched_priority: 0,
+            reserved: [0; 16],
+        }
+    }
+}
+
 fn invalid_pointer(pointer: *const c_void) -> bool {
     pointer.is_null() || (pointer as usize) < 4096
 }
 
+#[cfg(unix)]
 fn reject_realtime_scheduling(policy: c_int) -> bool {
     let base = policy & !libc::SCHED_RESET_ON_FORK;
     base == libc::SCHED_FIFO || base == libc::SCHED_RR
 }
 
+#[cfg(unix)]
 fn guest_stack_size(attr: &BionicPthreadAttr) -> usize {
     if attr.stack_size == 0 {
         BIONIC_DEFAULT_THREAD_STACK_SIZE
@@ -101,6 +139,7 @@ fn guest_stack_size(attr: &BionicPthreadAttr) -> usize {
     }
 }
 
+#[cfg(unix)]
 fn guest_detach_state(attr: &BionicPthreadAttr) -> c_int {
     if attr.flags & ATTR_FLAG_DETACHED != 0 {
         libc::PTHREAD_CREATE_DETACHED
@@ -109,6 +148,7 @@ fn guest_detach_state(attr: &BionicPthreadAttr) -> c_int {
     }
 }
 
+#[cfg(unix)]
 unsafe fn copy_supported_attributes(
     source: &BionicPthreadAttr,
     destination: *mut libc::pthread_attr_t,
@@ -145,6 +185,7 @@ unsafe fn copy_supported_attributes(
     host_pthread_attr_setinheritsched(destination, libc::PTHREAD_INHERIT_SCHED)
 }
 
+#[cfg(unix)]
 unsafe fn copy_required_attributes(
     source: &BionicPthreadAttr,
     destination: *mut libc::pthread_attr_t,
@@ -156,6 +197,7 @@ unsafe fn copy_required_attributes(
     libc::pthread_attr_setstacksize(destination, guest_stack_size(source))
 }
 
+#[cfg(unix)]
 unsafe fn configure_safe_fallback(
     source: Option<&BionicPthreadAttr>,
     destination: *mut libc::pthread_attr_t,
@@ -178,18 +220,20 @@ unsafe fn configure_safe_fallback(
     libc::pthread_attr_setstacksize(destination, host_default.max(floor))
 }
 
+#[cfg(unix)]
 struct ThreadStartContext {
-    start: unsafe extern "C-unwind" fn(*mut c_void) -> *mut c_void,
+    start: unsafe extern "sysv64-unwind" fn(*mut c_void) -> *mut c_void,
     argument: *mut c_void,
 }
 
+#[cfg(unix)]
 // pthread_exit unwinds through this frame, so it must own nothing by then.
-unsafe extern "C-unwind" fn run_guest_thread(raw: *mut c_void) -> *mut c_void {
+unsafe extern "sysv64-unwind" fn run_guest_thread(raw: *mut c_void) -> *mut c_void {
     let ThreadStartContext { start, argument } = *Box::from_raw(raw.cast::<ThreadStartContext>());
     start(argument)
 }
 
-pub unsafe extern "C" fn bionic_pthread_attr_init_ffi(attr: *mut BionicPthreadAttr) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_attr_init_ffi(attr: *mut BionicPthreadAttr) -> c_int {
     if invalid_pointer(attr.cast()) {
         return libc::EINVAL;
     }
@@ -209,11 +253,13 @@ pub unsafe extern "C" fn bionic_pthread_attr_init_ffi(attr: *mut BionicPthreadAt
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_attr_destroy_ffi(_attr: *mut BionicPthreadAttr) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_attr_destroy_ffi(
+    _attr: *mut BionicPthreadAttr,
+) -> c_int {
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_attr_setstacksize_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_attr_setstacksize_ffi(
     attr: *mut BionicPthreadAttr,
     stack_size: usize,
 ) -> c_int {
@@ -225,7 +271,7 @@ pub unsafe extern "C" fn bionic_pthread_attr_setstacksize_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_attr_setdetachstate_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_attr_setdetachstate_ffi(
     attr: *mut BionicPthreadAttr,
     detach_state: c_int,
 ) -> c_int {
@@ -243,7 +289,7 @@ pub unsafe extern "C" fn bionic_pthread_attr_setdetachstate_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_attr_setschedparam_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_attr_setschedparam_ffi(
     attr: *mut BionicPthreadAttr,
     parameters: *const libc::sched_param,
 ) -> c_int {
@@ -254,7 +300,7 @@ pub unsafe extern "C" fn bionic_pthread_attr_setschedparam_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_attr_getstack_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_attr_getstack_ffi(
     attr: *const BionicPthreadAttr,
     stack_base: *mut *mut c_void,
     stack_size: *mut usize,
@@ -271,7 +317,8 @@ pub unsafe extern "C" fn bionic_pthread_attr_getstack_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_getattr_np_ffi(
+#[cfg(unix)]
+pub unsafe extern "sysv64" fn bionic_pthread_getattr_np_ffi(
     thread: libc::pthread_t,
     attr: *mut BionicPthreadAttr,
 ) -> c_int {
@@ -321,10 +368,11 @@ pub unsafe extern "C" fn bionic_pthread_getattr_np_ffi(
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_create_ffi(
+#[cfg(unix)]
+pub unsafe extern "sysv64" fn bionic_pthread_create_ffi(
     thread: *mut libc::pthread_t,
     attr: *const BionicPthreadAttr,
-    start: Option<unsafe extern "C-unwind" fn(*mut c_void) -> *mut c_void>,
+    start: Option<unsafe extern "sysv64-unwind" fn(*mut c_void) -> *mut c_void>,
     argument: *mut c_void,
 ) -> c_int {
     let Some(start) = start else {
@@ -408,7 +456,8 @@ pub unsafe extern "C" fn bionic_pthread_create_ffi(
     result
 }
 
-pub unsafe extern "C" fn bionic_pthread_setschedparam_ffi(
+#[cfg(unix)]
+pub unsafe extern "sysv64" fn bionic_pthread_setschedparam_ffi(
     thread: libc::pthread_t,
     policy: c_int,
     parameters: *const libc::sched_param,
@@ -419,7 +468,8 @@ pub unsafe extern "C" fn bionic_pthread_setschedparam_ffi(
     host_pthread_setschedparam(thread, policy, parameters)
 }
 
-pub unsafe extern "C" fn bionic_sched_setscheduler_ffi(
+#[cfg(unix)]
+pub unsafe extern "sysv64" fn bionic_sched_setscheduler_ffi(
     pid: libc::pid_t,
     policy: c_int,
     parameters: *const libc::sched_param,
@@ -461,7 +511,7 @@ struct KeyValue {
 }
 
 struct ThreadDestructor {
-    function: unsafe extern "C" fn(*mut c_void),
+    function: unsafe extern "sysv64" fn(*mut c_void),
     argument: *mut c_void,
     owner: GuestOwner,
     next: *mut ThreadDestructor,
@@ -551,8 +601,8 @@ pub fn run_thread_destructors() {
     });
 }
 
-pub unsafe extern "C" fn bionic_cxa_thread_atexit_impl_ffi(
-    destructor: Option<unsafe extern "C" fn(*mut c_void)>,
+pub unsafe extern "sysv64" fn bionic_cxa_thread_atexit_impl_ffi(
+    destructor: Option<unsafe extern "sysv64" fn(*mut c_void)>,
     argument: *mut c_void,
     dso_handle: *mut c_void,
 ) -> c_int {
@@ -603,7 +653,7 @@ fn clean_thread_keys() -> bool {
                 sequence,
                 value: ptr::null_mut(),
             });
-            let destructor: unsafe extern "C" fn(*mut c_void) =
+            let destructor: unsafe extern "sysv64" fn(*mut c_void) =
                 unsafe { std::mem::transmute(destructor) };
             unsafe { destructor(current.value) };
             called = true;
@@ -612,9 +662,9 @@ fn clean_thread_keys() -> bool {
     called
 }
 
-pub unsafe extern "C" fn bionic_pthread_key_create_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_key_create_ffi(
     key: *mut libc::pthread_key_t,
-    destructor: Option<unsafe extern "C" fn(*mut c_void)>,
+    destructor: Option<unsafe extern "sysv64" fn(*mut c_void)>,
 ) -> c_int {
     if key.is_null() {
         return libc::EINVAL;
@@ -638,7 +688,7 @@ pub unsafe extern "C" fn bionic_pthread_key_create_ffi(
     libc::EAGAIN
 }
 
-pub unsafe extern "C" fn bionic_pthread_key_delete_ffi(key: libc::pthread_key_t) -> c_int {
+pub unsafe extern "sysv64" fn bionic_pthread_key_delete_ffi(key: libc::pthread_key_t) -> c_int {
     let Some(index) = decode_key(key) else {
         return libc::EINVAL;
     };
@@ -655,7 +705,9 @@ pub unsafe extern "C" fn bionic_pthread_key_delete_ffi(key: libc::pthread_key_t)
     0
 }
 
-pub unsafe extern "C" fn bionic_pthread_getspecific_ffi(key: libc::pthread_key_t) -> *mut c_void {
+pub unsafe extern "sysv64" fn bionic_pthread_getspecific_ffi(
+    key: libc::pthread_key_t,
+) -> *mut c_void {
     let Some(index) = decode_key(key) else {
         return ptr::null_mut();
     };
@@ -668,7 +720,7 @@ pub unsafe extern "C" fn bionic_pthread_getspecific_ffi(key: libc::pthread_key_t
     }
 }
 
-pub unsafe extern "C" fn bionic_pthread_setspecific_ffi(
+pub unsafe extern "sysv64" fn bionic_pthread_setspecific_ffi(
     key: libc::pthread_key_t,
     value: *const c_void,
 ) -> c_int {
@@ -715,6 +767,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn realtime_scheduling_is_rejected() {
         assert!(reject_realtime_scheduling(libc::SCHED_FIFO));
@@ -724,7 +777,7 @@ mod tests {
 
     #[test]
     fn keys_are_encoded_and_values_are_thread_local() {
-        unsafe extern "C" fn destructor(_: *mut c_void) {}
+        unsafe extern "sysv64" fn destructor(_: *mut c_void) {}
         unsafe {
             let mut key = 0;
             assert_eq!(bionic_pthread_key_create_ffi(&mut key, Some(destructor)), 0);
@@ -742,7 +795,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         static CALLED: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn destructor(value: *mut c_void) {
+        unsafe extern "sysv64" fn destructor(value: *mut c_void) {
             CALLED.fetch_add(1, Ordering::Relaxed);
             let key = value as libc::pthread_key_t;
             assert!(bionic_pthread_getspecific_ffi(key).is_null());
@@ -790,16 +843,16 @@ mod tests {
 
     static ORDER: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-    unsafe extern "C" fn record(argument: *mut c_void) {
+    unsafe extern "sysv64" fn record(argument: *mut c_void) {
         ORDER.lock().unwrap().push(argument as usize);
     }
 
     #[test]
     fn thread_destructors_run_newest_first_before_key_destructors_on_every_exit() {
-        unsafe extern "C-unwind" {
+        unsafe extern "sysv64-unwind" {
             fn pthread_exit(value: *mut c_void) -> !;
         }
-        unsafe extern "C-unwind" fn guest_thread(argument: *mut c_void) -> *mut c_void {
+        unsafe extern "sysv64-unwind" fn guest_thread(argument: *mut c_void) -> *mut c_void {
             let key = argument as usize as libc::pthread_key_t;
             unsafe {
                 assert_eq!(bionic_pthread_setspecific_ffi(key, 3 as *const c_void), 0);
@@ -843,7 +896,7 @@ mod tests {
     fn thread_destructors_of_an_unloaded_guest_are_skipped() {
         use std::sync::atomic::AtomicUsize;
         static CALLED: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn destructor(_: *mut c_void) {
+        unsafe extern "sysv64" fn destructor(_: *mut c_void) {
             CALLED.fetch_add(1, Ordering::Relaxed);
         }
         let address = destructor as *const () as u64;

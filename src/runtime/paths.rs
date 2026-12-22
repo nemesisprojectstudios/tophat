@@ -701,7 +701,8 @@ fn publish_managed_payload_binding(binding: &ManagedPayloadBinding) -> Result<()
 
 #[cfg(not(unix))]
 fn publish_managed_payload_binding(_binding: &ManagedPayloadBinding) -> Result<(), String> {
-    Err("managed payload bindings require unix".to_string())
+    // `bionic_path` leads these paths to the payload instead of links.
+    Ok(())
 }
 
 /// Nightcap's PrepareManagedPayloadWorkingDirectory: links the active
@@ -927,7 +928,6 @@ mod tests {
         assert!(!active.active);
     }
 
-    #[cfg(unix)]
     #[test]
     fn managed_payload_bindings_publish_symlinks() {
         let temp = TempDir::new("bindings");
@@ -955,7 +955,6 @@ mod tests {
 
     #[test]
     fn adjacent_asset_path_resolution() {
-        #[cfg(unix)]
         {
             assert_eq!(
                 resolve_adjacent_roblox_asset_path(

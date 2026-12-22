@@ -4,11 +4,16 @@
 //! kind of Vulkan call that can hold up a frame, and what its drawing thread
 //! waited for.
 
+#[cfg(windows)]
+use super::winlibc as libc;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
+#[cfg(unix)]
 use std::fs::File;
-use std::os::fd::RawFd;
+#[cfg(unix)]
+pub use std::os::fd::RawFd as Bell;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -115,27 +120,47 @@ fn wake_calls() -> u64 {
 static MAIN_RESTS: AtomicBool = AtomicBool::new(false);
 
 /// Readable once the drawing thread waits, which is often for the main thread.
-fn doorbell() -> RawFd {
-    static BELL: OnceLock<RawFd> = OnceLock::new();
+#[cfg(unix)]
+fn doorbell() -> Bell {
+    static BELL: OnceLock<Bell> = OnceLock::new();
     *BELL.get_or_init(|| unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) })
+}
+
+/// Number of an event object that resets itself once a wait saw it.
+#[cfg(windows)]
+pub type Bell = usize;
+
+#[cfg(windows)]
+fn doorbell() -> Bell {
+    use windows_sys::Win32::System::Threading::CreateEventW;
+    static BELL: OnceLock<Bell> = OnceLock::new();
+    *BELL.get_or_init(|| unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) } as Bell)
 }
 
 /// Runs the main thread's rest, which has to end when the given descriptor is
 /// readable and to return whether it was.
-pub fn rest(run: impl FnOnce(RawFd) -> bool) {
+pub fn rest(run: impl FnOnce(Bell) -> bool) {
     MAIN_RESTS.store(true, Ordering::SeqCst);
     let was_rung = run(doorbell());
     MAIN_RESTS.store(false, Ordering::SeqCst);
     // A late ring stays readable, so the next rest ends at once and clears it.
     if was_rung {
+        #[cfg(unix)]
         let mut count = 0_u64;
+        #[cfg(unix)]
         unsafe { libc::read(doorbell(), (&raw mut count).cast(), 8) };
     }
 }
 
 fn ring() {
     if MAIN_RESTS.swap(false, Ordering::SeqCst) {
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::Threading::SetEvent(doorbell() as _)
+        };
+        #[cfg(unix)]
         let one = 1_u64;
+        #[cfg(unix)]
         unsafe { libc::write(doorbell(), (&raw const one).cast(), 8) };
     }
 }
@@ -171,7 +196,14 @@ pub fn wakes(object: usize) {
     }
 }
 
+/// Windows does not tell how long a thread waited for a processor.
+#[cfg(windows)]
+fn queued_nanos() -> u64 {
+    0
+}
+
 /// Nanoseconds this thread could have run but did not.
+#[cfg(unix)]
 fn queued_nanos() -> u64 {
     thread_local!(static STATISTICS: Option<File> = File::open("/proc/thread-self/schedstat").ok());
     let mut text = [0_u8; 96];
@@ -190,6 +222,9 @@ fn thread_name(thread: i32) -> String {
     if thread == 0 {
         return "a timer".to_string();
     }
+    #[cfg(windows)]
+    return libc::thread_name(thread).unwrap_or_else(|| "a thread without a name".to_string());
+    #[cfg(unix)]
     std::fs::read_to_string(format!("/proc/self/task/{thread}/comm")).map_or_else(
         |_| "a closed thread".to_string(),
         |name| name.trim().to_string(),
@@ -515,7 +550,12 @@ mod tests {
     #[test]
     fn a_ring_ends_the_rest_once() {
         let _bell = lock(&BELL);
-        let poll = |bell: RawFd| {
+        #[cfg(windows)]
+        let poll = |bell: Bell| unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(bell as _, 0) == 0
+        };
+        #[cfg(unix)]
+        let poll = |bell: Bell| {
             let mut watched = libc::pollfd {
                 fd: bell,
                 events: libc::POLLIN,

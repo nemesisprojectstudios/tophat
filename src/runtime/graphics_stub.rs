@@ -2,7 +2,6 @@
 
 //! Fail-closed EGL/GLES and compression-trace stubs for headless inspection.
 
-#![cfg(unix)]
 #![allow(non_snake_case)]
 
 use std::cell::Cell;
@@ -29,7 +28,7 @@ fn egl_error(error: i32) {
 
 macro_rules! gl_void {
     ($($name:ident),* $(,)?) => {$(
-        pub extern "C" fn $name() {
+        pub extern "sysv64" fn $name() {
             gl_error();
         }
     )*};
@@ -37,7 +36,7 @@ macro_rules! gl_void {
 
 macro_rules! egl_void_false {
     ($($name:ident),* $(,)?) => {$(
-        pub extern "C" fn $name() -> u32 {
+        pub extern "sysv64" fn $name() -> u32 {
             egl_error(EGL_BAD_DISPLAY);
             0
         }
@@ -46,43 +45,43 @@ macro_rules! egl_void_false {
 
 macro_rules! egl_null_handle {
     ($($name:ident),* $(,)?) => {$(
-        pub extern "C" fn $name() -> *mut c_void {
+        pub extern "sysv64" fn $name() -> *mut c_void {
             egl_error(EGL_NOT_INITIALIZED);
             ptr::null_mut()
         }
     )*};
 }
 
-pub extern "C" fn glGetError() -> u32 {
+pub extern "sysv64" fn glGetError() -> u32 {
     GL_ERROR.with(|error| error.replace(0))
 }
 
-pub extern "C" fn glGetString() -> *const u8 {
+pub extern "sysv64" fn glGetString() -> *const u8 {
     gl_error();
     ptr::null()
 }
 
-pub extern "C" fn glCreateShader() -> u32 {
+pub extern "sysv64" fn glCreateShader() -> u32 {
     gl_error();
     0
 }
 
-pub extern "C" fn glCreateProgram() -> u32 {
+pub extern "sysv64" fn glCreateProgram() -> u32 {
     gl_error();
     0
 }
 
-pub extern "C" fn glCheckFramebufferStatus() -> u32 {
+pub extern "sysv64" fn glCheckFramebufferStatus() -> u32 {
     gl_error();
     GL_FRAMEBUFFER_UNSUPPORTED
 }
 
-pub extern "C" fn glGetUniformLocation() -> i32 {
+pub extern "sysv64" fn glGetUniformLocation() -> i32 {
     gl_error();
     -1
 }
 
-pub unsafe extern "C" fn glGetIntegerv(_name: u32, data: *mut i32) {
+pub unsafe extern "sysv64" fn glGetIntegerv(_name: u32, data: *mut i32) {
     gl_error();
     if !data.is_null() {
         if _name == 0x0ba2 {
@@ -93,14 +92,14 @@ pub unsafe extern "C" fn glGetIntegerv(_name: u32, data: *mut i32) {
     }
 }
 
-pub unsafe extern "C" fn glGetShaderiv(_shader: u32, _name: u32, parameters: *mut i32) {
+pub unsafe extern "sysv64" fn glGetShaderiv(_shader: u32, _name: u32, parameters: *mut i32) {
     gl_error();
     if !parameters.is_null() {
         *parameters = 0;
     }
 }
 
-pub unsafe extern "C" fn glGetProgramiv(_program: u32, _name: u32, parameters: *mut i32) {
+pub unsafe extern "sysv64" fn glGetProgramiv(_program: u32, _name: u32, parameters: *mut i32) {
     gl_error();
     if !parameters.is_null() {
         *parameters = 0;
@@ -120,7 +119,7 @@ unsafe fn copy_log(buffer_size: i32, length: *mut i32, log: *mut c_char, message
     *log.add(count) = 0;
 }
 
-pub unsafe extern "C" fn glGetShaderInfoLog(
+pub unsafe extern "sysv64" fn glGetShaderInfoLog(
     _shader: u32,
     buffer_size: i32,
     length: *mut i32,
@@ -130,7 +129,7 @@ pub unsafe extern "C" fn glGetShaderInfoLog(
     copy_log(buffer_size, length, log, b"real GLES backend unavailable");
 }
 
-pub unsafe extern "C" fn glGetProgramInfoLog(
+pub unsafe extern "sysv64" fn glGetProgramInfoLog(
     _program: u32,
     buffer_size: i32,
     length: *mut i32,
@@ -140,7 +139,7 @@ pub unsafe extern "C" fn glGetProgramInfoLog(
     copy_log(buffer_size, length, log, b"real GLES backend unavailable");
 }
 
-pub unsafe extern "C" fn glGetActiveUniform(
+pub unsafe extern "sysv64" fn glGetActiveUniform(
     _program: u32,
     _index: u32,
     buffer_size: i32,
@@ -159,29 +158,29 @@ pub unsafe extern "C" fn glGetActiveUniform(
     copy_log(buffer_size, length, name, b"");
 }
 
-pub unsafe extern "C" fn glGenObjects(count: i32, objects: *mut u32) {
+pub unsafe extern "sysv64" fn glGenObjects(count: i32, objects: *mut u32) {
     gl_error();
     if count > 0 && !objects.is_null() {
         ptr::write_bytes(objects, 0, count as usize);
     }
 }
 
-pub extern "C" fn eglGetError() -> i32 {
+pub extern "sysv64" fn eglGetError() -> i32 {
     EGL_ERROR.with(|error| error.replace(0x3000))
 }
 
-pub extern "C" fn eglGetProcAddress() -> *mut c_void {
+pub extern "sysv64" fn eglGetProcAddress() -> *mut c_void {
     ptr::null_mut()
 }
 
-pub extern "C" fn eglGetCurrentContext() -> *mut c_void {
+pub extern "sysv64" fn eglGetCurrentContext() -> *mut c_void {
     ptr::null_mut()
 }
 
-pub extern "C" fn ZSTD_trace_compress_begin() {}
-pub extern "C" fn ZSTD_trace_compress_end() {}
-pub extern "C" fn ZSTD_trace_decompress_begin() {}
-pub extern "C" fn ZSTD_trace_decompress_end() {}
+pub extern "sysv64" fn ZSTD_trace_compress_begin() {}
+pub extern "sysv64" fn ZSTD_trace_compress_end() {}
+pub extern "sysv64" fn ZSTD_trace_decompress_begin() {}
+pub extern "sysv64" fn ZSTD_trace_decompress_end() {}
 
 gl_void!(
     glActiveTexture,

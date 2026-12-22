@@ -2,15 +2,15 @@
 
 //! Bionic C-locale formatting, conversion and locale-object adapters.
 
-#![cfg(target_os = "linux")]
-
 use super::bionic_stdio::ScopedBionicCLocale;
 use super::errno;
-use std::ffi::{c_char, c_int, CStr, VaList};
+use super::guest_abi::VaList;
+use crate::guest_variadic;
+use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
 use std::sync::OnceLock;
 
-unsafe extern "C" {
+unsafe extern "sysv64" {
     #[link_name = "vsnprintf"]
     fn host_vsnprintf(
         buffer: *mut c_char,
@@ -41,7 +41,7 @@ unsafe extern "C" {
     fn host_newlocale(mask: c_int, name: *const c_char, base: libc::locale_t) -> libc::locale_t;
 }
 
-pub unsafe extern "C" fn bionic_vsnprintf_ffi(
+pub unsafe extern "sysv64" fn bionic_vsnprintf_ffi(
     buffer: *mut c_char,
     size: usize,
     format: *const c_char,
@@ -51,22 +51,16 @@ pub unsafe extern "C" fn bionic_vsnprintf_ffi(
     host_vsnprintf(buffer, size, format, arguments)
 }
 
-pub unsafe extern "C" fn bionic_snprintf_ffi(
-    buffer: *mut c_char,
-    size: usize,
-    format: *const c_char,
-    arguments: ...
-) -> c_int {
-    let _locale = ScopedBionicCLocale::new();
-    host_vsnprintf(buffer, size, format, arguments)
-}
+guest_variadic!(pub fn bionic_snprintf_ffi(*mut c_char, usize, *const c_char) -> c_int, "24", "rcx", bionic_vsnprintf_ffi);
 
-pub unsafe extern "C" fn bionic_printf_ffi(format: *const c_char, arguments: ...) -> c_int {
+unsafe extern "sysv64" fn bionic_vprintf_ffi(format: *const c_char, arguments: VaList) -> c_int {
     let _locale = ScopedBionicCLocale::new();
     host_vprintf(format, arguments)
 }
 
-pub unsafe extern "C" fn bionic_vsscanf_ffi(
+guest_variadic!(pub fn bionic_printf_ffi(*const c_char) -> c_int, "8", "rsi", bionic_vprintf_ffi);
+
+pub unsafe extern "sysv64" fn bionic_vsscanf_ffi(
     input: *const c_char,
     format: *const c_char,
     arguments: VaList,
@@ -75,16 +69,9 @@ pub unsafe extern "C" fn bionic_vsscanf_ffi(
     host_vsscanf(input, format, arguments)
 }
 
-pub unsafe extern "C" fn bionic_sscanf_ffi(
-    input: *const c_char,
-    format: *const c_char,
-    arguments: ...
-) -> c_int {
-    let _locale = ScopedBionicCLocale::new();
-    host_vsscanf(input, format, arguments)
-}
+guest_variadic!(pub fn bionic_sscanf_ffi(*const c_char, *const c_char) -> c_int, "16", "rdx", bionic_vsscanf_ffi);
 
-pub unsafe extern "C" fn bionic_vasprintf_ffi(
+pub unsafe extern "sysv64" fn bionic_vasprintf_ffi(
     result: *mut *mut c_char,
     format: *const c_char,
     arguments: VaList,
@@ -93,22 +80,22 @@ pub unsafe extern "C" fn bionic_vasprintf_ffi(
     host_vasprintf(result, format, arguments)
 }
 
-pub unsafe extern "C" fn bionic_strtod_ffi(text: *const c_char, end: *mut *mut c_char) -> f64 {
+pub unsafe extern "sysv64" fn bionic_strtod_ffi(text: *const c_char, end: *mut *mut c_char) -> f64 {
     let _locale = ScopedBionicCLocale::new();
     host_strtod(text, end)
 }
 
-pub unsafe extern "C" fn bionic_strtof_ffi(text: *const c_char, end: *mut *mut c_char) -> f32 {
+pub unsafe extern "sysv64" fn bionic_strtof_ffi(text: *const c_char, end: *mut *mut c_char) -> f32 {
     let _locale = ScopedBionicCLocale::new();
     host_strtof(text, end)
 }
 
-pub unsafe extern "C" fn bionic_atof_ffi(text: *const c_char) -> f64 {
+pub unsafe extern "sysv64" fn bionic_atof_ffi(text: *const c_char) -> f64 {
     let _locale = ScopedBionicCLocale::new();
     host_strtod(text, ptr::null_mut())
 }
 
-pub unsafe extern "C" fn bionic_strftime_ffi(
+pub unsafe extern "sysv64" fn bionic_strftime_ffi(
     buffer: *mut c_char,
     size: usize,
     format: *const c_char,
@@ -118,7 +105,7 @@ pub unsafe extern "C" fn bionic_strftime_ffi(
     host_strftime(buffer, size, format, time)
 }
 
-pub unsafe extern "C" fn bionic_strftime_l_ffi(
+pub unsafe extern "sysv64" fn bionic_strftime_l_ffi(
     buffer: *mut c_char,
     size: usize,
     format: *const c_char,
@@ -128,7 +115,7 @@ pub unsafe extern "C" fn bionic_strftime_l_ffi(
     bionic_strftime_ffi(buffer, size, format, time)
 }
 
-pub unsafe extern "C" fn bionic_localeconv_ffi() -> *mut libc::lconv {
+pub unsafe extern "sysv64" fn bionic_localeconv_ffi() -> *mut libc::lconv {
     static CONVERSION: OnceLock<usize> = OnceLock::new();
     let address = CONVERSION.get_or_init(|| {
         let _locale = ScopedBionicCLocale::new();
@@ -141,7 +128,7 @@ pub unsafe extern "C" fn bionic_localeconv_ffi() -> *mut libc::lconv {
     *address as *mut libc::lconv
 }
 
-pub unsafe extern "C" fn bionic_newlocale_ffi(
+pub unsafe extern "sysv64" fn bionic_newlocale_ffi(
     category_mask: c_int,
     name: *const c_char,
     _base: libc::locale_t,
@@ -181,7 +168,9 @@ mod tests {
     fn formatting_and_scanning_use_c_locale() {
         unsafe {
             let mut buffer = [0_u8; 32];
-            let written = bionic_snprintf_ffi(
+            type Print = unsafe extern "sysv64" fn(*mut c_char, usize, *const c_char, ...) -> c_int;
+            let print: Print = std::mem::transmute(bionic_snprintf_ffi as *const ());
+            let written = print(
                 buffer.as_mut_ptr().cast(),
                 buffer.len(),
                 c"%.1f".as_ptr(),
@@ -190,7 +179,9 @@ mod tests {
             assert_eq!(written, 3);
             assert_eq!(&buffer[..3], b"0.5");
             let mut value = 0_i32;
-            let scanned = bionic_sscanf_ffi(c"42".as_ptr(), c"%d".as_ptr(), &mut value);
+            type Scan = unsafe extern "sysv64" fn(*const c_char, *const c_char, ...) -> c_int;
+            let scan: Scan = std::mem::transmute(bionic_sscanf_ffi as *const ());
+            let scanned = scan(c"42".as_ptr(), c"%d".as_ptr(), &mut value);
             assert_eq!(scanned, 1);
             assert_eq!(value, 42);
         }

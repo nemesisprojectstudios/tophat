@@ -2,8 +2,6 @@
 
 //! Guest ELF images exposed through the Bionic program-header iterator.
 
-#![cfg(unix)]
-
 use std::ffi::{c_char, c_void, CString};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -34,7 +32,7 @@ pub struct DLPhdrInfo {
     pub tls_data: *mut c_void,
 }
 
-type Callback = unsafe extern "C" fn(*mut DLPhdrInfo, usize, *mut c_void) -> i32;
+type Callback = unsafe extern "sysv64" fn(*mut DLPhdrInfo, usize, *mut c_void) -> i32;
 
 struct GuestImage {
     load_bias: u64,
@@ -91,7 +89,10 @@ pub fn register(elf: &ElfFile, load_bias: u64, name: &str) -> Result<Registratio
     Ok(Registration { load_bias })
 }
 
-pub unsafe extern "C" fn dl_iterate_phdr_ffi(callback: Option<Callback>, data: *mut c_void) -> i32 {
+pub unsafe extern "sysv64" fn dl_iterate_phdr_ffi(
+    callback: Option<Callback>,
+    data: *mut c_void,
+) -> i32 {
     let Some(callback) = callback else {
         return -1;
     };
@@ -133,7 +134,11 @@ mod tests {
         phdr_null: bool,
     }
 
-    unsafe extern "C" fn count_image(info: *mut DLPhdrInfo, size: usize, data: *mut c_void) -> i32 {
+    unsafe extern "sysv64" fn count_image(
+        info: *mut DLPhdrInfo,
+        size: usize,
+        data: *mut c_void,
+    ) -> i32 {
         if (*info).address != 0x12345000 {
             return 0;
         }
