@@ -93,7 +93,7 @@ pub fn is_solved_feature(feature: &str) -> bool {
 #[path = "web_window/webkit.rs"]
 mod engine;
 #[cfg(windows)]
-#[path = "web_window/webview2.rs"]
+#[path = "windows/webview2.rs"]
 mod engine;
 pub use engine::run;
 

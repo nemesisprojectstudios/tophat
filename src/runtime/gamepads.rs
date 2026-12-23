@@ -305,7 +305,7 @@ impl Pad {
 #[path = "gamepads_linux.rs"]
 mod system;
 #[cfg(windows)]
-#[path = "gamepads_windows.rs"]
+#[path = "windows/gamepads.rs"]
 mod system;
 pub use system::Gamepads;
 

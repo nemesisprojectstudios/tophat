@@ -45,7 +45,8 @@ src/
   elfid.rs     pure-Rust ELF identity and dynamic-table inspection
   android_reloc.rs  MIT-licensed Android APS2 relocation decoder
   runtime/     paths, launch parsing and Bionic/linker shims
-  runtime/winlibc/    the Linux C library that Roblox expects, on Windows
+  runtime/windows/    all code that only runs on Windows: the Linux C library
+                      that Roblox expects, WASAPI, WebView2
   logger.rs    rolling log file + in-memory ring (reused from Ruststrap)
   memory.rs    allocator tuning + idle memory release (reused; see docs/memory.md)
   paths.rs     config/data/log directories per OS
