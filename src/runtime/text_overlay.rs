@@ -83,7 +83,47 @@ pub struct TextOverlay {
     searched: HashSet<char>,
 }
 
+/// The first of Windows' own fonts that has a character.
+#[cfg(windows)]
+fn system_font(character: char) -> Option<FontData> {
+    const FONTS: [&str; 5] = [
+        "segoeui.ttf",
+        "seguisym.ttf",
+        "LeelawUI.ttf",
+        "Nirmala.ttf",
+        "Nirmala.ttc",
+    ];
+    // Large, so only looked into for these scripts.
+    const EAST_ASIAN: [&str; 4] = ["msyh.ttc", "malgun.ttf", "YuGothM.ttc", "msgothic.ttc"];
+    let is_east_asian = matches!(u32::from(character),
+        0x1100..=0x11ff | 0x2e80..=0xd7ff | 0xf900..=0xfaff | 0xff00..=0xffef | 0x2_0000..=0x3_ffff);
+    let names = if is_east_asian {
+        &EAST_ASIAN[..]
+    } else {
+        &FONTS
+    };
+    let folder = PathBuf::from(std::env::var_os("SystemRoot")?).join("Fonts");
+    names
+        .iter()
+        .filter_map(|name| std::fs::read(folder.join(name)).ok())
+        .map(FontData::from_owned)
+        .find(|font| has_character(font, character))
+}
+
+#[cfg(windows)]
+fn has_character(font: &FontData, character: char) -> bool {
+    let mut definitions = FontDefinitions::empty();
+    let data = Arc::new(font.clone());
+    definitions.font_data.insert("one".to_string(), data);
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        definitions.families.insert(family, vec!["one".to_string()]);
+    }
+    Fonts::new(TextOptions::default(), definitions)
+        .has_glyph(&FontId::proportional(16.0), character)
+}
+
 /// The font the system would use for a character.
+#[cfg(unix)]
 fn system_font(character: char) -> Option<FontData> {
     let output = std::process::Command::new("fc-match")
         .args(["-f", "%{index}\n%{file}\n%{charset}"])
@@ -102,6 +142,7 @@ fn system_font(character: char) -> Option<FontData> {
 }
 
 /// Whether fontconfig's list of hexadecimal ranges has a character.
+#[cfg(unix)]
 fn is_in_charset(charset: &str, character: u32) -> bool {
     charset.split_whitespace().any(|range| {
         let (first, last) = range.split_once('-').unwrap_or((range, range));
@@ -454,6 +495,14 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_font_is_asked_for_its_characters() {
+        let fonts = FontDefinitions::default();
+        let font = &fonts.font_data["Ubuntu-Light"];
+        assert!(has_character(font, 'é') && !has_character(font, '한'));
+    }
+
     #[test]
     fn an_empty_box_shows_only_a_cursor() {
         let drawn = draw(text_box(""));
@@ -486,6 +535,7 @@ mod tests {
         assert_ne!(draw(text_box("abc")), draw(text_box("W.i")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn charsets_are_lists_of_ranges() {
         assert!(is_in_charset("20-7e 65e5 ac00-d7a3", 0x65e5));
