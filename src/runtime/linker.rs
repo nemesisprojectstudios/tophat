@@ -801,6 +801,9 @@ impl LinkerRegistry {
         register_egl!(eglSwapInterval);
         register_egl!(eglTerminate);
 
+        #[cfg(target_os = "linux")]
+        super::opengl::register(self);
+
         register_zstd!(ZSTD_trace_compress_begin);
         register_zstd!(ZSTD_trace_compress_end);
         register_zstd!(ZSTD_trace_decompress_begin);

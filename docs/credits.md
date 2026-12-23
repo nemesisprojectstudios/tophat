@@ -28,6 +28,8 @@ dependencies.
   startup/constructor policy.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
+- The OpenGL backend follows the idea of Nightcap's `opengl` backend; the code is
+  Tophat's own.
 - **png** (image-rs contributors, MIT or Apache-2.0) reads and writes the
   player's textures. Their names, hash and scaling follow Nightcap's
   texture_override.cc.

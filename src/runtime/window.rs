@@ -41,6 +41,7 @@ pub struct Options {
     /// Turns the camera by what the mouse reports, whatever the display's scale.
     pub raw_mouse: bool,
     pub pacing: Pacing,
+    pub opengl: bool,
 }
 
 struct Surface {
@@ -88,7 +89,7 @@ impl App {
             .create_window(attributes)
             .map_err(|error| format!("cannot create the window: {error}"))?;
         let window = Arc::new(window);
-        vulkan::attach(&window, self.options.pacing)?;
+        vulkan::attach(&window, self.options.pacing, self.options.opengl)?;
         let painter = softbuffer::Context::new(window.clone())
             .and_then(|context| softbuffer::Surface::new(&context, window.clone()))
             .map_err(|error| format!("cannot draw to the window: {error}"))?;

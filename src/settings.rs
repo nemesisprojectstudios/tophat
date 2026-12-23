@@ -257,9 +257,9 @@ const LINUX: &[Section] = &[
             ),
             setting(
                 "Graphics backend",
-                "Tophat only draws with Vulkan so far.",
+                "OpenGL is for graphics cards without a working Vulkan driver, and usually slower.",
                 Place::Tophat("graphics.backend"),
-                Kind::Choice(&[("Vulkan", "direct-vulkan")]),
+                Kind::Choice(&[("Vulkan", "direct-vulkan"), ("OpenGL", "opengl")]),
                 "direct-vulkan",
             ),
             setting(
