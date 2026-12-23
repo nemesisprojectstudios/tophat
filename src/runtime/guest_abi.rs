@@ -166,4 +166,56 @@ mod tests {
         };
         assert_eq!(total, f64::from(0b1_1010_1011) + 4.5);
     }
+
+    /// On Linux both conventions are the same, so a mistake only shows as a
+    /// crash on Windows. This finds it on Linux as well.
+    #[test]
+    fn roblox_never_meets_the_hosts_own_convention() {
+        // These talk to the host's libraries. The first four are never part of
+        // the Windows program.
+        const HOST_ONLY: [&str; 8] = [
+            "audio/pulse.rs",
+            "game_mode.rs",
+            "opengl.rs",
+            "web_window/webkit.rs",
+            "bionic_atfork.rs",
+            "winlibc/math.rs",
+            "winlibc/strings.rs",
+            "winlibc/threads.rs",
+        ];
+        fn check(folder: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    check(&path, root, found);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
+                let name = path.strip_prefix(root).unwrap().to_string_lossy();
+                let name = name.replace('\\', "/");
+                let text = std::fs::read_to_string(&path).unwrap();
+                if HOST_ONLY.contains(&name.as_str()) {
+                    continue;
+                }
+                let is_host = |line: &str| line.contains(concat!("extern ", "\"C\""));
+                // The key's destructor, which only the host's libc calls.
+                let is_known = |line: &str| {
+                    line.contains("fn clean_exiting_thread(")
+                        || line.contains("fn forget_parent_tid(")
+                };
+                for line in text.lines().filter(|line| is_host(line) && !is_known(line)) {
+                    found.push(format!("{name}: {}", line.trim()));
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime");
+        if !root.is_dir() {
+            return;
+        }
+        let mut found = Vec::new();
+        check(&root, &root, &mut found);
+        assert!(found.is_empty(), "use extern \"sysv64\": {found:#?}");
+    }
 }

@@ -137,11 +137,23 @@ pub fn reuse(device: vk::Device, info: &vk::SwapchainCreateInfoKHR) -> Option<vk
 
 /// The swapchain that a new one on this device replaces. `finish_replacing`
 /// must follow.
-pub fn replaced(device: vk::Device) -> Option<vk::SwapchainKHR> {
+pub fn replaced(device: vk::Device, surface: vk::SurfaceKHR) -> Option<vk::SwapchainKHR> {
     with(|kept| {
-        let held = kept.held.as_ref()?;
-        (held.1.device == device).then_some(held.0)
+        let (handle, held) = kept.held.as_ref()?;
+        let is_same = held.device == device
+            && (held.shape.as_ref()).is_none_or(|shape| shape.surface == surface);
+        is_same.then_some(*handle)
     })
+}
+
+/// Lets go of a swapchain once Roblox destroys it.
+#[cfg(windows)]
+pub fn retire(handle: vk::SwapchainKHR) {
+    with(|kept| {
+        if let Some(swapchain) = kept.swapchains.get_mut(&handle) {
+            swapchain.is_stale = true;
+        }
+    });
 }
 
 pub fn finish_replacing(destroy: vk::PFN_vkDestroySwapchainKHR) {
@@ -480,7 +492,7 @@ mod tests {
 
         note_presented(handle(1), 0, vk::Result::ERROR_OUT_OF_DATE_KHR);
         destroyed(device, handle(1), destroy);
-        assert_eq!(replaced(device), None);
+        assert_eq!(replaced(device, vk::SurfaceKHR::null()), None);
         assert!(finish_background());
         assert_eq!(std::mem::take(&mut *lock(&GONE)), [1]);
     }

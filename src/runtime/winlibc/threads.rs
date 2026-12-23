@@ -5,7 +5,8 @@
 //! Such a thread needs two things that Windows does not set up: a stack that
 //! is there as a whole, because Android's compiler does not touch it page by
 //! page, and a stack protector value in the slot where Roblox looks for it
-//! (see `fault.rs`).
+//! (see `fault.rs`). Roblox's own threads get exactly the size they ask for.
+//! Below that, the stack grows Windows' way for the graphics driver and others.
 
 use std::cell::{Cell, OnceCell};
 use std::ffi::{c_int, c_void};
@@ -28,6 +29,8 @@ pub const SCHED_OTHER: c_int = 0;
 pub const SCHED_RESET_ON_FORK: c_int = 0x4000_0000;
 /// Thread-local values of the block at `%gs`.
 const PROTECTOR_SLOT: usize = 0x28;
+/// What Windows' own functions and the crash report may need on top.
+const SPARE_STACK: usize = 64 * 1024;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -53,6 +56,8 @@ impl Drop for Thread {
 thread_local! {
     static CURRENT: OnceCell<Arc<Thread>> = const { OnceCell::new() };
     static IS_READY: Cell<bool> = const { Cell::new(false) };
+    /// The size Roblox asked for; 0 for threads that Roblox did not start.
+    static STACK_SIZE: Cell<usize> = const { Cell::new(0) };
 }
 
 fn names() -> std::sync::MutexGuard<'static, std::collections::HashMap<i32, String>> {
@@ -83,6 +88,9 @@ pub fn prepare_thread() {
         let mut protector = 0_usize;
         getrandom((&raw mut protector).cast(), 8, 0);
         std::arch::asm!("mov gs:[{}], {}", in(reg) PROTECTOR_SLOT, in(reg) protector, options(nostack));
+        if STACK_SIZE.get() > 0 {
+            return;
+        }
         // Windows adds a page to the stack only when the one next to it is
         // touched, so this has to go down in order. The rest is for its own use
         // when the stack is full.
@@ -99,6 +107,7 @@ struct Start {
     run: unsafe extern "sysv64-unwind" fn(*mut c_void) -> *mut c_void,
     argument: *mut c_void,
     thread: Arc<Thread>,
+    stack_size: usize,
 }
 
 // pthread_exit leaves this frame behind, so it must own nothing by then.
@@ -107,8 +116,10 @@ unsafe extern "system" fn run_thread(raw: *mut c_void) -> u32 {
         run,
         argument,
         thread,
+        stack_size,
     } = *Box::from_raw(raw.cast::<Start>());
     CURRENT.with(|current| current.set(thread).ok());
+    STACK_SIZE.set(stack_size);
     prepare_thread();
     let result = run(argument);
     finish(result);
@@ -191,7 +202,7 @@ pub unsafe extern "sysv64" fn bionic_pthread_create_ffi(
     // Without a flag, the size is committed and not only reserved.
     let handle = CreateThread(
         null(),
-        size,
+        size.saturating_add(SPARE_STACK),
         Some(run_thread),
         slot.cast(),
         CREATE_SUSPENDED,
@@ -209,6 +220,7 @@ pub unsafe extern "sysv64" fn bionic_pthread_create_ffi(
         run,
         argument,
         thread: thread.clone(),
+        stack_size: size,
     });
     // The creator's own share. Joining or detaching gives it back.
     *result = if is_detached {
@@ -292,6 +304,9 @@ pub unsafe extern "sysv64" fn bionic_pthread_getattr_np_ffi(
     }
     let (mut low, mut high) = (0, 0);
     GetCurrentThreadStackLimits(&mut low, &mut high);
+    if STACK_SIZE.get() > 0 {
+        low = low.max(high.saturating_sub(STACK_SIZE.get()));
+    }
     attributes.write(BionicPthreadAttr::with_stack(
         low as *mut c_void,
         high - low,

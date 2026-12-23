@@ -523,7 +523,6 @@ fn make_request(
     add_integer("userId", fields.user_id);
     add_integer("conversationId", fields.conversation_id);
     add_integer("referredByPlayerId", fields.referred_by_player_id);
-    drop(add_integer);
     let mut add_string = |name: &str, value: &str| {
         if !value.is_empty() {
             document.insert(name.to_string(), Value::from(value));
@@ -544,7 +543,6 @@ fn make_request(
     add_string("joinAttemptId", &fields.join_attempt_id);
     add_string("joinAttemptOrigin", &fields.join_attempt_origin);
     add_string("isoContext", &fields.iso_context);
-    drop(add_string);
     let status =
         parse_roblox_experience_launch_json(&serde_json::to_string(&document).unwrap(), request);
     if status.is_ok() {

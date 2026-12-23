@@ -250,22 +250,11 @@ pub unsafe extern "sysv64" fn open(path: *const c_char, flags: c_int, _mode: mod
     let path = host_path(name);
     let access = flags & O_ACCMODE;
     let writes = access == O_WRONLY || access == O_RDWR;
-    let exists_as_folder = path.is_dir();
-    if exists_as_folder || flags & O_DIRECTORY != 0 {
-        if !exists_as_folder {
-            return fail(if path.exists() { ENOTDIR } else { ENOENT });
-        }
-        if writes {
-            return fail(EISDIR);
-        }
-        let folder = File::options()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path);
-        return folder.map_or_else(
-            |error| io(&error),
-            |folder| add(Kind::Folder(folder), flags),
-        );
+    if flags & O_DIRECTORY != 0 {
+        return open_folder(&path, flags).unwrap_or_else(|| {
+            let error = if path.exists() { ENOTDIR } else { ENOENT };
+            fail(error)
+        });
     }
     let mut options = File::options();
     options.read(access != O_WRONLY).write(writes);
@@ -275,10 +264,35 @@ pub unsafe extern "sysv64" fn open(path: *const c_char, flags: c_int, _mode: mod
     if writes && flags & O_TRUNC != 0 {
         options.truncate(true);
     }
-    match options.open(path) {
-        Ok(file) => add(Kind::File(file), flags),
-        Err(error) => io(&error),
+    let mut result = options.open(&path);
+    // Rust only creates files that it may write to.
+    if !writes && flags & O_CREAT != 0 && result.is_err() && !path.exists() {
+        let created = File::options().write(true).create_new(true).open(&path);
+        result = created.and_then(|_| options.open(&path));
     }
+    match result {
+        Ok(file) => add(Kind::File(file), flags),
+        // Windows does not open a folder this way.
+        Err(error) => open_folder(&path, flags).unwrap_or_else(|| io(&error)),
+    }
+}
+
+/// `None` if there is no such folder.
+fn open_folder(path: &std::path::Path, flags: c_int) -> Option<c_int> {
+    if !path.is_dir() {
+        return None;
+    }
+    if flags & O_ACCMODE != 0 {
+        return Some(fail(EISDIR));
+    }
+    let folder = File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path);
+    Some(folder.map_or_else(
+        |error| io(&error),
+        |folder| add(Kind::Folder(folder), flags),
+    ))
 }
 
 pub unsafe extern "sysv64" fn close(fd: c_int) -> c_int {
@@ -997,6 +1011,14 @@ mod tests {
             let mut real = [0 as c_char; 4096];
             assert!(!realpath(name("").as_ptr(), real.as_mut_ptr()).is_null());
             assert_eq!(bytes(real.as_ptr())[0], b'/');
+            let made = open(name("lock").as_ptr(), O_CREAT, 0o600);
+            assert!(made > 2 && close(made) == 0 && unlink(name("lock").as_ptr()) == 0);
+            let opened = open(name("").as_ptr(), 0, 0);
+            assert!(opened > 2 && close(opened) == 0);
+            assert_eq!(open(name("").as_ptr(), O_RDWR, 0), -1);
+            assert_eq!(*__errno_location(), EISDIR);
+            assert_eq!(open(name("none").as_ptr(), O_DIRECTORY, 0), -1);
+            assert_eq!(*__errno_location(), ENOENT);
             assert_eq!(rmdir(name("").as_ptr()), 0);
         }
     }

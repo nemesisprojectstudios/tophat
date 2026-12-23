@@ -121,6 +121,19 @@ fn wake_calls() -> u64 {
     WAKE_CALLS.with(Cell::get)
 }
 
+/// The main thread's number, which on Linux is the one of the process.
+#[cfg(unix)]
+fn main_thread() -> i32 {
+    std::process::id() as i32
+}
+
+#[cfg(windows)]
+static MAIN: AtomicI32 = AtomicI32::new(0);
+#[cfg(windows)]
+fn main_thread() -> i32 {
+    MAIN.load(Ordering::Relaxed)
+}
+
 static MAIN_RESTS: AtomicBool = AtomicBool::new(false);
 
 /// Readable once the drawing thread waits, which is often for the main thread.
@@ -144,6 +157,8 @@ fn doorbell() -> Bell {
 /// Runs the main thread's rest, which has to end when the given descriptor is
 /// readable and to return whether it was.
 pub fn rest(run: impl FnOnce(Bell) -> bool) {
+    #[cfg(windows)]
+    MAIN.store(thread_id(), Ordering::Relaxed);
     MAIN_RESTS.store(true, Ordering::SeqCst);
     let was_rung = run(doorbell());
     MAIN_RESTS.store(false, Ordering::SeqCst);
@@ -213,7 +228,7 @@ pub fn wait<T>(object: usize, work: Work, run: impl FnOnce() -> T) -> T {
     let nanos = start.elapsed().as_nanos() as u64;
     AWAITED.store(0, Ordering::Relaxed);
     SLOW_FRAMES.current[work as usize].fetch_add(nanos, Ordering::Relaxed);
-    let main = std::process::id() as i32;
+    let main = main_thread();
     let waker = match WAKER.load(Ordering::Relaxed) {
         // It saw the answer before the main thread said that it woke anyone.
         0 if ANSWERS_AT_ONCE.load(Ordering::Relaxed) && nanos < WATCH.as_nanos() as u64 => main,

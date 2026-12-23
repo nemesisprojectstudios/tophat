@@ -241,24 +241,32 @@ pub unsafe extern "sysv64" fn _exit(code: c_int) -> ! {
 /// # Safety
 /// Nothing is cleaned up.
 pub unsafe extern "sysv64" fn abort() -> ! {
-    let last = String::from_utf8_lossy(&last_error_text())
-        .trim()
-        .to_string();
-    crate::logger::error(&format!("Roblox ended itself (abort): {last}"));
+    crate::logger::error(&format!("Roblox ended itself (abort): {}", last_words()));
     crate::logger::info(&memory_report());
     quit(134)
 }
 
-fn last_error_text() -> std::sync::MutexGuard<'static, Vec<u8>> {
-    static TEXT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
-    TEXT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+fn last_error_lock() -> &'static Mutex<Vec<u8>> {
+    static TEXT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    &TEXT
+}
+
+/// What Roblox wrote to `stderr` last. Never waits, as a crash may have
+/// interrupted the writing.
+pub(super) fn last_words() -> String {
+    last_error_lock().try_lock().map_or_else(
+        |_| String::new(),
+        |text| String::from_utf8_lossy(&text).trim().to_string(),
+    )
 }
 
 /// Keeps the end of what Roblox writes to `stderr`, which a windowed program
 /// does not have, to log it if Roblox ends itself.
 pub(super) fn note_error(text: &[u8]) {
     const KEPT: usize = 1000;
-    let mut last = last_error_text();
+    let mut last = last_error_lock()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     last.extend_from_slice(text);
     let excess = last.len().saturating_sub(KEPT);
     last.drain(..excess);

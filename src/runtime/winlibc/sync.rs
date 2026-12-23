@@ -45,7 +45,9 @@ unsafe fn futex_wait(address: *mut u32, expected: u32, nanos: Option<i64>) -> c_
         None => INFINITE,
         Some(nanos) if nanos <= 0 => return fail(ETIMEDOUT),
         // Rounded up: waking early would make a caller with a deadline spin.
-        Some(nanos) => u32::try_from((nanos + 999_999) / 1_000_000).unwrap_or(INFINITE - 1),
+        Some(nanos) => {
+            u32::try_from(nanos.saturating_add(999_999) / 1_000_000).unwrap_or(INFINITE - 1)
+        }
     };
     if WaitOnAddress(address.cast(), (&raw const expected).cast(), 4, millis) == 0 {
         return fail(ETIMEDOUT);
@@ -74,7 +76,7 @@ unsafe fn futex(
             futex_wait(
                 address,
                 value,
-                timeout.map(|deadline| deadline - now_nanos(clock)),
+                timeout.map(|deadline| deadline.saturating_sub(now_nanos(clock))),
             )
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET if value <= 1 => {

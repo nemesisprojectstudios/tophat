@@ -12,14 +12,20 @@
 //!   do fails with `ENOSYS`; in particular there is no `/proc` to look into.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Once, PoisonError, RwLock};
 
 use iced_x86::{Code, Decoder, DecoderOptions, Register};
 use windows_sys::Win32::Foundation::{
-    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_STACK_OVERFLOW,
+    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION,
+    EXCEPTION_STACK_OVERFLOW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, EXCEPTION_POINTERS,
+    AddVectoredExceptionHandler, SetUnhandledExceptionFilter, EXCEPTION_POINTERS, EXCEPTION_RECORD,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
 
 use super::*;
@@ -139,6 +145,9 @@ unsafe extern "system" fn handle(pointers: *mut EXCEPTION_POINTERS) -> i32 {
             .map(|(base, (_, calls))| (address - base, calls.binary_search(&address).is_ok()))
     };
     let Some((offset, is_call)) = place else {
+        if is_crash(record.ExceptionCode) {
+            note_outside(record);
+        }
         return PASS_ON;
     };
     if is_call && record.ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION {
@@ -164,10 +173,8 @@ unsafe extern "system" fn handle(pointers: *mut EXCEPTION_POINTERS) -> i32 {
         (context.Rcx, context.R11) = (context.Rip, context.EFlags.into());
         return RESUME;
     }
-    if matches!(
-        record.ExceptionCode,
-        EXCEPTION_ACCESS_VIOLATION | EXCEPTION_ILLEGAL_INSTRUCTION | EXCEPTION_STACK_OVERFLOW
-    ) {
+    // Roblox ends itself with a breakpoint when a check of its own fails.
+    if is_crash(record.ExceptionCode) || record.ExceptionCode == EXCEPTION_BREAKPOINT {
         static REPORT: Once = Once::new();
         REPORT.call_once(|| {
             crate::logger::error(&format!(
@@ -176,10 +183,72 @@ unsafe extern "system" fn handle(pointers: *mut EXCEPTION_POINTERS) -> i32 {
                 record.ExceptionInformation[1],
                 thread_name(gettid()),
             ));
+            crate::logger::error(&format!("Roblox's last words: {}", process::last_words()));
+            crate::logger::info(&process::memory_report());
             quit_after_crash();
         });
     }
     PASS_ON
+}
+
+/// The file and offset of code that belongs to a program or library.
+unsafe fn place_in_module(address: usize) -> String {
+    let mut module = std::ptr::null_mut();
+    let flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    if GetModuleHandleExW(flags, address as *const u16, &mut module) == 0 {
+        return format!("{address:#x}");
+    }
+    let mut name = [0_u16; 512];
+    let length = GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32);
+    let name = String::from_utf16_lossy(&name[..length as usize]);
+    // Only the file's name: the folders may name the user.
+    let file = name.rsplit('\\').next().unwrap_or_default();
+    format!("{file}+{:#x}", address - module as usize)
+}
+
+fn is_crash(code: i32) -> bool {
+    matches!(
+        code,
+        EXCEPTION_ACCESS_VIOLATION | EXCEPTION_ILLEGAL_INSTRUCTION | EXCEPTION_STACK_OVERFLOW
+    )
+}
+
+unsafe fn describe(record: &EXCEPTION_RECORD) -> String {
+    format!(
+        "{:#x} at {}, address {:#x}, thread {:?}",
+        record.ExceptionCode,
+        place_in_module(record.ExceptionAddress as usize),
+        record.ExceptionInformation[1],
+        thread_name(gettid()),
+    )
+}
+
+/// Drivers handle some faults of their own, so this may be harmless. Windows
+/// cannot look through Roblox's functions for a handler, so if it is not, it may
+/// end the process without calling `report_crash`.
+unsafe fn note_outside(record: &EXCEPTION_RECORD) {
+    static NOTED: AtomicU32 = AtomicU32::new(0);
+    const ENOUGH: u32 = 4;
+    if NOTED.fetch_add(1, Ordering::Relaxed) < ENOUGH {
+        crate::logger::info(&format!(
+            "A fault outside of Roblox, harmless unless the log ends here: {}",
+            describe(record)
+        ));
+    }
+}
+
+/// Runs when nothing handled an exception outside of Roblox's code, such as in
+/// the graphics driver, which would otherwise end Tophat without a word.
+unsafe extern "system" fn report_crash(pointers: *const EXCEPTION_POINTERS) -> i32 {
+    static REPORT: Once = Once::new();
+    REPORT.call_once(|| {
+        let record = &*(*pointers).ExceptionRecord;
+        crate::logger::error(&format!("Crashed outside of Roblox: {}", describe(record)));
+        crate::logger::info(&process::memory_report());
+        quit_after_crash();
+    });
+    0
 }
 
 fn quit_after_crash() {
@@ -190,6 +259,7 @@ pub fn install_fault_handler() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| unsafe {
         AddVectoredExceptionHandler(1, Some(handle));
+        SetUnhandledExceptionFilter(Some(report_crash));
     });
 }
 
@@ -236,6 +306,8 @@ mod tests {
                 (0x65, 0x28, 0x65, 0x30)
             );
             install_fault_handler();
+            let place = place_in_module(install_fault_handler as *const () as usize);
+            assert!(place.contains(".exe+0x"), "{place}");
             // Leave out the read that has no counterpart.
             code[27..36].fill(0x90);
             mprotect(base, 4096, PROT_READ | PROT_EXEC);
