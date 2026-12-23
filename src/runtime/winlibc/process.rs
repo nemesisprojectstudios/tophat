@@ -241,8 +241,47 @@ pub unsafe extern "sysv64" fn _exit(code: c_int) -> ! {
 /// # Safety
 /// Nothing is cleaned up.
 pub unsafe extern "sysv64" fn abort() -> ! {
-    crate::logger::error("Roblox ended itself (abort)");
+    let last = String::from_utf8_lossy(&last_error_text())
+        .trim()
+        .to_string();
+    crate::logger::error(&format!("Roblox ended itself (abort): {last}"));
+    crate::logger::info(&memory_report());
     quit(134)
+}
+
+fn last_error_text() -> std::sync::MutexGuard<'static, Vec<u8>> {
+    static TEXT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    TEXT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Keeps the end of what Roblox writes to `stderr`, which a windowed program
+/// does not have, to log it if Roblox ends itself.
+pub(super) fn note_error(text: &[u8]) {
+    const KEPT: usize = 1000;
+    let mut last = last_error_text();
+    last.extend_from_slice(text);
+    let excess = last.len().saturating_sub(KEPT);
+    last.drain(..excess);
+}
+
+/// The part of `/proc/meminfo` that programs read.
+pub(super) fn memory_information() -> String {
+    let status = memory_status();
+    let (total, free) = (status.ullTotalPhys >> 10, status.ullAvailPhys >> 10);
+    format!("MemTotal: {total:15} kB\nMemFree: {free:16} kB\nMemAvailable: {free:11} kB\n")
+}
+
+pub(super) fn memory_report() -> String {
+    const MEGABYTE: u64 = 1 << 20;
+    let status = memory_status();
+    format!(
+        "Free memory: {} of {} MB RAM, {} of {} MB with the page file; Roblox took {} MB",
+        status.ullAvailPhys / MEGABYTE,
+        status.ullTotalPhys / MEGABYTE,
+        status.ullAvailPageFile / MEGABYTE,
+        status.ullTotalPageFile / MEGABYTE,
+        memory_in_use().1 / MEGABYTE,
+    )
 }
 
 pub const SIGINT: c_int = 2;

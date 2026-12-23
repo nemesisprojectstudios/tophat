@@ -15,10 +15,12 @@ virtual machine, no Android and no Wine.
 | A stack that is there as a whole | Threads get their whole stack at once, as Android's compiler does not touch it page by page. |
 | Links in the file system | Need special rights on Windows, so `bionic_path.rs` redirects those paths instead. |
 | Paths such as `/home/me/x` | `C:\Users\me\x` is `/C:/Users/me/x` to Roblox. |
+| Linux's own files | `/dev/urandom`, `/proc/meminfo`, `/proc/self/statm` and the overcommit setting are answered with Windows' values. All other Linux folders do not exist, whatever is on the drive. |
 
 Memory is committed when Roblox maps it, not when it is first used. Doing it
 later needs an exception, and Windows writes that over the 128 bytes below the
-stack pointer, which Linux code uses.
+stack pointer, which Linux code uses. Roblox's allocator is told so through the
+overcommit setting, or it would ask for a gigabyte at once.
 
 ## Requirements
 
