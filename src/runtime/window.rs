@@ -5,9 +5,13 @@
 //! The main thread owns it and pumps its events between Roblox's main-thread
 //! messages, so nothing here may block.
 
+#[cfg(windows)]
+use std::cell::Cell;
 use std::num::NonZeroU32;
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
+#[cfg(windows)]
+use std::ptr::null_mut;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -120,6 +124,8 @@ impl App {
                 info(&format!("Window size: {}x{}", size.width, size.height));
             }
             display_size::set_window_size(size);
+            #[cfg(windows)]
+            super::vulkan_minimized::resize(size);
         }
         surface.window.request_redraw();
     }
@@ -455,6 +461,52 @@ impl GameWindow {
             .event_loop
             .pump_app_events(Some(Duration::ZERO), &mut self.app);
         !self.app.close_requested && !matches!(status, PumpStatus::Exit(_))
+    }
+
+    /// Like `pump`. While somebody moves or resizes the window, Windows stays
+    /// inside this call until the mouse button is up. `serve` then keeps
+    /// Roblox's main-thread work going, which the picture waits for.
+    #[cfg(windows)]
+    pub fn pump_and(&mut self, serve: &mut dyn FnMut()) -> bool {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetGUIThreadInfo, SetTimer, GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE,
+            GUI_SYSTEMMENUMODE,
+        };
+        const EVERY_MILLIS: u32 = 10;
+        thread_local! {
+            static SERVE: Cell<Option<*mut (dyn FnMut() + 'static)>> = const { Cell::new(None) };
+            static TIMER: usize = unsafe { SetTimer(null_mut(), 0, EVERY_MILLIS, Some(on_timer)) };
+        }
+        unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
+            let mut state: GUITHREADINFO = std::mem::zeroed();
+            state.cbSize = size_of::<GUITHREADINFO>() as u32;
+            // Otherwise the pump would never end when a turn takes longer than
+            // the timer.
+            let is_held = GetGUIThreadInfo(GetCurrentThreadId(), &mut state) != 0
+                && state.flags & (GUI_INMOVESIZE | GUI_INMENUMODE | GUI_SYSTEMMENUMODE) != 0;
+            // Taken out, so it never runs inside itself.
+            if let (true, Some(serve)) = (is_held, SERVE.get()) {
+                SERVE.set(None);
+                (*serve)();
+                SERVE.set(Some(serve));
+            }
+        }
+        TIMER.with(|_| {});
+        let serve: *mut (dyn FnMut() + '_) = serve;
+        // SAFETY: only the lifetime changes, and it is taken back below.
+        SERVE.set(Some(unsafe {
+            std::mem::transmute::<*mut (dyn FnMut() + '_), *mut (dyn FnMut() + 'static)>(serve)
+        }));
+        let is_open = self.pump();
+        SERVE.set(None);
+        is_open
+    }
+
+    #[cfg(unix)]
+    pub fn pump_and(&mut self, _serve: &mut dyn FnMut()) -> bool {
+        self.pump()
     }
 
     /// Rests until an event arrives or `timeout` passes. Returns whether events

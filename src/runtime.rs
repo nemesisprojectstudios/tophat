@@ -168,6 +168,9 @@ pub mod vulkan_etc2;
 
 mod vulkan_keep;
 
+#[cfg(windows)]
+mod vulkan_minimized;
+
 pub mod vulkan_slow;
 
 pub mod vulkan_text;

@@ -369,12 +369,9 @@ fn iso_week(time: &tm) -> (i64, i64) {
 unsafe fn describe(format: &[u8], time: &tm) -> Vec<u8> {
     let mut output = Vec::new();
     let mut format = format.iter().copied();
-    let name = |names: &[&str], index: c_int| {
-        names
-            .get(index as usize)
-            .map_or("?", |name| *name)
-            .to_string()
-    };
+    let name =
+        |names: &[&'static str], index: c_int| names.get(index as usize).map_or("?", |name| *name);
+    let short = |name: &'static str| name.get(..3).unwrap_or(name).to_string();
     let year = i64::from(time.tm_year) + 1900;
     let hour = if time.tm_hour % 12 == 0 {
         12
@@ -391,10 +388,10 @@ unsafe fn describe(format: &[u8], time: &tm) -> Vec<u8> {
             kind = format.next();
         }
         let text = match kind {
-            Some(b'a') => name(&DAYS, time.tm_wday)[..3].to_string(),
-            Some(b'A') => name(&DAYS, time.tm_wday),
-            Some(b'b' | b'h') => name(&MONTHS, time.tm_mon)[..3].to_string(),
-            Some(b'B') => name(&MONTHS, time.tm_mon),
+            Some(b'a') => short(name(&DAYS, time.tm_wday)),
+            Some(b'A') => name(&DAYS, time.tm_wday).to_string(),
+            Some(b'b' | b'h') => short(name(&MONTHS, time.tm_mon)),
+            Some(b'B') => name(&MONTHS, time.tm_mon).to_string(),
             Some(b'c') => {
                 output.extend(describe(b"%a %b %e %H:%M:%S %Y", time));
                 continue;

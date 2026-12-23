@@ -35,6 +35,9 @@ const MADV_DONTNEED: c_int = 4;
 const MREMAP_MAYMOVE: c_int = 1;
 
 pub(super) const PAGE: usize = 4096;
+/// Up to here `madvise` only empties memory instead of giving it back.
+/// Roblox mostly passes 16 pages.
+const SMALL: usize = 16 * PAGE;
 
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static MICROS: AtomicU64 = AtomicU64::new(0);
@@ -69,12 +72,36 @@ pub fn memory_calls() -> String {
 }
 const GRANULARITY: u64 = 65_536;
 
-#[derive(Clone, Copy)]
 struct Region {
     size: usize,
-    /// Bytes that were unmapped already.
-    unmapped: usize,
+    /// First and last address of the parts that were unmapped already, which
+    /// neither touch nor overlap.
+    holes: Vec<(usize, usize)>,
     is_view: bool,
+}
+
+impl Region {
+    /// Leaves out a part. Returns whether nothing is left.
+    fn unmap(&mut self, mut from: usize, mut to: usize) -> bool {
+        self.holes.retain(|(start, end)| {
+            let is_apart = *end < from || *start > to;
+            if !is_apart {
+                (from, to) = (from.min(*start), to.max(*end));
+            }
+            is_apart
+        });
+        self.holes.push((from, to));
+        to - from >= self.size
+    }
+
+    /// Takes a part back into use.
+    fn map(&mut self, from: usize, to: usize) {
+        let holes = std::mem::take(&mut self.holes);
+        let rest = holes
+            .into_iter()
+            .flat_map(|(start, end)| [(start, end.min(from)), (start.max(to), end)]);
+        self.holes = rest.filter(|(start, end)| start < end).collect();
+    }
 }
 
 fn regions() -> MutexGuard<'static, BTreeMap<usize, Region>> {
@@ -107,11 +134,24 @@ fn add_region(base: *mut c_void, size: usize, is_view: bool) -> *mut c_void {
         base as usize,
         Region {
             size,
-            unmapped: 0,
+            holes: Vec::new(),
             is_view,
         },
     );
     base
+}
+
+/// Regions that overlap the range, the last one first.
+fn touched(
+    regions: &mut BTreeMap<usize, Region>,
+    start: usize,
+    end: usize,
+) -> impl Iterator<Item = (usize, &mut Region)> {
+    regions
+        .range_mut(..end)
+        .rev()
+        .take_while(move |(base, region)| **base + region.size > start)
+        .map(|(base, region)| (*base, region))
 }
 
 /// Says once why Roblox will soon stop working.
@@ -225,6 +265,9 @@ unsafe fn map_fixed(address: *mut c_void, size: usize, guest: c_int) -> bool {
         if info.State == MEM_FREE {
             let base = VirtualAlloc(at, part, MEM_RESERVE, PAGE_NOACCESS);
             if base != at {
+                if !base.is_null() {
+                    VirtualFree(base, 0, MEM_RELEASE);
+                }
                 return false;
             }
             add_region(base, part, false);
@@ -235,6 +278,10 @@ unsafe fn map_fixed(address: *mut c_void, size: usize, guest: c_int) -> bool {
             return false;
         }
         at = at.wrapping_byte_add(part);
+    }
+    let (start, end) = (address as usize, end as usize);
+    for (_, region) in touched(&mut regions(), start, end) {
+        region.map(start, end);
     }
     true
 }
@@ -312,30 +359,20 @@ pub unsafe extern "sysv64" fn munmap(address: *mut c_void, size: usize) -> c_int
         return fail(EINVAL);
     }
     let mut regions = regions();
-    let touched: Vec<(usize, Region)> = regions
-        .range(..end)
-        .rev()
-        .take_while(|(base, region)| **base + region.size > start || **base >= start)
-        .map(|(base, region)| (*base, *region))
-        .collect();
-    for (base, mut region) in touched {
+    let mut emptied = Vec::new();
+    for (base, region) in touched(&mut regions, start, end) {
         let (from, to) = (start.max(base), end.min(base + region.size));
-        if from >= to {
-            continue;
+        if region.unmap(from, to) {
+            emptied.push(base);
+        } else if !region.is_view {
+            VirtualFree(from as _, to - from, MEM_DECOMMIT);
         }
-        region.unmapped += to - from;
-        if region.unmapped >= region.size {
-            regions.remove(&base);
-            if region.is_view {
-                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base as _ });
-            } else {
-                VirtualFree(base as _, 0, MEM_RELEASE);
-            }
+    }
+    for base in emptied {
+        if regions.remove(&base).is_some_and(|region| region.is_view) {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base as _ });
         } else {
-            if !region.is_view {
-                VirtualFree(from as _, to - from, MEM_DECOMMIT);
-            }
-            regions.insert(base, region);
+            VirtualFree(base as _, 0, MEM_RELEASE);
         }
     }
     0
@@ -412,9 +449,18 @@ pub(super) unsafe extern "sysv64" fn madvise(
     // `mprotect`). Roblox's allocator comes here all the time.
     let mut old = 0;
     if VirtualProtect(address, end - at, PAGE_READWRITE, &mut old) != 0 {
-        if VirtualFree(address, end - at, MEM_DECOMMIT) == 0 {
-            // A file: its pages keep what they have.
-            VirtualProtect(address, end - at, old, &mut old);
+        let is_view = touched(&mut regions(), at, end).any(|(_, region)| region.is_view);
+        if is_view || end - at <= SMALL {
+            // A file: its pages keep what they have. Emptying a small part is
+            // quicker than giving it back and faulting it in again.
+            if !is_view {
+                std::ptr::write_bytes(address.cast::<u8>(), 0, end - at);
+            }
+            if old != PAGE_READWRITE {
+                VirtualProtect(address, end - at, old, &mut old);
+            }
+        } else if VirtualFree(address, end - at, MEM_DECOMMIT) == 0 {
+            return fail(last_error());
         } else if VirtualAlloc(address, end - at, MEM_COMMIT, old).is_null() {
             out_of_memory(end - at);
             return fail(ENOMEM);
@@ -545,6 +591,41 @@ mod tests {
             assert_eq!(mprotect(reserved.byte_add(PAGE), PAGE, rw), 0);
             *reserved.byte_add(PAGE).cast::<u8>() = 1;
             assert_eq!(munmap(reserved, 4 * PAGE), 0);
+        }
+    }
+
+    #[test]
+    fn unmapping_a_part_twice_keeps_the_rest() {
+        unsafe {
+            let rw = PROT_READ | PROT_WRITE;
+            let private = MAP_PRIVATE | MAP_ANONYMOUS;
+            let base = mmap(null_mut(), 4 * PAGE, rw, private, -1, 0);
+            let half = base.byte_add(2 * PAGE);
+            *base.cast::<u8>() = 7;
+            for _ in 0..3 {
+                assert_eq!(munmap(half, 2 * PAGE), 0);
+                assert_eq!(*base.cast::<u8>(), 7);
+            }
+            assert_eq!(mmap(half, PAGE, rw, private | MAP_FIXED, -1, 0), half);
+            *half.cast::<u8>() = 8;
+            assert_eq!(munmap(base, 2 * PAGE), 0);
+            assert_eq!(*half.cast::<u8>(), 8);
+            assert_eq!(munmap(half, PAGE), 0);
+            assert!(!regions().contains_key(&(base as usize)));
+
+            let large = mmap(null_mut(), 64 * PAGE, rw, private, -1, 0);
+            for size in [PAGE, 32 * PAGE] {
+                std::ptr::write_bytes(large.cast::<u8>(), 5, 64 * PAGE);
+                assert_eq!(madvise(large, size, MADV_DONTNEED), 0);
+                let bytes = std::slice::from_raw_parts(large.cast::<u8>(), 64 * PAGE);
+                assert!(bytes[..size].iter().all(|byte| *byte == 0) && bytes[size] == 5);
+            }
+            // A part that may only be read is emptied as well.
+            std::ptr::write_bytes(large.cast::<u8>(), 5, PAGE);
+            assert_eq!(mprotect(large, PAGE, PROT_READ), 0);
+            assert_eq!(madvise(large, PAGE, MADV_DONTNEED), 0);
+            assert_eq!(*large.cast::<u8>(), 0);
+            munmap(large, 64 * PAGE);
         }
     }
 

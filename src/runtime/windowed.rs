@@ -208,7 +208,14 @@ pub fn run(
         turns.serve(|| main_thread.serve(&calls, env))?;
         // Last, so the caller hands input to Roblox right after it arrived.
         if window.wait(REST) || pumped.elapsed() >= EVENT_INTERVAL {
-            if !window.pump() {
+            let mut served = Ok(());
+            let is_open = window.pump_and(&mut || {
+                if served.is_ok() {
+                    served = turns.serve(|| main_thread.serve(&calls, env));
+                }
+            });
+            served?;
+            if !is_open {
                 return Ok(false);
             }
             pumped = Instant::now();

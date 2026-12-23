@@ -307,6 +307,8 @@ pub(super) unsafe fn print(format: &[u8], arguments: VaList) -> Vec<u8> {
                 } else {
                     arguments.double()
                 };
+                // Rust's formatter panics a little above this.
+                spec.precision = spec.precision.map(|precision| precision.min(60_000));
                 spec.float(&mut output, kind, value);
             }
             b'n' => {

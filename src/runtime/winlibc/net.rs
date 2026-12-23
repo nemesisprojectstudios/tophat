@@ -30,6 +30,9 @@ pub const AF_INET: c_int = 2;
 pub(super) const AF_UNIX: c_int = 1;
 pub(super) const AF_INET6: c_int = 10;
 pub const SOCK_STREAM: c_int = 1;
+const SOCK_DGRAM: c_int = 2;
+/// What Linux gives a new socket.
+static LINUX_BUFFER: i32 = 212_992;
 const SOCK_FLAGS: c_int = O_NONBLOCK | 0x8_0000;
 pub const POLLIN: i16 = 1;
 const POLLPRI: i16 = 2;
@@ -190,6 +193,16 @@ impl Socket {
                     .is_some()
             });
         }
+    }
+
+    fn has_receive_limit(&self) -> bool {
+        let (mut millis, mut size) = (0_u32, 4);
+        let value = (&raw mut millis).cast();
+        unsafe {
+            let name = ws::SO_RCVTIMEO;
+            ws::getsockopt(self.handle, ws::SOL_SOCKET, name, value, &mut size)
+        };
+        millis > 0
     }
 
     fn is_ready(&self, events: i16) -> bool {
@@ -399,7 +412,10 @@ pub(super) unsafe extern "sysv64" fn timerfd_settime(
     let Kind::Timer(timer) = &entry.kind else {
         return fail(EINVAL);
     };
-    let nanos = |time: timespec| time.tv_sec * 1_000_000_000 + time.tv_nsec;
+    let nanos = |time: timespec| {
+        let seconds = time.tv_sec.saturating_mul(1_000_000_000);
+        seconds.saturating_add(time.tv_nsec)
+    };
     let time = |nanos: i64| timespec {
         tv_sec: nanos / 1_000_000_000,
         tv_nsec: nanos % 1_000_000_000,
@@ -422,19 +438,19 @@ pub(super) unsafe extern "sysv64" fn timerfd_settime(
     }
     let is_absolute = flags & 1 != 0;
     let delay = if is_absolute {
-        first - now_nanos(timer.clock)
+        first.saturating_sub(now_nanos(timer.clock))
     } else {
         first
     }
     .max(0);
     // Negative means "from now", in units of 100 nanoseconds.
-    let due = -((delay + 99) / 100).max(1);
+    let due = -(delay.saturating_add(99) / 100).max(1);
     let due = FILETIME {
         dwLowDateTime: due as u32,
         dwHighDateTime: (due >> 32) as u32,
     };
     let period = if interval > 0 {
-        (interval / 1_000_000).max(1) as u32
+        (interval / 1_000_000).clamp(1, u32::MAX.into()) as u32
     } else {
         0
     };
@@ -586,9 +602,14 @@ pub(super) unsafe extern "sysv64" fn select(
             });
         }
     }
-    let timeout = timeout.as_ref().map(|time| {
-        Duration::from_secs(time.tv_sec as u64) + Duration::from_micros(time.tv_usec as u64)
-    });
+    let timeout = match timeout.as_ref() {
+        Some(time) if time.tv_sec < 0 || time.tv_usec < 0 => return fail(EINVAL),
+        Some(time) => {
+            let micros = Duration::from_micros(time.tv_usec as u64);
+            Some(Duration::from_secs(time.tv_sec as u64).saturating_add(micros))
+        }
+        None => None,
+    };
     if poll_for(&mut fds, timeout) < 0 {
         return -1;
     }
@@ -900,6 +921,13 @@ pub(super) unsafe extern "sysv64" fn socket(family: c_int, kind: c_int, protocol
         0,
         flags,
     );
+    if kind & !SOCK_FLAGS == SOCK_DGRAM {
+        // Windows drops packets above 64 KB, which a burst from a game reaches.
+        for name in [ws::SO_RCVBUF, ws::SO_SNDBUF] {
+            let size = (&raw const LINUX_BUFFER).cast();
+            ws::setsockopt(handle, ws::SOL_SOCKET, name, size, 4);
+        }
+    }
     add_socket(handle, kind & SOCK_FLAGS)
 }
 
@@ -1107,6 +1135,8 @@ unsafe fn receive_parts(
             MSG_TRUNC,
         ),
         ws::WSAESHUTDOWN | ws::WSA_OPERATION_ABORTED => (0, 0),
+        // The limit that the program set itself is no error of the connection.
+        ws::WSAETIMEDOUT if socket.has_receive_limit() => (fail(EAGAIN), 0),
         error => (
             fail(error_number(&std::io::Error::from_raw_os_error(error))),
             0,

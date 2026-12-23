@@ -18,6 +18,8 @@ use ash::vk;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
+#[cfg(windows)]
+use super::vulkan_minimized;
 use super::vulkan_slow::{self, Work, SLOW_FRAMES};
 use super::{display_size, opengl, vulkan_etc2, vulkan_keep, vulkan_text};
 use crate::logger::{info, warn};
@@ -239,6 +241,11 @@ pub fn attach(
         },
         _ => return Err("Roblox cannot draw on this display system".to_string()),
     };
+    #[cfg(windows)]
+    {
+        let Window::Win32 { window, .. } = window;
+        vulkan_minimized::prepare(window);
+    }
     *lock(&TARGET) = Some(Target { window, pacing });
     Ok(())
 }
@@ -684,6 +691,8 @@ unsafe fn surface_capabilities(
         vk::PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR
     )
     .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+    #[cfg(windows)]
+    let surface = vulkan_minimized::current(instance(), surface);
     let mut capabilities = vk::SurfaceCapabilitiesKHR::default();
     query(physical_device, surface, &mut capabilities).result()?;
     Ok(with_window_extent(
@@ -717,6 +726,12 @@ unsafe extern "system" fn get_surface_capabilities2(
         vk::PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR
     ) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    #[cfg(windows)]
+    let surface_info = &{
+        let mut info = *surface_info;
+        info.surface = vulkan_minimized::current(instance(), info.surface);
+        info
     };
     let result = query(physical_device, surface_info, output);
     if result == vk::Result::SUCCESS {
@@ -774,6 +789,16 @@ unsafe extern "system" fn create_swapchain(
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
     let requested = &*create_info;
+    #[cfg(windows)]
+    let requested = &{
+        let mut request = *requested;
+        request.surface = vulkan_minimized::current(instance(), request.surface);
+        if !vulkan_minimized::can_replace(request.old_swapchain, request.surface) {
+            vulkan_keep::retire(request.old_swapchain);
+            request.old_swapchain = vk::SwapchainKHR::null();
+        }
+        request
+    };
     let mut chosen = *requested;
     // Typed text is drawn onto the finished image.
     chosen.image_usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
@@ -791,11 +816,13 @@ unsafe extern "system" fn create_swapchain(
     }
     if let Some(kept) = vulkan_keep::reuse(device, &chosen) {
         *output = kept;
+        #[cfg(windows)]
+        vulkan_minimized::created(kept, chosen.surface);
         vulkan_text::set_swapchain(physical_device, device, kept, &chosen);
         return vk::Result::SUCCESS;
     }
     if chosen.old_swapchain == vk::SwapchainKHR::null() {
-        chosen.old_swapchain = vulkan_keep::replaced(device).unwrap_or_default();
+        chosen.old_swapchain = vulkan_keep::replaced(device, chosen.surface).unwrap_or_default();
     }
     let mut result = create(device, &chosen, allocator, output);
     if result == vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR && vulkan_keep::finish_background() {
@@ -826,6 +853,8 @@ unsafe extern "system" fn create_swapchain(
         vulkan_keep::finish_replacing(destroy);
     }
     if result == vk::Result::SUCCESS {
+        #[cfg(windows)]
+        vulkan_minimized::created(*output, chosen.surface);
         vulkan_keep::created(device, *output, &chosen);
         vulkan_text::set_swapchain(physical_device, device, *output, &chosen);
     }
@@ -851,8 +880,12 @@ unsafe extern "system" fn acquire_next_image(
 ) -> vk::Result {
     match cached_host_call!(c"vkAcquireNextImageKHR", vk::PFN_vkAcquireNextImageKHR) {
         Some(acquire) => {
+            let acquire = |timeout| acquire(device, swapchain, timeout, semaphore, fence, index);
             let result = SLOW_FRAMES.time(Work::Showing, || {
-                acquire(device, swapchain, timeout, semaphore, fence, index)
+                #[cfg(windows)]
+                return vulkan_minimized::acquire(swapchain, timeout, acquire);
+                #[cfg(unix)]
+                acquire(timeout)
             });
             vulkan_keep::note_acquired(swapchain, *index, result);
             usable(result)
@@ -868,7 +901,18 @@ unsafe extern "system" fn acquire_next_image2(
 ) -> vk::Result {
     match cached_host_call!(c"vkAcquireNextImage2KHR", vk::PFN_vkAcquireNextImage2KHR) {
         Some(acquire) => {
-            let result = SLOW_FRAMES.time(Work::Showing, || acquire(device, acquire_info, index));
+            let result = SLOW_FRAMES.time(Work::Showing, || {
+                #[cfg(windows)]
+                {
+                    let mut info = *acquire_info;
+                    vulkan_minimized::acquire(info.swapchain, info.timeout, |timeout| {
+                        info.timeout = timeout;
+                        acquire(device, &info, index)
+                    })
+                }
+                #[cfg(unix)]
+                acquire(device, acquire_info, index)
+            });
             vulkan_keep::note_acquired((*acquire_info).swapchain, *index, result);
             usable(result)
         }
@@ -890,6 +934,8 @@ unsafe extern "system" fn queue_present(
         with_text.p_wait_semaphores = finished;
     }
     let result = SLOW_FRAMES.time(Work::Showing, || present(queue, &with_text));
+    #[cfg(windows)]
+    vulkan_minimized::note(result);
     for index in 0..(*present_info).swapchain_count as usize {
         let swapchain = *(*present_info).p_swapchains.add(index);
         let image = *(*present_info).p_image_indices.add(index);
