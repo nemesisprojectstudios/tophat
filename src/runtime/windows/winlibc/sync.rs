@@ -5,9 +5,7 @@
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use windows_sys::Win32::System::Threading::{
-    WaitOnAddress, WakeByAddressAll, WakeByAddressSingle, INFINITE,
-};
+use windows_sys::Win32::System::Threading::{WakeByAddressAll, WakeByAddressSingle};
 
 use super::*;
 
@@ -30,6 +28,17 @@ pub const FUTEX_CLOCK_REALTIME: c_int = 256;
 pub const FUTEX_CMD_MASK: c_int = !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
 pub const FUTEX_BITSET_MATCH_ANY: c_int = -1;
 
+// `WaitOnAddress` calls this, but only takes whole milliseconds.
+#[link(name = "ntdll", kind = "raw-dylib")]
+extern "system" {
+    fn RtlWaitOnAddress(
+        address: *const c_void,
+        expected: *const c_void,
+        size: usize,
+        timeout: *const i64,
+    ) -> i32;
+}
+
 fn nanos(time: timespec) -> i64 {
     time.tv_sec
         .saturating_mul(1_000_000_000)
@@ -41,18 +50,23 @@ unsafe fn futex_wait(address: *mut u32, expected: u32, nanos: Option<i64>) -> c_
     if word.load(Ordering::SeqCst) != expected {
         return fail(EAGAIN);
     }
-    let millis = match nanos {
-        None => INFINITE,
-        Some(nanos) if nanos <= 0 => return fail(ETIMEDOUT),
-        // Rounded up: waking early would make a caller with a deadline spin.
-        Some(nanos) => {
-            u32::try_from(nanos.saturating_add(999_999) / 1_000_000).unwrap_or(INFINITE - 1)
+    let deadline = nanos.map(|nanos| now_nanos(CLOCK_MONOTONIC).saturating_add(nanos));
+    loop {
+        // Windows may end a wait a little early, which would make a caller
+        // with a deadline spin.
+        let left = deadline.map(|deadline| deadline - now_nanos(CLOCK_MONOTONIC));
+        if left.is_some_and(|left| left <= 0) {
+            return fail(ETIMEDOUT);
         }
-    };
-    if WaitOnAddress(address.cast(), (&raw const expected).cast(), 4, millis) == 0 {
-        return fail(ETIMEDOUT);
+        // Negative means from now on, in steps of 100 ns.
+        let timeout = left.map(|left| -left.div_euclid(100) - 1);
+        let timeout = timeout
+            .as_ref()
+            .map_or(std::ptr::null(), std::ptr::from_ref);
+        if RtlWaitOnAddress(address.cast(), (&raw const expected).cast(), 4, timeout) == 0 {
+            return 0;
+        }
     }
-    0
 }
 
 unsafe fn futex(
@@ -187,8 +201,10 @@ mod tests {
             };
             assert_eq!(wait(2, std::ptr::null()), -1);
             assert_eq!(*__errno_location(), EAGAIN);
+            let start = std::time::Instant::now();
             assert_eq!(wait(1, &short), -1);
             assert_eq!(*__errno_location(), ETIMEDOUT);
+            assert!(start.elapsed() >= std::time::Duration::from_millis(2));
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     while word.load(Ordering::SeqCst) == 1 {

@@ -39,36 +39,40 @@ pub(super) const PAGE: usize = 4096;
 /// Roblox mostly passes 16 pages.
 const SMALL: usize = 16 * PAGE;
 
-static CALLS: AtomicU64 = AtomicU64::new(0);
-static MICROS: AtomicU64 = AtomicU64::new(0);
-static LONGEST: AtomicU64 = AtomicU64::new(0);
+/// Number, microseconds and longest call of each function below.
+static CALLS: [[AtomicU64; 3]; 4] = [const { [const { AtomicU64::new(0) }; 3] }; 4];
+const NAMES: [&str; 4] = ["mmap", "munmap", "mprotect", "madvise"];
 
 /// Times one of the functions below until it is dropped.
-struct Timed(Instant);
+struct Timed(usize, Instant);
 
 impl Timed {
-    fn start() -> Timed {
-        Timed(Instant::now())
+    fn start(function: usize) -> Timed {
+        Timed(function, Instant::now())
     }
 }
 
 impl Drop for Timed {
     fn drop(&mut self) {
-        let micros = self.0.elapsed().as_micros() as u64;
-        CALLS.fetch_add(1, Ordering::Relaxed);
-        MICROS.fetch_add(micros, Ordering::Relaxed);
-        LONGEST.fetch_max(micros, Ordering::Relaxed);
+        let micros = self.1.elapsed().as_micros() as u64;
+        let [calls, total, longest] = &CALLS[self.0];
+        calls.fetch_add(1, Ordering::Relaxed);
+        total.fetch_add(micros, Ordering::Relaxed);
+        longest.fetch_max(micros, Ordering::Relaxed);
     }
 }
 
 /// How long Windows took to give, change and take back memory.
 pub fn memory_calls() -> String {
-    format!(
-        "{} memory calls took {:.1} s in total and at most {:.1} ms",
-        CALLS.load(Ordering::Relaxed),
-        MICROS.load(Ordering::Relaxed) as f64 / 1e6,
-        LONGEST.load(Ordering::Relaxed) as f64 / 1e3,
-    )
+    let parts = NAMES.iter().zip(&CALLS).map(|(name, counts)| {
+        let [calls, total, longest] = [0, 1, 2].map(|at| counts[at].load(Ordering::Relaxed));
+        format!(
+            "{calls} {name} in {:.1} s, at most {:.1} ms",
+            total as f64 / 1e6,
+            longest as f64 / 1e3
+        )
+    });
+    format!("Memory calls: {}", parts.collect::<Vec<_>>().join("; "))
 }
 const GRANULARITY: u64 = 65_536;
 
@@ -296,7 +300,7 @@ pub unsafe extern "sysv64" fn mmap(
     fd: c_int,
     offset: off_t,
 ) -> *mut c_void {
-    let _timed = Timed::start();
+    let _timed = Timed::start(0);
     let is_shared = flags & 3 == MAP_SHARED;
     if size == 0 || !(offset as usize).is_multiple_of(PAGE) {
         return failed(EINVAL);
@@ -350,7 +354,7 @@ pub unsafe extern "sysv64" fn mmap(
 const ENODEV: i32 = 19;
 
 pub unsafe extern "sysv64" fn munmap(address: *mut c_void, size: usize) -> c_int {
-    let _timed = Timed::start();
+    let _timed = Timed::start(1);
     let (start, end) = (
         address as usize,
         (address as usize).saturating_add(round_up(size)),
@@ -368,8 +372,15 @@ pub unsafe extern "sysv64" fn munmap(address: *mut c_void, size: usize) -> c_int
             VirtualFree(from as _, to - from, MEM_DECOMMIT);
         }
     }
-    for base in emptied {
-        if regions.remove(&base).is_some_and(|region| region.is_view) {
+    let released: Vec<_> = emptied
+        .into_iter()
+        .filter_map(|base| Some((base, regions.remove(&base)?.is_view)))
+        .collect();
+    // Releasing takes up to 90 ms, and every other thread needs the list.
+    // Windows reuses the addresses only afterwards.
+    drop(regions);
+    for (base, is_view) in released {
+        if is_view {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base as _ });
         } else {
             VirtualFree(base as _, 0, MEM_RELEASE);
@@ -379,7 +390,7 @@ pub unsafe extern "sysv64" fn munmap(address: *mut c_void, size: usize) -> c_int
 }
 
 pub unsafe extern "sysv64" fn mprotect(address: *mut c_void, size: usize, guest: c_int) -> c_int {
-    let _timed = Timed::start();
+    let _timed = Timed::start(2);
     let end = (address as usize).saturating_add(round_up(size));
     let mut at = address as usize;
     if !at.is_multiple_of(PAGE) {
@@ -435,7 +446,7 @@ pub(super) unsafe extern "sysv64" fn madvise(
     size: usize,
     advice: c_int,
 ) -> c_int {
-    let _timed = Timed::start();
+    let _timed = Timed::start(3);
     // Everything but this is only a hint. This promises zeros afterwards.
     if advice != MADV_DONTNEED {
         return 0;

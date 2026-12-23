@@ -124,6 +124,11 @@ Checkpoint: Roblox is playable on Linux with video, sound, mouse and keyboard, c
 - The GT 720 PC at `e25a957`: the saved sign-in worked, the menu was ready after 3.8 s, and Blox Fruits (2753915549) loaded and drew.
 - Nothing was built with Microsoft's toolchain on that PC either: it has no Visual Studio linker. The MinGW build there used winlibs' GCC (`cargo +stable-x86_64-pc-windows-gnu build --target x86_64-pc-windows-gnu`).
 
+- Roblox keeps `/proc/meminfo` and `/proc/self/statm` open and reads them again from the start. On Windows both ways to do so failed, so one thread tried again about 9,500 times a second and logged each failure. `Kind::Text` in `winlibc/files.rs` now makes its text anew for each read. On the GT 720 PC, Roblox's own log fell from 60 MB to 0.4 MB in a 72-second game.
+- Timed futex waits on Windows use `RtlWaitOnAddress`, which takes steps of 100 ns, and `game_mode.rs` asks for a timer of 0.5 ms. In a separate program a wait of 4.17 ms took 4.5 ms instead of 6.0 ms. `munmap` no longer holds the list of regions while Windows releases memory.
+- GT 720 PC, Blox Fruits, 72 seconds each: 142 frames per second before these changes, 157 and 126 after them. One run says nothing about the frame rate there; use several of each. One memory call took 994 ms in one of the runs and at most 55 ms in the next; the cause is not known. The log now has the time of each memory function: `madvise` took 2.1 s in 44,603 calls, the others 0.4 s together.
+- Resizing, minimizing, maximizing and F11 were checked in a game on the GT 720 PC, with NVIDIA's driver: Roblox went on and closed with code 0.
+
 ## Validation of this change
 
 - 374 unit tests pass, including race tests that hung on the previous code.
