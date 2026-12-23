@@ -341,6 +341,9 @@ impl Reservation {
 
     fn protect(&self, headers: &[ProgramHeader]) -> Result<(), String> {
         let page = self.page_size as u64;
+        // Neighbors with the same protection change together: there are tens of
+        // thousands of pages.
+        let mut runs: Vec<(usize, usize, i32)> = Vec::new();
         for page_index in 0..self.span / self.page_size {
             let page_offset = page_index * self.page_size;
             let page_address = self.base_address() + page_offset as u64;
@@ -371,16 +374,18 @@ impl Reservation {
             if flags & PF_X != 0 {
                 protection |= libc::PROT_EXEC;
             }
-            if unsafe {
-                libc::mprotect(
-                    self.base.as_ptr().add(page_offset).cast(),
-                    self.page_size,
-                    protection,
-                )
-            } != 0
+            match runs.last_mut() {
+                Some((_, size, last)) if *last == protection => *size += self.page_size,
+                _ => runs.push((page_offset, self.page_size, protection)),
+            }
+        }
+        for (offset, size, protection) in runs {
+            if unsafe { libc::mprotect(self.base.as_ptr().add(offset).cast(), size, protection) }
+                != 0
             {
                 return Err(format!(
-                    "cannot protect ELF page {page_address:#x}: {}",
+                    "cannot protect ELF pages at {:#x}: {}",
+                    self.base_address() + offset as u64,
                     std::io::Error::last_os_error()
                 ));
             }

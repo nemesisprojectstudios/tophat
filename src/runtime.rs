@@ -29,8 +29,9 @@ pub mod app_policy;
 
 pub mod audio;
 
-#[allow(dead_code)]
 pub mod bionic_atfork;
+#[allow(dead_code)]
+mod thread_value;
 
 pub mod bionic_dns;
 #[allow(dead_code)]

@@ -13,7 +13,9 @@ use std::ffi::{c_int, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::AsRawHandle;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Memory::*;
@@ -33,6 +35,38 @@ const MADV_DONTNEED: c_int = 4;
 const MREMAP_MAYMOVE: c_int = 1;
 
 pub(super) const PAGE: usize = 4096;
+
+static CALLS: AtomicU64 = AtomicU64::new(0);
+static MICROS: AtomicU64 = AtomicU64::new(0);
+static LONGEST: AtomicU64 = AtomicU64::new(0);
+
+/// Times one of the functions below until it is dropped.
+struct Timed(Instant);
+
+impl Timed {
+    fn start() -> Timed {
+        Timed(Instant::now())
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        let micros = self.0.elapsed().as_micros() as u64;
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        MICROS.fetch_add(micros, Ordering::Relaxed);
+        LONGEST.fetch_max(micros, Ordering::Relaxed);
+    }
+}
+
+/// How long Windows took to give, change and take back memory.
+pub fn memory_calls() -> String {
+    format!(
+        "{} memory calls took {:.1} s in total and at most {:.1} ms",
+        CALLS.load(Ordering::Relaxed),
+        MICROS.load(Ordering::Relaxed) as f64 / 1e6,
+        LONGEST.load(Ordering::Relaxed) as f64 / 1e3,
+    )
+}
 const GRANULARITY: u64 = 65_536;
 
 #[derive(Clone, Copy)]
@@ -215,6 +249,7 @@ pub unsafe extern "sysv64" fn mmap(
     fd: c_int,
     offset: off_t,
 ) -> *mut c_void {
+    let _timed = Timed::start();
     let is_shared = flags & 3 == MAP_SHARED;
     if size == 0 || !(offset as usize).is_multiple_of(PAGE) {
         return failed(EINVAL);
@@ -268,6 +303,7 @@ pub unsafe extern "sysv64" fn mmap(
 const ENODEV: i32 = 19;
 
 pub unsafe extern "sysv64" fn munmap(address: *mut c_void, size: usize) -> c_int {
+    let _timed = Timed::start();
     let (start, end) = (
         address as usize,
         (address as usize).saturating_add(round_up(size)),
@@ -306,10 +342,20 @@ pub unsafe extern "sysv64" fn munmap(address: *mut c_void, size: usize) -> c_int
 }
 
 pub unsafe extern "sysv64" fn mprotect(address: *mut c_void, size: usize, guest: c_int) -> c_int {
+    let _timed = Timed::start();
     let end = (address as usize).saturating_add(round_up(size));
     let mut at = address as usize;
     if !at.is_multiple_of(PAGE) {
         return fail(EINVAL);
+    }
+    // Nearly always one of these does it. `VirtualQuery` walks through all
+    // equal pages around, which takes up to a millisecond in a large area.
+    let mut old = 0;
+    if VirtualProtect(address, end - at, protection(guest), &mut old) != 0
+        || guest & 7 != 0
+            && !VirtualAlloc(address, end - at, MEM_COMMIT, protection(guest)).is_null()
+    {
+        return 0;
     }
     while at < end {
         let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
@@ -352,6 +398,7 @@ pub(super) unsafe extern "sysv64" fn madvise(
     size: usize,
     advice: c_int,
 ) -> c_int {
+    let _timed = Timed::start();
     // Everything but this is only a hint. This promises zeros afterwards.
     if advice != MADV_DONTNEED {
         return 0;
@@ -360,6 +407,19 @@ pub(super) unsafe extern "sysv64" fn madvise(
     let mut at = address as usize;
     if !at.is_multiple_of(PAGE) {
         return fail(EINVAL);
+    }
+    // Tells the protection without the walk that `VirtualQuery` does (see
+    // `mprotect`). Roblox's allocator comes here all the time.
+    let mut old = 0;
+    if VirtualProtect(address, end - at, PAGE_READWRITE, &mut old) != 0 {
+        if VirtualFree(address, end - at, MEM_DECOMMIT) == 0 {
+            // A file: its pages keep what they have.
+            VirtualProtect(address, end - at, old, &mut old);
+        } else if VirtualAlloc(address, end - at, MEM_COMMIT, old).is_null() {
+            out_of_memory(end - at);
+            return fail(ENOMEM);
+        }
+        return 0;
     }
     while at < end {
         let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();

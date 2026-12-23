@@ -260,7 +260,10 @@ fn listen(id: u64, events: Events, mut child: std::process::Child) {
             Err(_) => {}
         }
     }
-    let _ = child.wait();
+    match child.wait() {
+        Ok(status) if !status.success() => warn(&format!("The web window ended with {status}")),
+        _ => {}
+    }
     let mut state = state();
     if state.page.as_ref().is_some_and(|page| page.id == id) {
         info("Web page closed");

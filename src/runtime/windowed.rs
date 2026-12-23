@@ -295,6 +295,8 @@ pub fn run(
     }
     phase.report(vulkan::frame_count(), Instant::now());
     info(&resource_usage(launched.elapsed()));
+    #[cfg(windows)]
+    info(&libc::memory_calls());
     let texture_bytes = vulkan_etc2::peak_image_bytes();
     if texture_bytes > 0 {
         info(&format!(
