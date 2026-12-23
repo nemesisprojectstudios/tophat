@@ -34,6 +34,14 @@ pub fn show(picture: Option<Vec<Rectangle>>) {
     ACTIVE.store(active, Ordering::Release);
 }
 
+/// What to draw onto the next frame.
+pub(super) fn picture() -> Option<Arc<Vec<Rectangle>>> {
+    if !ACTIVE.load(Ordering::Acquire) {
+        return None;
+    }
+    lock(&PICTURE).clone().filter(|picture| !picture.is_empty())
+}
+
 /// The video memory this process uses, if the driver tells.
 pub fn video_memory() -> Option<u64> {
     let physical_device = lock(&CHAIN).as_ref()?.physical_device;
@@ -513,12 +521,7 @@ pub(super) unsafe fn draw(
     queue: vk::Queue,
     present_info: &vk::PresentInfoKHR,
 ) -> Option<vk::Semaphore> {
-    if !ACTIVE.load(Ordering::Acquire) || present_info.swapchain_count != 1 {
-        return None;
-    }
-    let picture = lock(&PICTURE)
-        .clone()
-        .filter(|picture| !picture.is_empty())?;
+    let picture = picture().filter(|_| present_info.swapchain_count == 1)?;
     let chain = (*lock(&CHAIN)).filter(|chain| chain.swapchain == *present_info.p_swapchains)?;
     let family = lock(&QUEUES)
         .iter()

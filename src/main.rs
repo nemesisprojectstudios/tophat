@@ -409,6 +409,10 @@ fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
         height: size("window.height", 720),
         high_dpi: enabled("window.high_dpi"),
         raw_mouse: enabled("input.raw_mouse"),
+        opengl: matches!(
+            yamlcfg::get(&text, "graphics.backend").as_deref(),
+            Some("opengl" | "gles" | "system")
+        ),
         pacing: runtime::vulkan::Pacing::from_config(
             yamlcfg::get(&text, "graphics.vsync").as_deref(),
             yamlcfg::get(&text, "graphics.frame_rate_limit").as_deref(),

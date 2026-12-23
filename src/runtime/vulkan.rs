@@ -17,16 +17,23 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use super::vulkan_slow::{self, Work, SLOW_FRAMES};
-use super::{display_size, vulkan_etc2, vulkan_keep, vulkan_text};
+use super::{display_size, opengl, vulkan_etc2, vulkan_keep, vulkan_text};
 use crate::logger::{info, warn};
 
 const ANDROID_SURFACE: &CStr = c"VK_KHR_android_surface";
 const ANDROID_SURFACE_VERSION: u32 = 6;
 
 #[derive(Clone, Copy)]
-enum Window {
-    Wayland { display: usize, surface: usize },
-    Xlib { display: usize, window: u64 },
+pub(super) enum Window {
+    Wayland {
+        display: usize,
+        surface: usize,
+    },
+    Xlib {
+        display: usize,
+        window: u64,
+        visual: u64,
+    },
 }
 
 impl Window {
@@ -169,10 +176,18 @@ pub(super) fn instance() -> vk::Instance {
     vk::Handle::from_raw(INSTANCE.load(Ordering::Acquire) as u64)
 }
 
-/// Chooses the window Roblox renders to. Fails when Vulkan cannot be used.
-pub fn attach(window: &winit::window::Window, pacing: Pacing) -> Result<(), String> {
-    if host().is_none() {
-        return Err("cannot load libvulkan.so.1; install your GPU's Vulkan driver".to_string());
+/// Chooses the window Roblox renders to, and OpenGL if the player wants it or
+/// there is no Vulkan. Fails when neither can be used.
+pub fn attach(
+    window: &winit::window::Window,
+    pacing: Pacing,
+    wants_opengl: bool,
+) -> Result<(), String> {
+    if wants_opengl {
+        opengl::activate()?;
+    } else if host().is_none() {
+        warn("Cannot load libvulkan.so.1; install your GPU's Vulkan driver for better speed");
+        opengl::activate()?;
     }
     let display = window
         .display_handle()
@@ -190,15 +205,28 @@ pub fn attach(window: &winit::window::Window, pacing: Pacing) -> Result<(), Stri
                 .display
                 .map_or(0, |display| display.as_ptr() as usize),
             window: window.window,
+            visual: window.visual_id,
         },
-        _ => return Err("this display system has no Vulkan support".to_string()),
+        _ => return Err("Roblox cannot draw on this display system".to_string()),
     };
     *lock(&TARGET) = Some(Target { window, pacing });
     Ok(())
 }
 
 pub fn is_available() -> bool {
-    host().is_some() && lock(&TARGET).is_some()
+    !opengl::is_active() && host().is_some() && lock(&TARGET).is_some()
+}
+
+/// The window Roblox renders to, and how frames are paced.
+pub(super) fn target() -> Option<(Window, Pacing)> {
+    lock(&TARGET)
+        .as_ref()
+        .map(|target| (target.window, target.pacing))
+}
+
+/// Ends the placeholder, because Roblox draws from now on.
+pub(super) fn own_surface() {
+    *lock(&SURFACE_OWNED) = true;
 }
 
 /// Runs `draw` unless Roblox already renders to the window.
@@ -294,6 +322,16 @@ pub fn frames_timed() -> u64 {
 /// were taken during the last `history`.
 pub fn recent_frames(first: u64, history: Duration) -> Vec<u32> {
     FRAME_TIMES.latest(first, history)
+}
+
+/// Counts and times a frame that Roblox showed.
+pub(super) fn note_frame(is_shown: bool) {
+    if let Some(micros) = FRAME_TIMES.note(Instant::now()) {
+        SLOW_FRAMES.frame(u64::from(micros));
+    }
+    if is_shown && FRAMES.fetch_add(1, Ordering::Relaxed) == 0 {
+        crate::startup::reached(crate::startup::Step::FirstFrame);
+    }
 }
 
 /// Frames presented so far.
@@ -499,10 +537,10 @@ unsafe extern "system" fn create_android_surface(
     allocator: *const vk::AllocationCallbacks,
     output: *mut vk::SurfaceKHR,
 ) -> vk::Result {
-    let Some(window) = lock(&TARGET).as_ref().map(|target| target.window) else {
+    let Some((window, _)) = target() else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
-    *lock(&SURFACE_OWNED) = true;
+    own_surface();
     if let Some(kept) = vulkan_keep::surface(instance) {
         *output = kept;
         return vk::Result::SUCCESS;
@@ -521,7 +559,9 @@ unsafe extern "system" fn create_android_surface(
             };
             create(instance, &create_info, allocator, output)
         }),
-        Window::Xlib { display, window } => host_call!(
+        Window::Xlib {
+            display, window, ..
+        } => host_call!(
             instance,
             c"vkCreateXlibSurfaceKHR",
             vk::PFN_vkCreateXlibSurfaceKHR
@@ -806,17 +846,12 @@ unsafe extern "system" fn queue_present(
         vulkan_keep::note_presented(swapchain, image, result);
     }
     let result = usable(result);
-    if let Some(micros) = FRAME_TIMES.note(Instant::now()) {
-        SLOW_FRAMES.frame(u64::from(micros));
-    }
+    note_frame(result == vk::Result::SUCCESS);
     if !(*present_info).p_results.is_null() {
         for index in 0..(*present_info).swapchain_count as usize {
             let result = (*present_info).p_results.add(index);
             *result = usable(*result);
         }
-    }
-    if result == vk::Result::SUCCESS && FRAMES.fetch_add(1, Ordering::Relaxed) == 0 {
-        crate::startup::reached(crate::startup::Step::FirstFrame);
     }
     result
 }

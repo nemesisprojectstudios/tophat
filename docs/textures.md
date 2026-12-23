@@ -5,7 +5,7 @@ has only been tried on a test machine, so expect rough edges. It is off by
 default and costs nothing while it is off.
 
 It only works on graphics cards without ETC2 support, because it is part of
-Tophat's texture conversion. That covers NVIDIA and many AMD cards. The log says
+Tophat's texture conversion with Vulkan. That covers NVIDIA and many AMD cards. The log says
 `Decoding ETC2 textures on the GPU` if yours is one of them.
 
 ## Replacing a texture
