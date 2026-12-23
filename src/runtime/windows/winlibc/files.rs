@@ -115,8 +115,9 @@ pub(super) enum Kind {
     Stream(Option<ManuallyDrop<File>>),
     File(File),
     Folder(File),
-    /// A file that only Linux has.
-    Text(Vec<u8>),
+    /// A file that only Linux has. Every read asks for its text again, because
+    /// Roblox keeps such files open and reads them from the start each time.
+    Text(fn() -> String),
     Random,
     Socket(net::Socket),
     Event(Event),
@@ -220,21 +221,21 @@ fn io<T: From<i8>>(error: &std::io::Error) -> T {
 
 /// The files of Linux itself that Roblox needs or asks for all the time.
 fn linux_file(name: &[u8]) -> Option<Kind> {
-    let text = match name {
+    let text: fn() -> String = match name {
         b"/dev/urandom" | b"/dev/random" => return Some(Kind::Random),
         // Windows has to have room for all memory that is handed out. Told so,
         // Roblox's allocator takes it bit by bit, not a gigabyte at once.
-        b"/proc/sys/vm/overcommit_memory" => "2\n".to_string(),
-        b"/proc/meminfo" => process::memory_information(),
-        b"/proc/self/statm" => {
+        b"/proc/sys/vm/overcommit_memory" => || "2\n".to_string(),
+        b"/proc/meminfo" => process::memory_information,
+        b"/proc/self/statm" => || {
             let (resident, total) = process::memory_in_use();
             let pages = |bytes: u64| bytes / memory::PAGE as u64;
             let (resident, total) = (pages(resident), pages(total.max(resident)));
             format!("{total} {resident} 0 0 0 {total} 0\n")
-        }
+        },
         _ => return None,
     };
-    Some(Kind::Text(text.into_bytes()))
+    Some(Kind::Text(text))
 }
 
 /// # Safety
@@ -347,9 +348,9 @@ pub(super) unsafe fn read_entry(entry: &Entry, buffer: *mut c_void, size: usize)
         }
         Kind::Text(text) => {
             let mut position = lock(&entry.position);
-            let result = (&text[*position as usize..]).read(buffer);
-            *position += *result.as_ref().unwrap_or(&0) as u64;
-            result
+            let size = read_text(*text, buffer, *position);
+            *position += size as u64;
+            Ok(size)
         }
         Kind::Random => {
             return getrandom(buffer.as_mut_ptr().cast(), buffer.len(), 0);
@@ -361,6 +362,14 @@ pub(super) unsafe fn read_entry(entry: &Entry, buffer: *mut c_void, size: usize)
         Kind::Timer(timer) => return timer.read(entry.is_nonblocking(), buffer),
     };
     finish_read(result)
+}
+
+fn read_text(text: fn() -> String, buffer: &mut [u8], position: u64) -> usize {
+    let text = text();
+    let rest = text.as_bytes().get(position as usize..).unwrap_or_default();
+    let size = rest.len().min(buffer.len());
+    buffer[..size].copy_from_slice(&rest[..size]);
+    size
 }
 
 fn finish_read(result: std::io::Result<usize>) -> isize {
@@ -456,14 +465,15 @@ pub unsafe extern "sysv64" fn pread(
     offset: off_t,
 ) -> isize {
     let Some(entry) = find(fd) else { return -1 };
-    let Kind::File(file) = &entry.kind else {
-        return fail(ESPIPE);
-    };
     let Ok(offset) = u64::try_from(offset) else {
         return fail(EINVAL);
     };
     let buffer = std::slice::from_raw_parts_mut(buffer.cast::<u8>(), size.min(1 << 30));
-    finish_read(file.seek_read(buffer, offset))
+    match &entry.kind {
+        Kind::File(file) => finish_read(file.seek_read(buffer, offset)),
+        Kind::Text(text) => read_text(*text, buffer, offset) as isize,
+        _ => fail(ESPIPE),
+    }
 }
 
 pub unsafe extern "sysv64" fn pwrite(
@@ -489,14 +499,14 @@ pub use pwrite as pwrite64;
 
 pub unsafe extern "sysv64" fn lseek(fd: c_int, offset: off_t, whence: c_int) -> off_t {
     let Some(entry) = find(fd) else { return -1 };
-    let Kind::File(file) = &entry.kind else {
+    if !matches!(entry.kind, Kind::File(_) | Kind::Text(_)) {
         return fail(ESPIPE);
-    };
+    }
     let mut position = lock(&entry.position);
-    let base = match whence {
-        SEEK_SET => 0,
-        SEEK_CUR => *position as i64,
-        SEEK_END => match file.metadata() {
+    let base = match (whence, &entry.kind) {
+        (SEEK_SET, _) => 0,
+        (SEEK_CUR, _) => *position as i64,
+        (SEEK_END, Kind::File(file)) => match file.metadata() {
             Ok(metadata) => metadata.len() as i64,
             Err(error) => return io(&error),
         },
@@ -990,6 +1000,17 @@ mod tests {
             let (memory, mut start) = (open(c"/proc/meminfo".as_ptr(), 0, 0), [0_u8; 9]);
             assert_eq!(read(memory, start.as_mut_ptr().cast(), 9), 9);
             assert_eq!(&start, b"MemTotal:");
+            for again in 0..2 {
+                start.fill(0);
+                let count = if again == 0 {
+                    pread(memory, start.as_mut_ptr().cast(), 9, 0)
+                } else {
+                    assert_eq!(lseek(memory, 0, SEEK_SET), 0);
+                    read(memory, start.as_mut_ptr().cast(), 9)
+                };
+                assert_eq!((count, &start), (9, b"MemTotal:"));
+            }
+            assert_eq!(pread(memory, start.as_mut_ptr().cast(), 9, 1 << 20), 0);
             close(memory);
             assert_eq!(&text[..5], b"Jello");
             let mut status = blank_stat(0);

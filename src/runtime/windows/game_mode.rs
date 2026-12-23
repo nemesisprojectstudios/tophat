@@ -9,12 +9,23 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
 };
 
+#[link(name = "ntdll", kind = "raw-dylib")]
+extern "system" {
+    fn NtSetTimerResolution(wanted: u32, set: u8, current: *mut u32) -> i32;
+}
+
+/// Half a millisecond, the finest Windows has; `timeBeginPeriod` stops at one.
+const FINEST: u32 = 5000;
+
 /// Ends the request when dropped.
 pub struct GameMode;
 
 impl Drop for GameMode {
     fn drop(&mut self) {
-        unsafe { timeEndPeriod(1) };
+        unsafe {
+            NtSetTimerResolution(FINEST, 0, &mut 0);
+            timeEndPeriod(1);
+        }
     }
 }
 
@@ -35,6 +46,7 @@ pub fn start(policy: Option<&str>) -> Option<GameMode> {
     };
     unsafe {
         timeBeginPeriod(1);
+        NtSetTimerResolution(FINEST, 1, &mut 0);
         SetProcessInformation(
             GetCurrentProcess(),
             ProcessPowerThrottling,
