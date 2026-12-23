@@ -91,7 +91,7 @@ pub mod errno;
 
 pub mod fullscreen;
 
-#[cfg_attr(windows, path = "runtime/game_mode_windows.rs")]
+#[cfg_attr(windows, path = "runtime/windows/game_mode.rs")]
 pub mod game_mode;
 
 pub mod gamepads;
@@ -138,7 +138,7 @@ pub mod links;
 #[cfg(windows)]
 pub mod local_stream;
 pub mod message_bus;
-#[cfg_attr(windows, path = "runtime/opengl_windows.rs")]
+#[cfg_attr(windows, path = "runtime/windows/opengl.rs")]
 pub mod opengl;
 pub mod paths;
 
@@ -162,6 +162,7 @@ pub mod voice_chat;
 
 pub mod vulkan;
 #[cfg(windows)]
+#[path = "runtime/windows/vulkan_abi.rs"]
 mod vulkan_abi;
 
 pub mod vulkan_etc2;
@@ -169,6 +170,7 @@ pub mod vulkan_etc2;
 mod vulkan_keep;
 
 #[cfg(windows)]
+#[path = "runtime/windows/vulkan_minimized.rs"]
 mod vulkan_minimized;
 
 pub mod vulkan_slow;
@@ -187,6 +189,7 @@ pub mod window;
 pub mod windowed;
 #[cfg(windows)]
 #[allow(clippy::missing_safety_doc)]
+#[path = "runtime/windows/winlibc/mod.rs"]
 pub mod winlibc;
 
 /// A path as Roblox gets to see it. Only Windows' differ.

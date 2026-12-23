@@ -55,7 +55,7 @@ the probe and `tophat launch` must end with `_exit`: Roblox's worker threads
 cannot be joined, so never finalize or unmap a running guest. This path
 is validated with the real payload; full guest lifecycle coverage and the remaining
 Roblox-specific JNI host bridges are still pending. On Windows the same runtime runs on
-`src/runtime/winlibc/`, a Linux C library on Win32; read `docs/windows.md` before
+`src/runtime/windows/winlibc/`, a Linux C library on Win32; read `docs/windows.md` before
 changing it. Declare every function Roblox calls or is called through as
 `extern "sysv64"`, never `extern "C"`, and variadic ones with `guest_variadic!`.
 Owner decisions and the next
@@ -128,7 +128,8 @@ glibc Linux, do not use wgpu for UI, do not set `panic = "abort"`.
 - Run `scripts/check-windows.sh` before pushing a change to `src/`: it lints and
   tests Linux and Windows from Linux. Functions that Roblox calls are
   `extern "sysv64"`, never `extern "C"`. Keep code for one system out of the
-  other's build with `#[cfg]`; see `docs/windows.md`.
+  other's build with `#[cfg]`; see `docs/windows.md`. Code that only runs on
+  Windows lives in `src/runtime/windows/`.
 - `.github/workflows/release.yml`: on `v*` tag pushes, builds release
   archives for all target platforms and attaches them to a GitHub release.
   Tags ending in `-experimental` create a **pre-release** (titled

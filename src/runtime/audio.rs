@@ -10,6 +10,7 @@
 #[cfg(unix)]
 mod pulse;
 #[cfg(windows)]
+#[path = "windows/wasapi.rs"]
 mod wasapi;
 #[cfg(unix)]
 use pulse::Stream;

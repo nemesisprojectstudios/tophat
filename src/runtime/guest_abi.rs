@@ -179,9 +179,9 @@ mod tests {
             "opengl.rs",
             "web_window/webkit.rs",
             "bionic_atfork.rs",
-            "winlibc/math.rs",
-            "winlibc/strings.rs",
-            "winlibc/threads.rs",
+            "windows/winlibc/math.rs",
+            "windows/winlibc/strings.rs",
+            "windows/winlibc/threads.rs",
         ];
         fn check(folder: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
             for entry in std::fs::read_dir(folder).unwrap().flatten() {
