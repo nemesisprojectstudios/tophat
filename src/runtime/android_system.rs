@@ -115,11 +115,14 @@ pub unsafe extern "sysv64" fn __assert2(
     } else {
         CStr::from_ptr(expression).to_string_lossy()
     };
-    eprintln!("Bionic assertion failed: {file}:{line}: {function}: {expression}");
+    crate::logger::error(&format!(
+        "Bionic assertion failed: {file}:{line}: {function}: {expression}"
+    ));
     libc::abort()
 }
 
 pub extern "sysv64" fn __stack_chk_fail_ffi() -> ! {
+    crate::logger::error("Roblox's stack is damaged");
     unsafe { libc::abort() }
 }
 

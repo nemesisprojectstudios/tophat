@@ -241,6 +241,14 @@ pub fn host_path(path: &[u8]) -> std::path::PathBuf {
     let path = match path {
         [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
         b"/dev/null" => b"NUL",
+        // A network folder.
+        [b'/', b'/', ..] => path,
+        // Linux's own folders. Windows would look for them on the current drive,
+        // where anyone may have put something.
+        [b'/', ..] => {
+            let name = String::from_utf8_lossy(path);
+            return format!(r"\\.\tophat-has-no{}", name.replace('/', "\\")).into();
+        }
         _ => path,
     };
     String::from_utf8_lossy(path).into_owned().into()
@@ -256,9 +264,8 @@ mod tests {
         assert_eq!(guest_path(host), "/C:/Users/someone/a b");
         let back = host_path(b"/C:/Users/someone/a b");
         assert_eq!(back, std::path::Path::new("C:/Users/someone/a b"));
-        assert_eq!(
-            host_path(b"/system/bin"),
-            std::path::Path::new("/system/bin")
-        );
+        assert!(host_path(b"C:/Windows").exists());
+        let missing = std::fs::File::open(host_path(b"/Windows/win.ini")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
     }
 }

@@ -115,6 +115,9 @@ pub(super) enum Kind {
     Stream(Option<ManuallyDrop<File>>),
     File(File),
     Folder(File),
+    /// A file that only Linux has.
+    Text(Vec<u8>),
+    Random,
     Socket(net::Socket),
     Event(Event),
     Timer(Timer),
@@ -215,12 +218,34 @@ fn io<T: From<i8>>(error: &std::io::Error) -> T {
     fail(error_number(error))
 }
 
+/// The files of Linux itself that Roblox needs or asks for all the time.
+fn linux_file(name: &[u8]) -> Option<Kind> {
+    let text = match name {
+        b"/dev/urandom" | b"/dev/random" => return Some(Kind::Random),
+        // Windows has to have room for all memory that is handed out. Told so,
+        // Roblox's allocator takes it bit by bit, not a gigabyte at once.
+        b"/proc/sys/vm/overcommit_memory" => "2\n".to_string(),
+        b"/proc/meminfo" => process::memory_information(),
+        b"/proc/self/statm" => {
+            let (resident, total) = process::memory_in_use();
+            let pages = |bytes: u64| bytes / memory::PAGE as u64;
+            let (resident, total) = (pages(resident), pages(total.max(resident)));
+            format!("{total} {resident} 0 0 0 {total} 0\n")
+        }
+        _ => return None,
+    };
+    Some(Kind::Text(text.into_bytes()))
+}
+
 /// # Safety
 /// As in C, for this and the functions below.
 pub unsafe extern "sysv64" fn open(path: *const c_char, flags: c_int, _mode: mode_t) -> c_int {
     let name = bytes(path);
     if name.is_empty() {
         return fail(ENOENT);
+    }
+    if let Some(kind) = linux_file(name) {
+        return add(kind, flags);
     }
     let path = host_path(name);
     let access = flags & O_ACCMODE;
@@ -306,6 +331,15 @@ pub(super) unsafe fn read_entry(entry: &Entry, buffer: *mut c_void, size: usize)
             *position += *result.as_ref().unwrap_or(&0) as u64;
             result
         }
+        Kind::Text(text) => {
+            let mut position = lock(&entry.position);
+            let result = (&text[*position as usize..]).read(buffer);
+            *position += *result.as_ref().unwrap_or(&0) as u64;
+            result
+        }
+        Kind::Random => {
+            return getrandom(buffer.as_mut_ptr().cast(), buffer.len(), 0);
+        }
         Kind::Folder(_) => return fail(EISDIR),
         Kind::Epoll(_) => return fail(EINVAL),
         Kind::Socket(_) => return net::receive(entry, buffer, 0, None),
@@ -334,7 +368,7 @@ fn finish_read(result: std::io::Result<usize>) -> isize {
 pub(super) unsafe fn write_entry(entry: &Entry, buffer: *const c_void, size: usize) -> isize {
     let buffer = std::slice::from_raw_parts(buffer.cast::<u8>(), size.min(1 << 30));
     let result = match &entry.kind {
-        Kind::Stream(None) => Ok(buffer.len()),
+        Kind::Stream(None) | Kind::Random => Ok(buffer.len()),
         Kind::Stream(Some(file)) => (&**file).write(buffer),
         Kind::File(file) => {
             let mut position = lock(&entry.position);
@@ -346,7 +380,7 @@ pub(super) unsafe fn write_entry(entry: &Entry, buffer: *const c_void, size: usi
             result
         }
         Kind::Folder(_) => return fail(EISDIR),
-        Kind::Epoll(_) | Kind::Timer(_) => return fail(EINVAL),
+        Kind::Epoll(_) | Kind::Timer(_) | Kind::Text(_) => return fail(EINVAL),
         Kind::Socket(_) => return net::send(entry, buffer, 0, None),
         Kind::Event(event) => return event.write(buffer),
     };
@@ -371,6 +405,9 @@ pub unsafe extern "sysv64" fn write(fd: c_int, buffer: *const c_void, size: usiz
     }
     if buffer.is_null() {
         return fail(EFAULT);
+    }
+    if fd == 2 {
+        process::note_error(std::slice::from_raw_parts(buffer.cast(), size));
     }
     write_entry(&entry, buffer, size)
 }
@@ -625,8 +662,9 @@ pub(super) unsafe extern "sysv64" fn fstat(fd: c_int, output: *mut stat) -> c_in
     let Some(entry) = find(fd) else { return -1 };
     let result = match &entry.kind {
         Kind::File(file) | Kind::Folder(file) => describe(file),
-        Kind::Stream(_) => Ok(blank_stat(S_IFCHR | 0o620)),
+        Kind::Stream(_) | Kind::Random => Ok(blank_stat(S_IFCHR | 0o620)),
         Kind::Socket(_) => Ok(blank_stat(S_IFSOCK | 0o777)),
+        Kind::Text(_) => Ok(blank_stat(S_IFREG | 0o444)),
         Kind::Event(_) | Kind::Timer(_) | Kind::Epoll(_) => Ok(blank_stat(0o600)),
     };
     match result {
@@ -931,6 +969,14 @@ mod tests {
             let mut text = [0_u8; 8];
             assert_eq!(read(fd, text.as_mut_ptr().cast(), 8), 3);
             assert_eq!(pread(fd, text.as_mut_ptr().cast(), 8, 0), 5);
+            let (random, mut noise) = (open(c"/dev/urandom".as_ptr(), 0, 0), [0_u8; 32]);
+            assert_eq!(read(random, noise.as_mut_ptr().cast(), 32), 32);
+            assert_ne!(noise, [0; 32]);
+            close(random);
+            let (memory, mut start) = (open(c"/proc/meminfo".as_ptr(), 0, 0), [0_u8; 9]);
+            assert_eq!(read(memory, start.as_mut_ptr().cast(), 9), 9);
+            assert_eq!(&start, b"MemTotal:");
+            close(memory);
             assert_eq!(&text[..5], b"Jello");
             let mut status = blank_stat(0);
             assert_eq!(fstat(fd, &mut status), 0);

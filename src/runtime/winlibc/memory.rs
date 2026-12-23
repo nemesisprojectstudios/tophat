@@ -80,6 +80,18 @@ fn add_region(base: *mut c_void, size: usize, is_view: bool) -> *mut c_void {
     base
 }
 
+/// Says once why Roblox will soon stop working.
+fn out_of_memory(size: usize) {
+    static REPORT: std::sync::Once = std::sync::Once::new();
+    REPORT.call_once(|| {
+        crate::logger::error(&format!(
+            "Windows has no {} MB more for Roblox. {}",
+            size.div_ceil(1 << 20),
+            process::memory_report()
+        ));
+    });
+}
+
 unsafe fn map_anonymous(size: usize, guest: c_int) -> *mut c_void {
     let kind = if guest & 7 == 0 {
         MEM_RESERVE
@@ -88,6 +100,7 @@ unsafe fn map_anonymous(size: usize, guest: c_int) -> *mut c_void {
     };
     let base = VirtualAlloc(null(), size, kind, protection(guest));
     if base.is_null() {
+        out_of_memory(size);
         return failed(ENOMEM);
     }
     add_region(base, size, false)
@@ -308,7 +321,13 @@ pub unsafe extern "sysv64" fn mprotect(address: *mut c_void, size: usize, guest:
         let worked = match info.State {
             MEM_FREE => return fail(ENOMEM),
             MEM_RESERVE if guest & 7 == 0 => true,
-            MEM_RESERVE => !VirtualAlloc(at as _, part, MEM_COMMIT, protection(guest)).is_null(),
+            MEM_RESERVE => {
+                let base = VirtualAlloc(at as _, part, MEM_COMMIT, protection(guest));
+                if base.is_null() {
+                    out_of_memory(part);
+                }
+                !base.is_null()
+            }
             _ => {
                 let mut wanted = protection(guest);
                 if info.Type == MEM_MAPPED
