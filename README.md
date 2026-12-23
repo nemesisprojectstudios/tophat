@@ -71,6 +71,9 @@ AGENTS.md      instructions for AI coding agents (binding)
 Run `tophat` without arguments. The window installs Roblox, starts it and
 changes all settings. It needs a graphics card with Vulkan.
 
+**On Windows**, how the Android app runs there is in
+[docs/windows.md](docs/windows.md).
+
 ## Building
 
 ```sh
