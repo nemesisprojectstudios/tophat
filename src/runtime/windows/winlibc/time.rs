@@ -86,6 +86,11 @@ pub fn now_nanos(clock: clockid_t) -> i64 {
             });
             let mut counter = 0;
             unsafe { QueryPerformanceCounter(&mut counter) };
+            // What Windows 10 and later have. Roblox asks two million times a
+            // second, and older processors divide slowly.
+            if frequency == 10_000_000 {
+                return counter * 100;
+            }
             let (seconds, rest) = (counter / frequency, counter % frequency);
             seconds * 1_000_000_000 + rest * 1_000_000_000 / frequency
         }

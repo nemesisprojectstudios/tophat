@@ -129,6 +129,12 @@ Checkpoint: Roblox is playable on Linux with video, sound, mouse and keyboard, c
 - GT 720 PC, Blox Fruits, 72 seconds each: 142 frames per second before these changes, 157 and 126 after them. One run says nothing about the frame rate there; use several of each. One memory call took 994 ms in one of the runs and at most 55 ms in the next; the cause is not known. The log now has the time of each memory function: `madvise` took 2.1 s in 44,603 calls, the others 0.4 s together.
 - Resizing, minimizing, maximizing and F11 were checked in a game on the GT 720 PC, with NVIDIA's driver: Roblox went on and closed with code 0.
 
+- Roblox's allocator gave each freed block back at once (`FIntmi_option_purge_delay` is 0 in its settings). On Windows `performance.rs` sets one second: `madvise` fell from 44,603 calls and 2.1 s to 3,173 calls and 0.1 s in a 73-second game on the GT 720 PC. Linux keeps Roblox's value, as nobody measured it there.
+- Roblox reads the clock about 150 million times in such a game. Windows' counter runs at 10 MHz, so `now_nanos` multiplies instead of dividing: 20 ns instead of 44 ns a call in a separate program.
+- The log has a line for each picture that stood still for 250 ms or more. Blox Fruits on the GT 720 PC stands still for about 20 of its first 72 seconds. The workers then run Roblox's own code (99% user time), and no failing call repeats.
+- Letting the main thread rest after 5,000 answers in one frame does not cure these freezes. It removed 95% of the round trips, but two runs each gave 19.5 and 18.3 s of freezes with it, 20.3 and 22.3 s without it, and no more frames per second. It was left out. The round trips are a symptom.
+- For quick test builds, turn off LTO and use 16 codegen units through `CARGO_PROFILE_RELEASE_*`, with a target folder of their own: 85 s instead of about 5 minutes on that PC.
+
 ## Validation of this change
 
 - 374 unit tests pass, including race tests that hung on the previous code.
