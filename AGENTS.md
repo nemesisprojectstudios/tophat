@@ -125,6 +125,10 @@ glibc Linux, do not use wgpu for UI, do not set `panic = "abort"`.
 - `.github/workflows/ci.yml`: format, clippy (`-D warnings`), tests, release
   build on pushes to `main`, pull requests, and `workflow_dispatch`. All
   must pass before pushing.
+- Run `scripts/check-windows.sh` before pushing a change to `src/`: it lints and
+  tests Linux and Windows from Linux. Functions that Roblox calls are
+  `extern "sysv64"`, never `extern "C"`. Keep code for one system out of the
+  other's build with `#[cfg]`; see `docs/windows.md`.
 - `.github/workflows/release.yml`: on `v*` tag pushes, builds release
   archives for all target platforms and attaches them to a GitHub release.
   Tags ending in `-experimental` create a **pre-release** (titled

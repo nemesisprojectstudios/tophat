@@ -629,6 +629,31 @@ mod tests {
         }
     }
 
+    /// What Roblox's allocator does all the time: give back 16 pages, use them.
+    #[test]
+    #[ignore = "a benchmark"]
+    fn bench_emptying_memory() {
+        unsafe {
+            let private = MAP_PRIVATE | MAP_ANONYMOUS;
+            let base = mmap(null_mut(), 4096 * PAGE, 0, private, -1, 0);
+            assert_eq!(mprotect(base, 4096 * PAGE, PROT_READ | PROT_WRITE), 0);
+            for pages in [16, 64] {
+                const ROUNDS: usize = 5000;
+                let start = Instant::now();
+                for round in 0..ROUNDS {
+                    let part = base.byte_add(round * pages % 4096 * PAGE);
+                    madvise(part, pages * PAGE, MADV_DONTNEED);
+                    for page in 0..pages {
+                        part.byte_add(page * PAGE).cast::<u8>().write_volatile(1);
+                    }
+                }
+                let micros = start.elapsed().as_secs_f64() * 1e6 / ROUNDS as f64;
+                println!("{pages} pages: {micros:.1} us");
+            }
+            munmap(base, 4096 * PAGE);
+        }
+    }
+
     #[test]
     fn files_map_shared_and_private() {
         let path = std::env::temp_dir().join(format!("tophat-map-{}", std::process::id()));
