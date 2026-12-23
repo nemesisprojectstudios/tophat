@@ -93,7 +93,11 @@ fn pid_alive(pid: u32) -> bool {
         return true;
     }
     if cfg!(windows) {
-        let output = std::process::Command::new("tasklist")
+        let mut command = std::process::Command::new("tasklist");
+        // A windowed program would otherwise flash a console.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let output = command
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output();
         match output {

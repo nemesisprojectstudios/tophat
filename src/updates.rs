@@ -40,6 +40,8 @@ fn newest_code() -> Option<String> {
         return None;
     }
     let mut command = Command::new("git");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     command
         .args(["-C", SOURCE, "ls-remote", "origin", "refs/heads/main"])
         // Nobody could answer a question from Git or SSH here.

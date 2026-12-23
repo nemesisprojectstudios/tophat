@@ -13,6 +13,12 @@ use super::jnivm::Vm;
 use crate::logger::{info, warn};
 
 pub const PAGE: &str = "https://www.roblox.com/upgrades/robux?showHeader=true";
+/// Opens a web address with the user's browser.
+const BROWSER: &str = if cfg!(windows) {
+    "explorer"
+} else {
+    "xdg-open"
+};
 const REPEAT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq)]
@@ -58,7 +64,7 @@ pub fn take() -> Vec<Purchase> {
     let mut opened = lock(&OPENED);
     if opened.is_none_or(|opened| opened.elapsed() >= REPEAT) {
         *opened = Some(Instant::now());
-        match std::process::Command::new("xdg-open").arg(PAGE).spawn() {
+        match std::process::Command::new(BROWSER).arg(PAGE).spawn() {
             Ok(mut browser) => {
                 info("Robux are sold in the browser; opened Roblox's page for them");
                 std::thread::spawn(move || browser.wait());
