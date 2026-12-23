@@ -104,6 +104,13 @@ impl Surface {
             let _ = self.controller.SetBounds(area);
         }
     }
+
+    /// A view made in a hidden window stays hidden when the window is shown.
+    fn show_view(&self, visible: bool) {
+        unsafe {
+            let _ = self.controller.SetIsVisible(visible);
+        }
+    }
 }
 
 impl Drop for Surface {
@@ -209,6 +216,7 @@ impl App {
                 }
                 Command::Visible(visible) => {
                     let _ = ShowWindow(surface.window, if visible { SW_SHOW } else { SW_HIDE });
+                    surface.show_view(visible);
                     if visible {
                         let _ = SetForegroundWindow(surface.window);
                     }
@@ -317,6 +325,7 @@ impl App {
                         if let Ok(surface) = &surface {
                             arguments.SetNewWindow(&surface.view)?;
                             let _ = ShowWindow(surface.window, SW_SHOW);
+                            surface.show_view(true);
                         }
                         deferral.Complete()
                     }),
