@@ -44,7 +44,7 @@ src/
   main.rs      CLI for payload, inspection and runtime commands
   elfid.rs     pure-Rust ELF identity and dynamic-table inspection
   android_reloc.rs  MIT-licensed Android APS2 relocation decoder
-  runtime/     paths, launch parsing, command line and Bionic/linker shims
+  runtime/     paths, launch parsing and Bionic/linker shims
   runtime/winlibc/    the Linux C library that Roblox expects, on Windows
   logger.rs    rolling log file + in-memory ring (reused from Ruststrap)
   memory.rs    allocator tuning + idle memory release (reused; see docs/memory.md)
@@ -61,6 +61,7 @@ docs/
   memory.md    resource-usage guidelines (binding)
   windows.md   how the Android client runs on Windows
 AGENTS.md      instructions for AI coding agents (binding)
+scripts/check-windows.sh  checks Linux and Windows from Linux
 .github/workflows/
   ci.yml       format + clippy + tests + release build (main, PRs, dispatch)
   release.yml  tag pushes build all platforms; -experimental tags are

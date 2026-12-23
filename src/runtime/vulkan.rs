@@ -131,7 +131,7 @@ static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 // Roblox renders with one instance at a time. The loader's instance-level
 // functions work for every device of it, so no per-device lookup is needed.
 pub(super) static INSTANCE: AtomicUsize = AtomicUsize::new(0);
-static PHYSICAL_DEVICE: AtomicUsize = AtomicUsize::new(0);
+pub(super) static PHYSICAL_DEVICE: AtomicUsize = AtomicUsize::new(0);
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 // Holding this while a placeholder is drawn keeps it from landing on a surface
 // that already belongs to Vulkan, which Wayland treats as a fatal error.
@@ -692,9 +692,11 @@ unsafe fn surface_capabilities(
     )
     .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
     #[cfg(windows)]
-    let surface = vulkan_minimized::current(instance(), surface);
+    let surface = vulkan_minimized::current(physical_device, surface);
     let mut capabilities = vk::SurfaceCapabilitiesKHR::default();
     query(physical_device, surface, &mut capabilities).result()?;
+    #[cfg(windows)]
+    vulkan_minimized::correct(&mut capabilities, display_size::window_size());
     Ok(with_window_extent(
         capabilities,
         display_size::window_size(),
@@ -730,11 +732,16 @@ unsafe extern "system" fn get_surface_capabilities2(
     #[cfg(windows)]
     let surface_info = &{
         let mut info = *surface_info;
-        info.surface = vulkan_minimized::current(instance(), info.surface);
+        info.surface = vulkan_minimized::current(physical_device, info.surface);
         info
     };
     let result = query(physical_device, surface_info, output);
     if result == vk::Result::SUCCESS {
+        #[cfg(windows)]
+        vulkan_minimized::correct(
+            &mut (*output).surface_capabilities,
+            display_size::window_size(),
+        );
         (*output).surface_capabilities =
             with_window_extent((*output).surface_capabilities, display_size::window_size());
     }
@@ -789,10 +796,12 @@ unsafe extern "system" fn create_swapchain(
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
     let requested = &*create_info;
+    let physical_device: vk::PhysicalDevice =
+        vk::Handle::from_raw(PHYSICAL_DEVICE.load(Ordering::Acquire) as u64);
     #[cfg(windows)]
     let requested = &{
         let mut request = *requested;
-        request.surface = vulkan_minimized::current(instance(), request.surface);
+        request.surface = vulkan_minimized::current(physical_device, request.surface);
         if !vulkan_minimized::can_replace(request.old_swapchain, request.surface) {
             vulkan_keep::retire(request.old_swapchain);
             request.old_swapchain = vk::SwapchainKHR::null();
@@ -802,8 +811,6 @@ unsafe extern "system" fn create_swapchain(
     let mut chosen = *requested;
     // Typed text is drawn onto the finished image.
     chosen.image_usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
-    let physical_device: vk::PhysicalDevice =
-        vk::Handle::from_raw(PHYSICAL_DEVICE.load(Ordering::Acquire) as u64);
     let pacing = pacing();
     if let Ok(capabilities) = surface_capabilities(physical_device, requested.surface) {
         chosen.min_image_count = pacing.image_count(requested.min_image_count, &capabilities);
@@ -817,7 +824,7 @@ unsafe extern "system" fn create_swapchain(
     if let Some(kept) = vulkan_keep::reuse(device, &chosen) {
         *output = kept;
         #[cfg(windows)]
-        vulkan_minimized::created(kept, chosen.surface);
+        vulkan_minimized::created(kept, chosen.surface, chosen.image_extent);
         vulkan_text::set_swapchain(physical_device, device, kept, &chosen);
         return vk::Result::SUCCESS;
     }
@@ -854,7 +861,7 @@ unsafe extern "system" fn create_swapchain(
     }
     if result == vk::Result::SUCCESS {
         #[cfg(windows)]
-        vulkan_minimized::created(*output, chosen.surface);
+        vulkan_minimized::created(*output, chosen.surface, chosen.image_extent);
         vulkan_keep::created(device, *output, &chosen);
         vulkan_text::set_swapchain(physical_device, device, *output, &chosen);
     }
