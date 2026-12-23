@@ -338,7 +338,7 @@ fn names<const N: usize>(
 unsafe extern "C" fn on_set_cookie(_: Env, _: Object, args: *const JValue) -> JValue {
     if let (Some(bus), false) = (BUS.get(), args.is_null()) {
         for cookie in bus.jni.string_array((*args).l) {
-            session::store(&cookie);
+            session::store_cookie(&cookie);
         }
     }
     JValue::zero()

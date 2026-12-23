@@ -157,6 +157,7 @@ library! {
     fn webkit_web_view_get_uri(Pointer) -> Text;
     fn webkit_web_view_load_uri(Pointer, Text);
     fn webkit_web_view_reload_bypass_cache(Pointer);
+    fn webkit_web_view_load_alternate_html(Pointer, Text, Text, Text);
 }
 
 struct App {
@@ -514,8 +515,15 @@ struct GlibError {
     message: Text,
 }
 
+/// Follows the desktop's colors and names no address.
+const FAILED_PAGE: &CStr = c"<!doctype html><meta charset=utf-8>\
+<meta name=color-scheme content='light dark'><title>Page not loaded</title>\
+<body style='font:16px sans-serif;max-width:28em;margin:20vh auto;padding:0 1em'>\
+<h1 style='font-size:1.4em'>This page could not be loaded</h1>\
+<p>Check your internet connection, then use the reload button at the top.</p>";
+
 unsafe extern "C" fn on_load_failed(
-    _: Pointer,
+    view: Pointer,
     _: c_int,
     address: Text,
     error: *const GlibError,
@@ -529,8 +537,19 @@ unsafe extern "C" fn on_load_failed(
         .unwrap_or_default();
     let code = error.as_ref().map_or(0, |error| error.code);
     app.info(format!("could not load a page from {host} (code {code})"));
-    // WebKit then shows its own error page.
-    0
+    // Stopped by the player, by another page or for a download.
+    const CANCELLED: c_int = 302;
+    const POLICY_INTERRUPTED: c_int = 102;
+    if matches!(code, CANCELLED | POLICY_INTERRUPTED) {
+        return 0;
+    }
+    (app.library.webkit_web_view_load_alternate_html)(
+        view,
+        FAILED_PAGE.as_ptr(),
+        address,
+        std::ptr::null(),
+    );
+    1
 }
 
 unsafe extern "C" fn on_create(_: Pointer, _: Pointer, data: Pointer) -> Pointer {

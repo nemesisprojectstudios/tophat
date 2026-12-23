@@ -297,6 +297,11 @@ pub fn run(
     }
     phase.report(vulkan::frame_count(), Instant::now());
     info(&resource_usage(launched.elapsed()));
+    let (texts, others, bytes) = guest.jni().usage();
+    info(&format!(
+        "Java side: {texts} text(s) with {} KB and {others} other object(s)",
+        bytes / 1024
+    ));
     let texture_bytes = vulkan_etc2::peak_image_bytes();
     if texture_bytes > 0 {
         info(&format!(
