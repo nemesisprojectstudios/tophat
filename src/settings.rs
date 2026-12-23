@@ -125,6 +125,16 @@ macro_rules! roblox {
 
 const LIMIT_NOTE: &str = "Tophat's cap applies too, and replaces this when it is Unlimited.";
 const HEADSET_NOTE: &str = "Tophat does not support headsets.";
+const BACKEND_NOTE: &str = if cfg!(windows) {
+    "Windows only has Vulkan."
+} else {
+    "OpenGL is for graphics cards without a working Vulkan driver, and usually slower."
+};
+const BACKENDS: &[(&str, &str)] = if cfg!(windows) {
+    &[("Vulkan", "direct-vulkan")]
+} else {
+    &[("Vulkan", "direct-vulkan"), ("OpenGL", "opengl")]
+};
 const GAME_MODE_NOTE: &str = if cfg!(windows) {
     "Keeps Windows from saving power on Roblox. Off leaves that to Windows."
 } else {
@@ -161,9 +171,9 @@ pub const TOPHAT: &[Section] = &[
             ),
             setting(
                 "Graphics backend",
-                "Tophat only draws with Vulkan so far.",
+                BACKEND_NOTE,
                 Place::Tophat("graphics.backend"),
-                Kind::Choice(&[("Vulkan", "direct-vulkan")]),
+                Kind::Choice(BACKENDS),
                 "direct-vulkan",
             ),
             setting(
@@ -414,6 +424,20 @@ pub const TOPHAT: &[Section] = &[
                 Place::Tophat("assets.overlay"),
                 ON_OFF,
                 "true",
+            ),
+            setting(
+                "Replace textures (experimental)",
+                "Uses the pictures in Tophat's textures folder. docs/textures.md explains how.",
+                Place::Tophat("assets.texture_overrides"),
+                ON_OFF,
+                "false",
+            ),
+            setting(
+                "Save textures (experimental)",
+                "Writes Roblox's textures to textures/saved, to find the ones to replace. Slower.",
+                Place::Tophat("assets.save_textures"),
+                ON_OFF,
+                "false",
             ),
             setting(
                 "Roblox theme",

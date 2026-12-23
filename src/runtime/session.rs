@@ -9,10 +9,11 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, OnceLock, RwLock};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::client_settings::replace_file;
 use super::jni_ffi::JniEnv;
@@ -23,11 +24,14 @@ use crate::http::Http;
 use crate::logger::{info, warn};
 
 const NAME: &str = ".ROBLOSECURITY=";
+/// Starts the lines after the session's own.
+const OTHERS: &str = "cookies: ";
+const ACCOUNT_LINE: &str = "account: ";
 const USER_URL: &str = "https://users.roblox.com/v1/users/authenticated";
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAXIMUM_LENGTH: usize = 16 * 1024;
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Account {
     pub id: i64,
     pub name: String,
@@ -35,17 +39,17 @@ pub struct Account {
     pub display_name: String,
 }
 
-/// The current session's value, without its name.
-static CURRENT: Mutex<Option<String>> = Mutex::new(None);
+static CURRENT: Mutex<Option<Saved>> = Mutex::new(None);
 
-fn current_mut() -> std::sync::MutexGuard<'static, Option<String>> {
+fn current_mut() -> std::sync::MutexGuard<'static, Option<Saved>> {
     CURRENT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The current session's value, without its name.
 pub fn current() -> Option<String> {
-    current_mut().clone()
+    current_mut().as_ref().map(|saved| saved.value.clone())
 }
 
 fn file() -> PathBuf {
@@ -64,21 +68,112 @@ fn value_in(cookies: &str) -> Option<&str> {
     is_safe.then_some(value)
 }
 
-/// Takes over a session Roblox stored itself.
-pub fn store(cookies: &str) {
-    let Some(value) = value_in(cookies) else {
+/// Roblox's other cookies, such as the ones its account switcher needs. The
+/// browser ID has a file of its own.
+fn others_in(cookies: &str) -> String {
+    let is_kept = |cookie: &&str| {
+        let is_own = cookie.starts_with(NAME) || cookie.starts_with("RBXEventTrackerV2=");
+        let is_pair = cookie.find('=').is_some_and(|at| at > 0);
+        !is_own && is_pair && cookie.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+    };
+    let cookies = cookies.split(';').map(str::trim).filter(is_kept);
+    let others = cookies.collect::<Vec<_>>().join("; ");
+    if others.len() <= MAXIMUM_LENGTH {
+        others
+    } else {
+        String::new()
+    }
+}
+
+/// What stays on disk for the next launch.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Saved {
+    value: String,
+    others: String,
+    /// For a launch without a connection.
+    account: Option<Account>,
+}
+
+impl Saved {
+    fn parse(text: &str) -> Option<Saved> {
+        let line = |name| text.lines().find_map(|line| line.strip_prefix(name));
+        Some(Saved {
+            value: value_in(text)
+                .filter(|value| !value.is_empty())?
+                .to_string(),
+            others: line(OTHERS).map(others_in).unwrap_or_default(),
+            account: line(ACCOUNT_LINE)
+                .and_then(|json| serde_json::from_str::<Account>(json).ok())
+                .filter(|account| account.id > 0),
+        })
+    }
+
+    fn text(&self) -> String {
+        let mut text = format!("{NAME}{}\n", self.value);
+        if !self.others.is_empty() {
+            text += &format!("{OTHERS}{}\n", self.others);
+        }
+        if let Some(json) = (self.account.as_ref()).and_then(|one| serde_json::to_string(one).ok())
+        {
+            text += &format!("{ACCOUNT_LINE}{json}\n");
+        }
+        text
+    }
+
+    fn write(&self) -> bool {
+        replace_file(&file(), &self.text())
+            .inspect_err(|error| warn(&format!("Cannot save the sign-in: {error}")))
+            .is_ok()
+    }
+}
+
+/// Takes over all the cookies Roblox has.
+fn store(cookies: &str) {
+    store_session(cookies, Some(others_in(cookies)));
+}
+
+/// Takes over a single cookie Roblox set, if it is the session.
+pub fn store_cookie(cookie: &str) {
+    store_session(cookie, None);
+}
+
+fn store_session(cookies: &str, others: Option<String>) {
+    let Some(value) = value_in(cookies).filter(|value| !value.is_empty()) else {
         return;
     };
     let mut current = current_mut();
-    if value.is_empty() || current.as_deref() == Some(value) {
+    let known = || current.as_ref().map(|saved| saved.others.clone());
+    let others = others.or_else(known).unwrap_or_default();
+    let is_same_session = current.as_ref().is_some_and(|saved| saved.value == value);
+    if is_same_session && current.as_ref().is_some_and(|saved| saved.others == others) {
         return;
     }
-    if let Err(error) = replace_file(&file(), &format!("{NAME}{value}\n")) {
-        warn(&format!("Cannot save the sign-in: {error}"));
-    } else {
+    let saved = Saved {
+        value: value.to_string(),
+        others,
+        account: current
+            .take()
+            .filter(|_| is_same_session)
+            .and_then(|saved| saved.account),
+    };
+    if saved.write() && !is_same_session {
         info("Saved the sign-in for the next launch");
     }
-    *current = Some(value.to_string());
+    *current = Some(saved);
+    UNCHECKED.store(false, Ordering::Relaxed);
+}
+
+/// Remembers whose session it is, unless it has changed meanwhile.
+fn store_account(value: &str, account: &Account) -> bool {
+    let mut current = current_mut();
+    let Some(saved) = current.as_mut().filter(|saved| saved.value == value) else {
+        return false;
+    };
+    if saved.account.as_ref() != Some(account) {
+        saved.account = Some(account.clone());
+        saved.write();
+    }
+    true
 }
 
 fn clear() {
@@ -101,12 +196,13 @@ fn owner(value: &str) -> Result<Option<Account>, Option<u16>> {
 }
 
 fn load() -> Option<Account> {
-    let saved = std::fs::read_to_string(file()).ok()?;
-    let value = value_in(&saved).filter(|value| !value.is_empty())?;
-    match owner(value) {
+    let saved = Saved::parse(&std::fs::read_to_string(file()).ok()?)?;
+    let value = saved.value.clone();
+    match owner(&value) {
         Ok(Some(account)) => {
             info("Signed in with the saved session");
-            *current_mut() = Some(value.to_string());
+            *current_mut() = Some(saved);
+            store_account(&value, &account);
             Some(account)
         }
         Ok(None) => {
@@ -118,6 +214,14 @@ fn load() -> Option<Account> {
             clear();
             None
         }
+        // Roblox checks the session itself once it has a connection.
+        Err(_) if saved.account.is_some() => {
+            warn("Cannot check the saved sign-in; using it anyway");
+            UNCHECKED.store(true, Ordering::Relaxed);
+            let account = saved.account.clone();
+            *current_mut() = Some(saved);
+            account
+        }
         // The file stays for the next launch.
         Err(_) => {
             warn("Cannot check the saved sign-in; starting signed out");
@@ -126,6 +230,8 @@ fn load() -> Option<Account> {
     }
 }
 
+/// Set while Roblox has not confirmed the saved session.
+static UNCHECKED: AtomicBool = AtomicBool::new(false);
 static LOADED: Once = Once::new();
 static ACCOUNT: RwLock<Option<Account>> = RwLock::new(None);
 
@@ -155,8 +261,8 @@ fn refresh_account() {
     std::thread::spawn(move || {
         let account = owner(&value).ok().flatten();
         // Another sign-in or a sign-out may have come first.
-        if account.is_some() && current().as_deref() == Some(value.as_str()) {
-            set_account(account);
+        if let Some(account) = account.filter(|account| store_account(&value, account)) {
+            set_account(Some(account));
         }
     });
 }
@@ -164,9 +270,12 @@ fn refresh_account() {
 /// The cookies to start Roblox with.
 pub fn startup_cookies() -> Option<String> {
     account();
-    let session = current().map(|value| format!("{NAME}{value}"));
-    let tracker = super::browser_tracker::cookie().map(str::to_string);
-    let cookies: Vec<String> = session.into_iter().chain(tracker).collect();
+    let mut cookies = Vec::new();
+    if let Some(saved) = current_mut().as_ref() {
+        cookies.push(format!("{NAME}{}", saved.value));
+        cookies.extend(Some(saved.others.clone()).filter(|others| !others.is_empty()));
+    }
+    cookies.extend(super::browser_tracker::cookie().map(str::to_string));
     (!cookies.is_empty()).then(|| cookies.join("; "))
 }
 
@@ -214,6 +323,12 @@ pub fn notified(kind: &str) {
                     store(&cookies);
                     refresh_account();
                 }
+                // Without a connection Roblox signs out by itself. The next
+                // launch finds out whether the session is still good.
+                _ if UNCHECKED.load(Ordering::Relaxed) => {
+                    *current_mut() = None;
+                    set_account(None);
+                }
                 _ => {
                     clear();
                     set_account(None);
@@ -239,6 +354,25 @@ mod tests {
         assert_eq!(value_in("GuestData=1"), None);
         assert_eq!(value_in(".ROBLOSECURITY=a b"), None);
         assert_eq!(value_in(".ROBLOSECURITY=a\"b"), None);
+    }
+
+    #[test]
+    fn a_saved_session_is_read_back_with_its_cookies_and_account() {
+        let text = "x=1; .ROBLOSECURITY=AB; RBXEventTrackerV2=c&d; =bad; y=a b";
+        let saved = Saved {
+            value: "AB".to_string(),
+            others: others_in(text),
+            account: Some(Account {
+                id: 5,
+                name: "user".to_string(),
+                display_name: "Üser".to_string(),
+            }),
+        };
+        assert_eq!(saved.others, "x=1; y=a b");
+        assert_eq!(Saved::parse(&saved.text()), Some(saved));
+        let old = Saved::parse(".ROBLOSECURITY=AB\n").unwrap();
+        assert!(old.others.is_empty() && old.account.is_none());
+        assert_eq!(Saved::parse("cookies: x=1\n"), None);
     }
 
     #[test]

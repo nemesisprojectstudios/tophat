@@ -1,10 +1,6 @@
-Here's the cleaned text with numbered tags removed:
-
----
-
 # Tophat pickup
 
-Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keyboard and text input need a live test.
+Checkpoint: Roblox is playable on Linux with video, sound, mouse and keyboard, confirmed on an RTX 2060.
 
 ## Owner decisions
 
@@ -108,10 +104,23 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 - GitHub Actions does not start: the account has a payment or spending limit problem. So nothing was built with Microsoft's toolchain yet; a type check for `x86_64-pc-windows-msvc` passes.
 - RTX 2060, `1e6fe2b`, one game each: with Multithreaded rendering 227 fps and 984 slow frames of 20.2 ms (15.1 ms waiting for other threads); without it 304 fps and 2,118 of 11.5 ms (8.0 ms waiting). The games differed in length, so this is a hint, not proof. The line now adds up the waits by the thread that ended them and counts frames over 33 ms.
 - In some frames the drawing thread asks the main thread over a hundred times in a row, one answer per turn, and the 100 us rest came after each answer. On real Roblox's menus here a round trip took 208 us and now takes 44 us. Two parts do that: a waiting drawing thread rings a doorbell that ends the rest (`ring`), and the main thread stays alert for 50 us after an answer (`MainTurns::serve`). Whether this is what slows frames in games has to be confirmed on the RTX 2060. Never leave the doorbell unread: the main thread would spin.
+- RTX 2060, `987fd0b`, a heavier game: slow frames had 3,060 to 3,390 round trips to the main thread of 6 us each, 18.5 to 20.1 ms in total, so these round trips are confirmed in games. Unlimited: 187 fps, 1 in 100 over 13.25 ms, 71 of 62,360 frames over 33 ms. Matching the display with vsync: 176 fps, 13 ms, 55 of 46,951. The longest frames (1.5 and 2.3 s) may be loading. The player felt no difference.
+- After a quick answer from the main thread, the drawing thread now watches the futex word for up to 20 us before it sleeps (`changes_soon`). In bulk that took about 13 us instead of 15 to 21 us for each round trip here, on a busy four-thread machine.
+- RTX 2060, `81355da`, the same heavy game with vsync and the 240 cap: 178 fps, 1 in 100 over 12.75 ms, 446 slow frames in 308 s (before 546 in 266 s), 37 over 33 ms (before 55), the longest 2.6 s. One run each, and the second may have had more assets cached. The player only notices a short stutter while a new heavy game loads.
+- A round trip there took 0.6 us instead of 6 us, but slow frames had 16,820 of them instead of 3,390. So their number grows with their speed: at least part of them is Roblox asking again until something else is done, not a fixed amount of work. Making them faster still will not shorten loading. Look at what loading waits for instead.
+- `src/runtime/vulkan_textures.rs` replaces textures with the player's PNGs and saves Roblox's (`docs/textures.md`). It is experimental and off by default; then none of its functions are handed to Roblox. The GPU still decodes everything. At submission, textures of a replaced size are hashed and, on a match, the decoded pixels are overwritten before the copy into the image. Checked with real Roblox on a software GPU: 12 saved textures were replaced, and their pixels read back from GPU memory equalled the PNGs, smaller mips included. Not tried on a real GPU or in a game.
+- `src/startup.rs` logs how long the window, Roblox's first frame and the menu took, counted from the start of the process. Here: 0.15 s and 1.1 to 1.2 s. Tophat's own part before Roblox runs is under 0.2 s, most of it mapping the library. The menu needs a signed-in account.
+- Memory and processor review: startup left 98 to 104 MB of freed memory in glibc's arenas, now released in 14 ms once the menu is still and after each game (`release_after_loading`). The settings window redrew twice a second while Roblox ran (3.7% of a core here) and now sleeps until it ends. Tophat's main thread takes 0.6% of a core in the menus. `opt-level = 3` was not faster than `"s"` in the benchmarks. What is left is Roblox's own memory, its library's pages and the graphics driver.
+- `src/runtime/opengl.rs` is a second graphics backend (`graphics.backend: opengl`), also used when `libvulkan.so.1` is missing or the only Vulkan driver is a software one, which Roblox refuses. Roblox then finds no Vulkan and uses its own OpenGL ES renderer with the driver's functions. Tophat only wraps the display, window surface, pixel format choice and frame swaps. The overlay draws from its own context. Checked with real Roblox's login screen on Mesa's software driver, on X11 and in Weston: picture, overlay, resizing and clicks. Not tried on a real GPU or in a game. Texture replacement, texture compression and the video memory number are Vulkan only.
+- Web pages crashed at once since the proxy setting was added, because their process never set up the paths of the settings. Fixed in `main.rs`. A page that fails to load now says so in plain words.
+- `session.rs` keeps Roblox's other cookies and the account next to the session, for the account switcher and for starting without a connection. A sign-out that Roblox reports before the session was confirmed does not delete the file.
+- On X11 a locked mouse reported each movement twice, so cameras turned at double speed (`Twins` in `window.rs`). Seen with winit alone in Xvfb. The doubled wheel clicks only happen with simulated clicks.
+- JNI exceptions belong to the thread that raised them. `release_arguments` frees what was passed to a call; the two copies of Roblox's settings alone were about 15 MB.
+- On X11, a missing `libxkbcommon-x11` is an error message instead of a crash. Desktops that draw no title bars, such as Weston and GNOME, get winit's plain one.
 
 ## Validation of this change
 
-- 372 unit tests pass, including race tests that hung on the previous code.
+- 374 unit tests pass, including race tests that hung on the previous code.
 - A C stand-in library with the same entry points and live workers exits cleanly from `runtime initialize`; the previous code crashed with SIGSEGV every time. An extended one confirmed the startup order, string and field values, an asset read and a notification.
 - Benchmarks (4-core cloud VM; run with `cargo test --release -- --ignored bench --nocapture --test-threads 1`):
 
@@ -144,10 +153,8 @@ Checkpoint: Roblox renders its login screen. DNS, certificates, and mouse, keybo
 
 ## Remaining increments
 
-- Read the `slow frame(s)` line of a game on the RTX 2060 and fix the largest part.
-- Measure the single JNI `Vm` lock under real startup before redesigning it. It is what remains of the `ExceptionCheck` cost above.
 - Measure how long the texture encoder takes on the RTX 2060, and adjust `BLOCKS_PER_SECOND` in `vulkan_etc2.rs`.
-- Continue with the remaining Nightcap features, except VR: the project decided on 2026-12-22 to skip it. Texture replacement waits until the slow frames are fixed, because it has to check textures as they load.
+- Continue with the remaining Nightcap features, except VR: the project decided on 2026-12-22 to skip it.
 
 ## Testing with real Roblox without an account
 
@@ -155,17 +162,9 @@ Map the Roblox hosts to a local HTTPS server that answers 401 for `users.roblox.
 
 ## Known gaps
 
-- Voice chat was only checked with a stand-in library and a virtual microphone.
-- Only Roblox's session cookie is kept between launches, not Nightcap's whole cookie jar. Without a connection at launch, Roblox starts signed out.
-- Nightcap reads Roblox's memory to learn whether a game turns its camera with the right mouse button. Tophat always assumes so, which is Nightcap's fallback.
-- Java objects and strings are never freed (few in the menus, not measured in a long game), except the text box descriptions Tophat asks for itself. Measure the growth in a long session.
-- Web pages: the page after a failed load is WebKit's own.
-- Two runs on an RTX 2060 (Hyprland, 240 Hz): sign-in, saved session, joining, sound and leaving worked, with 235 frames per second in a game. Their problems were slow startup (item 47), text boxes (item 48), slow menus before and after a game (item 49) and a stray overlay (item 50). The first two and the last are reproduced and fixed on real Roblox. The menus after a game are not reproduced, because that needs an account; the frame count of the second run fits item 49.
-- Haptics exist only for VR in Nightcap.
-- On X11, synthetic wheel clicks and locked movement arrived twice from winit. Check with a real mouse.
-- The Vulkan adapter assumes one instance and one device at a time. Nightcap also keeps swapchains alive in the background because NVIDIA can take seconds to destroy one; port that if resizing stalls.
-- Copying an ETC2 image to a buffer is skipped with a warning, and ETC2 copies to or from other formats are not translated. Nightcap handles both.
-- Copying between a compressed and a decoded emulated image is not translated. Both only exist for one format if Roblox creates images with different uses.
-- The main loop always rests by sleeping. Nightcap spins or uses TPAUSE without a performance governor to keep the CPU clock up. Port that with rendering, when frame times can be measured.
-- JNI exceptions are stored per VM, not per thread, so one thread can see another's.
-- winit panics if `libxkbcommon-x11` is missing on X11. GNOME on Wayland shows no title bar.
+- Voice chat was only checked with a stand-in library and a virtual microphone. A real check needs an account with voice chat.
+- Nightcap reads Roblox's memory to learn whether a game turns its camera with the right mouse button. Tophat always assumes so, which is Nightcap's fallback, and does not read the game's memory on purpose.
+- Java objects and texts that Roblox creates are not freed, only the ones Tophat passes to a call or asks for itself. The menus stay at about 200 texts with 11 KB. The log line `Java side:` at the end shows the numbers after a long game; look for growth there.
+- The Vulkan adapter assumes one instance and one device at a time.
+- Copying an ETC2 image to a buffer is skipped with a warning, and ETC2 copies to or from other formats, or between a compressed and a decoded emulated image, are not translated. No log so far shows Roblox doing any of these. Nightcap passes the first one on unchanged, which writes more bytes than Roblox expects.
+- OpenGL was not tried on a real GPU or in a game.

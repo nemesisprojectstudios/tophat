@@ -33,6 +33,7 @@ src/
   ui.rs        the window: install, play and edit settings
   settings.rs  table of all settings and the files they live in
   roblox_settings.rs  editor for Roblox's own settings file (from Ruststrap)
+  startup.rs          startup times in the log
   updates.rs          looking for new versions
   desktop.rs          app menu entry and Roblox links
   runtime/store.rs    buying Robux in the browser

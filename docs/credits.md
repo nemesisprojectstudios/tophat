@@ -15,7 +15,7 @@ dependencies.
   launch URI parsing, the experience launch contract, linker symbol policy
   and registry, the Bionic sysconf, large-file, stdio, errno, fortify,
   locale, path, pthread, signal and host-libc adapters, headless Android,
-  media, system and fail-closed graphics stubs, runtime command-line parsing,
+  media, system and fail-closed graphics stubs,
   ELF program-header and dynamic-table inspection,
   Android packed relocations, sparse/executable ELF loading, relocated runtime
   metadata, local ELF dependency-ordered mapping, the safe JNI
@@ -28,6 +28,11 @@ dependencies.
   startup/constructor policy.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
+- The OpenGL backend follows the idea of Nightcap's `opengl` backend; the code is
+  Tophat's own.
+- **png** (image-rs contributors, MIT or Apache-2.0) reads and writes the
+  player's textures. Their names, hash and scaling follow Nightcap's
+  texture_override.cc.
 - **Ruststrap** (Ruststrap contributors, MPL-2.0). Foundation modules keep
   their original MPL-2.0 SPDX headers: logger, memory, lock, progress, http,
   gamejoin, yamlcfg, paths, state. New Tophat code is Apache-2.0, matching

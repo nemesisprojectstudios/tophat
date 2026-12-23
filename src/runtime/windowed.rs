@@ -31,6 +31,8 @@ const TIMER_SLACK_NANOS: libc::c_ulong = 10_000;
 // Input wakes the loop at once. This only catches events the display library
 // had already read, which do not wake it.
 const EVENT_INTERVAL: Duration = Duration::from_millis(4);
+// Starting up and leaving a game free a lot of memory. By then the menu is still.
+const MENU_SETTLES: Duration = Duration::from_secs(5);
 const STUCK: Duration = Duration::from_secs(5);
 const STARTUP_STACK: usize = 64 * 1024 * 1024;
 // Leaving a game waits for its server.
@@ -246,6 +248,7 @@ pub fn run(
     let (mut text, mut counted) = (Vec::new(), Vec::new());
     let mut stats = StatsOverlay::new();
     let mut phase = Phase::new(false);
+    let mut release_at = Some(Instant::now() + MENU_SETTLES);
     while turn(window)? {
         for event in window.take_events() {
             input.handle(event);
@@ -261,6 +264,11 @@ pub fn run(
         input.set_playing(games.is_playing());
         if phase.update(games.is_playing(), vulkan::frame_count(), Instant::now()) {
             stats.restart();
+            release_at = (!games.is_playing()).then(|| Instant::now() + MENU_SETTLES);
+        }
+        if release_at.is_some_and(|due| Instant::now() >= due) {
+            release_at = None;
+            crate::memory::release_after_loading();
         }
         if session.settings.close_on_leave && games.has_ended() {
             info("Left the game; closing (window.close_on_leave)");
@@ -297,6 +305,11 @@ pub fn run(
     info(&resource_usage(launched.elapsed()));
     #[cfg(windows)]
     info(&libc::memory_calls());
+    let (texts, others, bytes) = guest.jni().usage();
+    info(&format!(
+        "Java side: {texts} text(s) with {} KB and {others} other object(s)",
+        bytes / 1024
+    ));
     let texture_bytes = vulkan_etc2::peak_image_bytes();
     if texture_bytes > 0 {
         info(&format!(
