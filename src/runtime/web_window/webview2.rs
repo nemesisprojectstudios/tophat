@@ -473,6 +473,10 @@ unsafe fn start(page: Page, app: Rc<RefCell<Option<Rc<App>>>>) -> Result<()> {
 
 /// The whole life of the web window process.
 pub fn run() -> std::result::Result<(), String> {
+    // A windowed program has no other place to say it.
+    std::panic::set_hook(Box::new(|panic| {
+        send(&Event::Failed(format!("the web window crashed: {panic}")));
+    }));
     let mut lines = BufReader::new(std::io::stdin()).lines();
     let first = lines
         .next()

@@ -131,7 +131,9 @@ pub const EHOSTUNREACH: i32 = 113;
 pub const EALREADY: i32 = 114;
 pub const EINPROGRESS: i32 = 115;
 
-thread_local!(static ERRNO: Cell<i32> = const { Cell::new(0) });
+super::thread_value::thread_value! {
+    static ERRNO: Cell<i32> = Cell::new(0);
+}
 
 /// # Safety
 /// The pointer is only valid on this thread.

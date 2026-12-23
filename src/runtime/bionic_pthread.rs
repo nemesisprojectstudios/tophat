@@ -528,13 +528,13 @@ struct ThreadState {
 // free of drop glue: Rust then neither registers nor tears it down.
 const _: () = assert!(!std::mem::needs_drop::<ThreadState>());
 
-thread_local! {
-    static THREAD: ThreadState = const { ThreadState {
+super::thread_value::thread_value! {
+    static THREAD: ThreadState = ThreadState {
         values: [const { Cell::new(KeyValue { sequence: 0, value: ptr::null_mut() }) }; KEY_COUNT],
         destructors: Cell::new(ptr::null_mut()),
         cleanup_armed: Cell::new(false),
         tid: Cell::new(0),
-    } };
+    };
 }
 
 pub fn current_tid() -> i32 {

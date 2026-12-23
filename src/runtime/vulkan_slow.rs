@@ -110,7 +110,9 @@ static DRAWER: AtomicI32 = AtomicI32::new(0);
 static AWAITED: AtomicUsize = AtomicUsize::new(0);
 static WAKER: AtomicI32 = AtomicI32::new(0);
 
-thread_local!(static WAKE_CALLS: Cell<u64> = const { Cell::new(0) });
+super::thread_value::thread_value! {
+    static WAKE_CALLS: Cell<u64> = Cell::new(0);
+}
 
 /// How often Roblox woke other threads from this one.
 fn wake_calls() -> u64 {

@@ -112,12 +112,12 @@ struct CachedEnv {
 // Bumped on every unregistration, so no thread keeps using a stale entry.
 static ENV_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-thread_local! {
-    static CACHED_ENV: Cell<CachedEnv> = const { Cell::new(CachedEnv {
+super::thread_value::thread_value! {
+    static CACHED_ENV: Cell<CachedEnv> = Cell::new(CachedEnv {
         env: 0,
         generation: 0,
         shared: std::ptr::null(),
-    }) };
+    });
 }
 
 /// Every JNI call starts here, so the common case takes no lock and touches no
@@ -128,7 +128,7 @@ fn shared_from_env<'call>(env: *mut JniEnv) -> Option<&'call JniShared> {
         return None;
     }
     let generation = ENV_GENERATION.load(Ordering::Acquire);
-    let cached = CACHED_ENV.get();
+    let cached = CACHED_ENV.with(Cell::get);
     if cached.env == env as usize && cached.generation == generation {
         return Some(unsafe { &*cached.shared });
     }
@@ -138,10 +138,12 @@ fn shared_from_env<'call>(env: *mut JniEnv) -> Option<&'call JniShared> {
         .get(&(env as usize))
         .and_then(Weak::upgrade)?;
     let shared = Arc::as_ptr(&shared);
-    CACHED_ENV.set(CachedEnv {
-        env: env as usize,
-        generation,
-        shared,
+    CACHED_ENV.with(|cached| {
+        cached.set(CachedEnv {
+            env: env as usize,
+            generation,
+            shared,
+        })
     });
     Some(unsafe { &*shared })
 }

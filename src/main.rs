@@ -1290,6 +1290,7 @@ fn real_main() -> Result<(), String> {
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some(runtime::web_window::ARGUMENT) {
+        paths::init();
         if let Err(error) = runtime::web_window::run() {
             eprintln!("Error: {error}");
             std::process::exit(1);
