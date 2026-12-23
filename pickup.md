@@ -134,6 +134,7 @@ Checkpoint: Roblox is playable on Linux with video, sound, mouse and keyboard, c
 - The log has a line for each picture that stood still for 250 ms or more. Blox Fruits on the GT 720 PC stands still for about 20 of its first 72 seconds. The workers then run Roblox's own code (99% user time), and no failing call repeats.
 - Letting the main thread rest after 5,000 answers in one frame does not cure these freezes. It removed 95% of the round trips, but two runs each gave 19.5 and 18.3 s of freezes with it, 20.3 and 22.3 s without it, and no more frames per second. It was left out. The round trips are a symptom.
 - For quick test builds, turn off LTO and use 16 codegen units through `CARGO_PROFILE_RELEASE_*`, with a target folder of their own: 85 s instead of about 5 minutes on that PC.
+- Open: on Windows, Roblox leaves a game after about 80 seconds with "Roblox has detected missing or corrupted files". `/proc/self/maps`, with real regions, file names, devices and inodes, and the `openat`, `read`, `close`, `statfs` and `fstatfs` system calls did not stop it (GT 720 PC, 2026-12-23). The last thing seen before the kick is `openat("/proc/self/maps")`
 
 ## Validation of this change
 
