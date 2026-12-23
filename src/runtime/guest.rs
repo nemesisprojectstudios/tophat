@@ -713,6 +713,8 @@ impl GuestLibrary {
         ) -> i32 = unsafe { std::mem::transmute(address) };
         let result =
             unsafe { function(env, class.get() as *mut c_void, settings, overrides, group) };
+        // The settings are several megabytes.
+        self.jni.release_arguments(&[settings, overrides, group]);
         self.ensure_no_exception("nativeInitClientSettings")?;
         Ok(result)
     }
@@ -768,6 +770,7 @@ impl GuestLibrary {
         let function: unsafe extern "C" fn(*mut JniEnv, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(address) };
         unsafe { function(env, class.get() as *mut c_void, params) };
+        self.jni.release_arguments(&[params]);
         self.ensure_no_exception("nativeAppBridgeV2InitWithParams")?;
         Ok(())
     }

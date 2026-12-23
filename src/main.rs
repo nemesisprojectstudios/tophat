@@ -1304,6 +1304,8 @@ fn real_main() -> Result<(), String> {
 fn main() {
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     if std::env::args().nth(1).as_deref() == Some(runtime::web_window::ARGUMENT) {
+        // The proxy is in the settings.
+        paths::init();
         if let Err(error) = runtime::web_window::run() {
             eprintln!("Error: {error}");
             std::process::exit(1);

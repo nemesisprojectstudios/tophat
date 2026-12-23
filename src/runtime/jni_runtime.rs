@@ -267,6 +267,20 @@ impl JniRuntime {
         Some(text_box)
     }
 
+    /// Frees arguments of a call that has returned.
+    pub fn release_arguments(&self, arguments: &[*mut c_void]) {
+        if let Ok(mut vm) = self.shared.vm.lock() {
+            for argument in arguments {
+                vm.release_argument(*argument as u64);
+            }
+        }
+    }
+
+    /// See [`Vm::usage`].
+    pub fn usage(&self) -> (usize, usize, usize) {
+        self.shared.vm.lock().map_or((0, 0, 0), |vm| vm.usage())
+    }
+
     pub fn string_array(&self, raw: *mut c_void) -> Vec<String> {
         let Ok(vm) = self.shared.vm.lock() else {
             return Vec::new();
@@ -787,7 +801,9 @@ unsafe extern "C" fn exception_check_ffi(env: *mut JniEnv) -> u8 {
     let Some(shared) = shared_from_env(env) else {
         return 0;
     };
-    u8::from(shared.exception_flag.load(Ordering::Acquire))
+    let is_pending = shared.exception_flag.load(Ordering::Acquire)
+        && shared.vm.lock().is_ok_and(|vm| vm.has_exception());
+    u8::from(is_pending)
 }
 
 unsafe extern "C" fn throw_ffi(env: *mut JniEnv, object: *mut c_void) -> i32 {
@@ -1951,6 +1967,7 @@ unsafe extern "C" fn detach_current_thread_ffi(vm: *mut JavaVm) -> i32 {
         if vm.detach_current_thread(thread).is_err() {
             return JNI_EDETACHED;
         }
+        vm.clear_exception();
     }
     if let Ok(mut environments) = shared.environments.lock() {
         if let Some(env) = environments.remove(&thread) {

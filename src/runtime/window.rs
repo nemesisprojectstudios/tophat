@@ -60,6 +60,8 @@ struct App {
     modifiers: ModifiersState,
     cursor_visible: bool,
     mouse_locked: bool,
+    /// Set while X11 keeps the mouse inside the window.
+    twins: Option<Twins>,
     text_area: Option<[f32; 4]>,
 }
 
@@ -264,6 +266,9 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let (true, DeviceEvent::MouseMotion { delta }) = (self.mouse_locked, event) {
+            if (self.twins.as_mut()).is_some_and(|twins| twins.is_second(delta)) {
+                return;
+            }
             let scale = match &self.surface {
                 Some(surface) if !self.options.raw_mouse => {
                     self.render_scale() * surface.window.scale_factor() as f32
@@ -301,6 +306,39 @@ impl ApplicationHandler for App {
     }
 }
 
+/// X11 reports each movement twice while a program holds the mouse: once for
+/// holding it and once for listening.
+#[derive(Default)]
+struct Twins {
+    first: Option<(f64, f64)>,
+    /// Movements in a row that came alone, as on a server that does not do this.
+    alone: u8,
+}
+
+impl Twins {
+    fn is_second(&mut self, delta: (f64, f64)) -> bool {
+        const ENOUGH: u8 = 4;
+        if self.alone >= ENOUGH {
+            return false;
+        }
+        match self.first.take() {
+            Some(first) if first == delta => {
+                self.alone = 0;
+                true
+            }
+            first => {
+                self.alone += u8::from(first.is_some());
+                self.first = Some(delta);
+                false
+            }
+        }
+    }
+}
+
+fn can_load(library: &std::ffi::CStr) -> bool {
+    !unsafe { libc::dlopen(library.as_ptr(), libc::RTLD_NOW) }.is_null()
+}
+
 pub struct GameWindow {
     event_loop: EventLoop<()>,
     app: App,
@@ -310,6 +348,13 @@ impl GameWindow {
     /// Opens the window and publishes its size and the display's to the guest,
     /// which reads both while it loads.
     pub fn open(options: Options) -> Result<GameWindow, String> {
+        let is_wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+        // winit panics without it.
+        if !is_wayland && !can_load(c"libxkbcommon-x11.so.0") {
+            return Err("libxkbcommon-x11 is missing; install it and try again".to_string());
+        }
         let event_loop =
             EventLoop::new().map_err(|error| format!("cannot connect to a display: {error}"))?;
         let mut window = GameWindow {
@@ -322,6 +367,7 @@ impl GameWindow {
                 events: Vec::new(),
                 modifiers: ModifiersState::empty(),
                 mouse_locked: false,
+                twins: None,
                 cursor_visible: true,
                 text_area: None,
             },
@@ -412,9 +458,12 @@ impl GameWindow {
         let window = &surface.window;
         if locked {
             // X11 cannot hold the pointer still, only keep it inside.
-            let grabbed = window
-                .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+            let mut grabbed = window.set_cursor_grab(CursorGrabMode::Locked);
+            self.app.twins = None;
+            if grabbed.is_err() {
+                grabbed = window.set_cursor_grab(CursorGrabMode::Confined);
+                self.app.twins = Some(Twins::default());
+            }
             if let Err(error) = grabbed {
                 warn(&format!("Cannot lock the mouse: {error}"));
             }
@@ -478,6 +527,17 @@ impl GameWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_movement_reported_twice_counts_once() {
+        let kept = |deltas: &[i32]| {
+            let mut twins = Twins::default();
+            let is_kept = |delta: &&i32| !twins.is_second((f64::from(**delta), 0.0));
+            deltas.iter().filter(is_kept).copied().collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&[9, 1, 1, 1, 1, 2, 2]), [9, 1, 1, 2]);
+        assert_eq!(kept(&[1, 2, 3, 4, 5, 5, 5]), [1, 2, 3, 4, 5, 5, 5]);
+    }
 
     #[test]
     fn render_size_follows_dpi_mode_and_ignores_unusable_sizes() {
