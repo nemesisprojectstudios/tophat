@@ -114,6 +114,10 @@ fn settings_for(
             cores.to_string(),
         ),
     ];
+    // Roblox gives freed memory back at once and soon asks for it again, which
+    // costs far more on Windows than on Linux.
+    #[cfg(windows)]
+    settings.push(("FIntmi_option_purge_delay", "1000".to_string()));
     if let Some(budget) = texture_budget(memory) {
         settings.push(("FIntRenderForceVideoMemorySize", budget.to_string()));
     }

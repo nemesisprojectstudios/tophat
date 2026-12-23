@@ -27,6 +27,8 @@ use super::vulkan::{cached_host_call, host_function, instance, INSTANCE};
 const FLOOR_MICROS: u64 = 4_000;
 /// Frames at least this long are visible hitches on any display.
 const HITCH_MICROS: u64 = 33_000;
+/// Frames this long are freezes, and each gets a line in the log.
+const FREEZE_MICROS: u64 = 250_000;
 /// How long the main thread stays alert after it answered another thread.
 const ALERT: Duration = Duration::from_micros(50);
 /// How long the drawing thread watches for an answer before it sleeps.
@@ -380,6 +382,18 @@ impl SlowFrames {
             self.current[work as usize].store(nanos, Ordering::Relaxed);
         }
         let mut waits = lock(&self.waits);
+        if micros >= FREEZE_MICROS {
+            let spent =
+                |work: Work| self.current[work as usize].load(Ordering::Relaxed) / 1_000_000;
+            crate::logger::info(&format!(
+                "The picture stood still for {} ms: {} ms in the main thread's work, {} ms of processor time on the drawing thread, {} ms waiting for the graphics card, {} wait(s) for other threads",
+                micros / 1000,
+                spent(Work::MainStep),
+                spent(Work::Drawing),
+                spent(Work::Waiting),
+                waits.iter().map(|(_, waits)| waits.count).sum::<u64>(),
+            ));
+        }
         if self.count(micros) {
             let mut slow_waits = lock(&self.slow_waits);
             for (thread, waits) in waits.iter() {
