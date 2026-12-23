@@ -4,6 +4,7 @@
 //! working Vulkan driver. The idea is Nightcap's `opengl` backend.
 //!
 //! With this backend Roblox finds no Vulkan and falls back to OpenGL by itself.
+//! It also does so when the only Vulkan driver draws with the processor.
 //! It gets the driver's own `gl` functions. Only the EGL calls that name the
 //! display and the window, choose pixels for it or show a frame are wrapped.
 
@@ -108,11 +109,10 @@ fn host() -> Result<&'static Host, &'static str> {
         .map_err(String::as_str)
 }
 
-/// Makes Roblox draw with OpenGL. Has to come before its library is loaded.
+/// Hides Vulkan, so Roblox draws with OpenGL. Has to come before its library is loaded.
 pub fn activate() -> Result<(), String> {
     host().map_err(|error| format!("{error}; install your graphics driver's OpenGL part"))?;
     ACTIVE.store(true, Ordering::Release);
-    info("Drawing with OpenGL");
     Ok(())
 }
 
@@ -154,9 +154,10 @@ fn function(name: &CStr) -> Option<usize> {
     }
 }
 
-/// Puts the driver's functions in place of the ones that refuse everything.
+/// Puts the driver's functions in place of the ones that refuse everything. This
+/// only opens small libraries; the driver itself loads with the first display.
 pub fn register(registry: &mut LinkerRegistry) {
-    if !is_active() {
+    if host().is_err() {
         return;
     }
     for library in ["libEGL.so", "libGLESv2.so"] {
@@ -166,7 +167,8 @@ pub fn register(registry: &mut LinkerRegistry) {
                 .and_then(|name| function(&name));
             match address {
                 Some(address) => registry.register_synthetic_symbol(library, &name, address),
-                None => warn(&format!("Your OpenGL driver has no {name}")),
+                None if is_active() => warn(&format!("Your OpenGL driver has no {name}")),
+                None => {}
             }
         }
     }
@@ -193,6 +195,7 @@ unsafe extern "C" fn get_display(_native: Handle) -> Handle {
         Window::Wayland { display, .. } => (PLATFORM_WAYLAND, display),
         Window::Xlib { display, .. } => (PLATFORM_X11, display),
     };
+    info("Drawing with OpenGL");
     (host.get_platform_display)(platform, display as Handle, std::ptr::null())
 }
 
