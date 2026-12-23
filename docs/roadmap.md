@@ -93,9 +93,6 @@ Ruststrap wherever possible.
   Roblox Crashpad JNI entry points unresolved. Bionic-only imports fall back only
   to explicit synthetic shims, never legacy host entries. `GuestLibrary` accepts
   this resolver; no process-global symbols are registered.
-- [x] Runtime command-line parser (`src/runtime/command_line.rs`): typed run,
-  help, version and settings modes; launch URI/JSON handling; injected share
-  links; launch-ticket scrubbing; and Tophat environment overrides.
 - [x] ELF program-header inspection (`src/elfid.rs`): bounded ELF32/ELF64
   program-header reads and `PT_GNU_EH_FRAME` validation. CLI
   `tophat elf validate <library.so>`; validated on the real Roblox library.

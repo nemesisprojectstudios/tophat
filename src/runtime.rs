@@ -76,9 +76,6 @@ pub mod browser_tracker;
 #[allow(dead_code)]
 pub mod client_settings;
 #[allow(dead_code)]
-pub mod command_line;
-
-#[allow(dead_code)]
 pub mod dependency;
 
 pub mod discord;
@@ -141,6 +138,8 @@ pub mod links;
 #[cfg(windows)]
 pub mod local_stream;
 pub mod message_bus;
+#[cfg_attr(windows, path = "runtime/opengl_windows.rs")]
+pub mod opengl;
 pub mod paths;
 
 pub mod performance;
@@ -172,6 +171,7 @@ mod vulkan_keep;
 pub mod vulkan_slow;
 
 pub mod vulkan_text;
+pub mod vulkan_textures;
 
 pub mod web_pages;
 

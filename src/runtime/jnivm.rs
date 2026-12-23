@@ -217,8 +217,9 @@ pub struct Vm {
     field_keys: HashMap<(String, String, String, bool), JFieldId>,
     static_fields: HashMap<JFieldId, FieldValue>,
     named_static_fields: HashMap<(String, String), FieldValue>,
-    pending_exception: Option<JObjectHandle>,
-    /// Follows `pending_exception`, for asking without the lock.
+    /// A thread only sees its own exception.
+    pending_exceptions: HashMap<ThreadId, JObjectHandle>,
+    /// Whether any thread has one, for asking without the lock.
     exception_flag: Arc<AtomicBool>,
     attachments: HashMap<ThreadId, JniEnvHandle>,
 }
@@ -241,7 +242,7 @@ impl Vm {
             field_keys: HashMap::new(),
             static_fields: HashMap::new(),
             named_static_fields: HashMap::new(),
-            pending_exception: None,
+            pending_exceptions: HashMap::new(),
             exception_flag: Arc::default(),
             attachments: HashMap::new(),
         }
@@ -474,6 +475,36 @@ impl Vm {
     /// Frees an object that nothing refers to any more.
     pub fn discard_object(&mut self, raw: u64) {
         self.objects.remove(&JObjectHandle::from_raw(raw));
+    }
+
+    /// Frees an argument of a call that has returned, and the texts in it. As in
+    /// Java, whatever Roblox holds a reference to stays.
+    pub fn release_argument(&mut self, raw: u64) {
+        let is_held = |vm: &Vm, target| vm.references.values().any(|one| one.target == target);
+        if is_held(self, raw) {
+            return;
+        }
+        self.strings.remove(&JStringHandle::from_raw(raw));
+        let Some(object) = self.objects.remove(&JObjectHandle::from_raw(raw)) else {
+            return;
+        };
+        for value in object.fields.into_values() {
+            if let FieldValue::Object(text) = value {
+                if !is_held(self, text) {
+                    self.strings.remove(&JStringHandle::from_raw(text));
+                }
+            }
+        }
+    }
+
+    /// How many texts and other objects there are, and the texts' size in bytes.
+    pub fn usage(&self) -> (usize, usize, usize) {
+        let bytes = self.strings.values().map(|text| {
+            let utf16 = std::mem::size_of_val(text.utf16());
+            utf16 + text.modified_utf8().len()
+        });
+        let others = self.objects.len() + self.arrays.len() + self.references.len();
+        (self.strings.len(), others, bytes.sum())
     }
 
     pub fn singleton_object(&mut self, class_name: &str) -> Option<JObjectHandle> {
@@ -799,8 +830,7 @@ impl Vm {
 
     pub fn throw(&mut self, raw: u64) -> Result<(), i32> {
         let target = self.canonical_handle(raw).ok_or(JNI_EINVAL)?;
-        self.pending_exception = Some(JObjectHandle::from_raw(target));
-        self.exception_flag.store(true, Ordering::Release);
+        self.set_exception(JObjectHandle::from_raw(target));
         Ok(())
     }
 
@@ -809,18 +839,28 @@ impl Vm {
             return Err(JNI_EINVAL);
         };
         let object = self.allocate_object(class)?;
-        self.pending_exception = Some(object);
-        self.exception_flag.store(true, Ordering::Release);
+        self.set_exception(object);
         Ok(object)
     }
 
-    pub fn exception_occurred(&self) -> Option<JObjectHandle> {
-        self.pending_exception
+    fn set_exception(&mut self, object: JObjectHandle) {
+        self.pending_exceptions
+            .insert(std::thread::current().id(), object);
+        self.exception_flag.store(true, Ordering::Release);
     }
 
+    /// The current thread's exception.
+    pub fn exception_occurred(&self) -> Option<JObjectHandle> {
+        self.pending_exceptions
+            .get(&std::thread::current().id())
+            .copied()
+    }
+
+    /// Clears the current thread's exception.
     pub fn clear_exception(&mut self) {
-        self.pending_exception = None;
-        self.exception_flag.store(false, Ordering::Release);
+        self.pending_exceptions.remove(&std::thread::current().id());
+        let is_any_left = !self.pending_exceptions.is_empty();
+        self.exception_flag.store(is_any_left, Ordering::Release);
     }
 
     pub fn exception_flag(&self) -> Arc<AtomicBool> {
@@ -828,7 +868,7 @@ impl Vm {
     }
 
     pub fn has_exception(&self) -> bool {
-        self.pending_exception.is_some()
+        self.exception_occurred().is_some()
     }
 
     pub fn attach_current_thread(&mut self, thread: ThreadId) -> JniEnvHandle {
@@ -1041,6 +1081,33 @@ mod tests {
     }
 
     #[test]
+    fn arguments_are_freed_unless_roblox_holds_them() {
+        let mut vm = Vm::new();
+        let class = vm.class_handle("com/example/Params");
+        let object = vm.allocate_object(class).unwrap().get();
+        for name in ["held", "loose"] {
+            let text = vm.new_string_utf(name.as_bytes()).get();
+            vm.set_instance_field_named(
+                object,
+                "com/example/Params",
+                name,
+                FieldValue::Object(text),
+            )
+            .unwrap();
+            if name == "held" {
+                vm.make_reference(text, ReferenceKind::Global).unwrap();
+            }
+        }
+        let reference = vm.make_reference(object, ReferenceKind::Global).unwrap();
+        vm.release_argument(object);
+        assert_eq!(vm.string_count(), 2);
+        assert!(vm.delete_reference(reference.get(), ReferenceKind::Global));
+        vm.release_argument(object);
+        assert_eq!(vm.string_count(), 1);
+        assert!(vm.resolve_handle(object).is_none());
+    }
+
+    #[test]
     fn pending_exceptions_are_explicit_and_clearable() {
         let mut vm = Vm::new();
         let class = vm.class_handle("java/lang/RuntimeException");
@@ -1049,6 +1116,16 @@ mod tests {
         assert_eq!(vm.exception_occurred(), Some(exception));
         vm.clear_exception();
         assert!(!vm.has_exception() && !vm.exception_flag().load(Ordering::Acquire));
+
+        vm.throw_new(class.get()).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(!vm.has_exception());
+                vm.clear_exception();
+            });
+        });
+        assert!(vm.has_exception() && vm.exception_flag().load(Ordering::Acquire));
+        vm.clear_exception();
         assert!(vm.throw(999_999).is_err());
     }
 

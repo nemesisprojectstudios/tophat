@@ -82,6 +82,10 @@ overlay:
 
 assets:
   overlay: true
+  # experimental: use the PNGs in the textures folder, see docs/textures.md
+  texture_overrides: false
+  # experimental: save Roblox's textures to textures/saved, which uses more video memory
+  save_textures: false
 
 network:
   # an HTTP proxy for websites, as host:port; games themselves do not use it

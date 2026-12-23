@@ -4,7 +4,7 @@
 
 use super::bionic_pthread::current_tid as tid;
 use super::errno;
-use super::vulkan_slow::{wait, wakes, Work};
+use super::vulkan_slow::{changes_soon, wait, wakes, Work};
 #[cfg(windows)]
 use super::winlibc as libc;
 use std::ffi::{c_int, c_void};
@@ -362,7 +362,14 @@ pub unsafe extern "sysv64" fn bionic_syscall_ffi(
         return run();
     }
     match second as c_int & libc::FUTEX_CMD_MASK {
-        libc::FUTEX_WAIT | libc::FUTEX_WAIT_BITSET => wait(first, Work::Others, run),
+        libc::FUTEX_WAIT | libc::FUTEX_WAIT_BITSET => wait(first, Work::Others, || {
+            if changes_soon(first as *const u32, third as u32) {
+                // What the kernel answers when the word changed before the wait.
+                errno::set(libc::EAGAIN);
+                return -1;
+            }
+            run()
+        }),
         libc::FUTEX_WAKE | libc::FUTEX_WAKE_BITSET => {
             wakes(first);
             run()

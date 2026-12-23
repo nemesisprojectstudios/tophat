@@ -360,7 +360,7 @@ mod tests {
         unsafe {
             assert!(AMediaCodec_createDecoderByType(c"video/avc".as_ptr()).is_null());
             assert_eq!(AMediaCodec_start(ptr::null_mut()), AMEDIA_ERROR_UNKNOWN);
-            let mut reader = 1 as *mut c_void;
+            let mut reader = ptr::dangling_mut::<c_void>();
             assert_eq!(
                 AImageReader_newWithUsage(1, 1, 1, 0, 0, &mut reader),
                 AMEDIA_ERROR_UNKNOWN

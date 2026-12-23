@@ -176,6 +176,35 @@ pub fn run() {
     }
 }
 
+/// Wakes the window once Roblox has ended, so it can sleep until then.
+#[cfg(unix)]
+fn repaint_after(game: &Child, context: egui::Context) {
+    let process = game.id();
+    std::thread::spawn(move || {
+        let mut ended: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // Leaves the exit status for `Child::try_wait`.
+        let options = libc::WEXITED | libc::WNOWAIT;
+        while unsafe { libc::waitid(libc::P_PID, process, &mut ended, options) } != 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {}
+        context.request_repaint();
+    });
+}
+
+#[cfg(windows)]
+fn repaint_after(game: &Child, context: egui::Context) {
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+    use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    // A handle of its own: `Child` closes the other one.
+    let Ok(process) = game.as_handle().try_clone_to_owned() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) };
+        context.request_repaint();
+    });
+}
+
 fn button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(text).min_size(BUTTON))
 }
@@ -447,6 +476,7 @@ struct TophatApp {
     installed: Option<String>,
     is_installing: bool,
     is_checking: bool,
+    is_shown: bool,
     /// What the last look for updates found.
     updates: Option<[String; 2]>,
     game: Option<Child>,
@@ -478,6 +508,7 @@ impl TophatApp {
             installed: install::installed_version(),
             is_installing: false,
             is_checking: false,
+            is_shown: false,
             updates: None,
             game: None,
             link: String::new(),
@@ -525,7 +556,7 @@ impl TophatApp {
         is_saved
     }
 
-    fn launch(&mut self, link: &str) {
+    fn launch(&mut self, context: &egui::Context, link: &str) {
         let started = std::env::current_exe().and_then(|tophat| {
             let mut command = Command::new(tophat);
             command
@@ -535,6 +566,7 @@ impl TophatApp {
         });
         match started {
             Ok(game) => {
+                repaint_after(&game, context.clone());
                 self.game = Some(game);
                 self.notice = None;
                 // Roblox can use the room while it is in front.
@@ -692,7 +724,7 @@ impl TophatApp {
             let reloaded = self.files.reload();
             self.report(reloaded.map(|()| None));
         }
-        if self.game.is_some() || self.is_installing || self.page == Page::Log {
+        if self.is_installing || self.page == Page::Log {
             context.request_repaint_after(POLL);
         }
         let shows_log = matches!(self.page, Page::Play | Page::Log);
@@ -774,7 +806,7 @@ impl TophatApp {
             }
         }
         if let Some(reference) = rejoined {
-            self.launch(&reference);
+            self.launch(ui.ctx(), &reference);
         }
     }
 
@@ -838,7 +870,7 @@ impl TophatApp {
                 ui.label(format!("Version {version} is installed."));
                 ui.add_space(8.0);
                 if alone(ui, |ui| primary_button(ui, "Play")).clicked() {
-                    self.launch("");
+                    self.launch(ui.ctx(), "");
                 }
                 ui.add_space(24.0);
                 let label = ui.label("Open a game link");
@@ -854,7 +886,7 @@ impl TophatApp {
                         .clicked()
                     {
                         let link = self.link.trim().to_string();
-                        self.launch(&link);
+                        self.launch(ui.ctx(), &link);
                     }
                 });
                 muted(
@@ -1085,7 +1117,7 @@ impl TophatApp {
                 primary_button(ui, "Save and Launch").clicked()
             });
             if launches.inner && (count == 0 || self.save()) {
-                self.launch("");
+                self.launch(ui.ctx(), "");
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 match (&self.notice, count) {
@@ -1193,6 +1225,13 @@ fn open(folder: &Path) {
 impl eframe::App for TophatApp {
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
         let context = root.ctx().clone();
+        if self.is_shown {
+            crate::startup::reached(crate::startup::Step::Window);
+        } else {
+            // The second pass runs once the first one is on the screen.
+            self.is_shown = true;
+            context.request_repaint();
+        }
         self.poll(&context);
         let saves = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
         if context.input_mut(|input| input.consume_shortcut(&saves)) && self.files.edit_count() > 0

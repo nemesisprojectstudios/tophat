@@ -40,6 +40,9 @@ crc32fast = "1"
 # Characters and words as users see them, for cursor movement. Already in the
 # lock tree through egui.
 unicode-segmentation = "1"
+# The player's own textures (src/runtime/vulkan_textures.rs). Already in the lock
+# tree through eframe.
+png = "0.18"
 # Vulkan types only (src/runtime/vulkan.rs). The host loader is opened at run
 # time, so nothing links to it.
 ash = { version = "0.38", default-features = false, features = ["debug", "std"] }

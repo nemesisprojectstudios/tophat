@@ -3268,6 +3268,7 @@ dependencies = [
  "mimalloc",
  "p256",
  "p384",
+ "png",
  "rand",
  "rcgen",
  "rfd",

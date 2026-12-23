@@ -72,6 +72,7 @@ mod runtime;
 #[allow(dead_code)]
 mod state;
 
+mod startup;
 mod status;
 mod ui;
 mod updates;
@@ -410,6 +411,11 @@ fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
         height: size("window.height", 720),
         high_dpi: enabled("window.high_dpi"),
         raw_mouse: enabled("input.raw_mouse"),
+        opengl: cfg!(unix)
+            && matches!(
+                yamlcfg::get(&text, "graphics.backend").as_deref(),
+                Some("opengl" | "gles" | "system")
+            ),
         pacing: runtime::vulkan::Pacing::from_config(
             yamlcfg::get(&text, "graphics.vsync").as_deref(),
             yamlcfg::get(&text, "graphics.frame_rate_limit").as_deref(),
@@ -1290,6 +1296,7 @@ fn real_main() -> Result<(), String> {
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some(runtime::web_window::ARGUMENT) {
+        // The proxy is in the settings.
         paths::init();
         if let Err(error) = runtime::web_window::run() {
             eprintln!("Error: {error}");

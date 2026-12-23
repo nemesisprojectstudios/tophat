@@ -5,12 +5,14 @@
 //! The format rules and shader come from Nightcap's vulkan_etc2_emulation.cc;
 //! the scheduling does not. A compute shader turns each upload into a format
 //! the GPU can sample: BC7, BC4 or BC5 where it can, which take little more
-//! video memory than ETC2, or else uncompressed texels. Those dispatches go into a companion command buffer that is submitted right before
-//! the one holding the upload, so Roblox's own compute state stays untouched and
-//! the CPU never waits for or copies a texture.
+//! video memory than ETC2, or else uncompressed texels. Those dispatches go into
+//! a companion command buffer that is submitted right before the one holding the
+//! upload, so Roblox's own compute state stays untouched and the CPU never waits
+//! for or copies a texture. Only `vulkan_textures.rs` does, if it is in use.
 
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
@@ -20,6 +22,7 @@ use ash::vk;
 use super::vulkan::{cached_host_call, host_function, instance, lock, read_list, write_list};
 use super::vulkan::{HostFunction, INSTANCE};
 use super::vulkan_keep;
+use super::vulkan_textures::{self, overrides, Picture};
 use crate::logger::{info, warn};
 
 const BLOCK_BYTES: u64 = 16 * 1024 * 1024;
@@ -201,6 +204,52 @@ struct Block {
     used: u64,
 }
 
+/// One whole mip of a texture that the player may have replaced.
+struct Checked {
+    image: vk::Image,
+    level: u32,
+    width: u32,
+    height: u32,
+    is_opaque: bool,
+    job: Job,
+    block_bytes: u64,
+    source: vk::Buffer,
+    scratch: vk::Buffer,
+    offset: u64,
+}
+
+impl Checked {
+    /// Bytes from one decoded row to the next.
+    fn stride(&self) -> usize {
+        self.job.blocks_wide as usize * 16
+    }
+
+    fn bytes(&self) -> u64 {
+        self.job.host_layer_bytes
+    }
+
+    /// The texture's name in the player's folder.
+    unsafe fn hash(&self, overrides: &vulkan_textures::Overrides) -> Option<u64> {
+        let job = &self.job;
+        let source = overrides.bytes(self.source, job.source_start, job.source_end)?;
+        let row = job.source_row_blocks as usize * self.block_bytes as usize;
+        let used = job.blocks_wide as usize * self.block_bytes as usize;
+        let rows = source
+            .chunks(row)
+            .flat_map(|row| &row[..used.min(row.len())]);
+        Some(vulkan_textures::hash(rows.copied()))
+    }
+}
+
+/// A decoded texture on its way to a file.
+struct Saved {
+    block: Block,
+    file: PathBuf,
+    width: u32,
+    height: u32,
+    stride: usize,
+}
+
 /// The decodes that must run before one of Roblox's command buffers.
 struct Companion {
     family: u32,
@@ -210,6 +259,10 @@ struct Companion {
     descriptor_pools: Vec<vk::DescriptorPool>,
     sets_used: u32,
     blocks: Vec<Block>,
+    checked: Vec<Checked>,
+    /// Replacements that the GPU copies from.
+    replacements: Vec<Block>,
+    saved: Vec<Saved>,
 }
 
 struct Commands {
@@ -221,6 +274,9 @@ struct Commands {
 struct Image {
     format: Format,
     bytes: u64,
+    size: vk::Extent3D,
+    is_checked: bool,
+    replacement: Option<u64>,
 }
 
 struct State {
@@ -379,6 +435,9 @@ impl Decoder {
     /// How the host stores an image Roblox asks for, if it is emulated.
     fn image_format(&self, create_info: &vk::ImageCreateInfo) -> Option<Format> {
         let decoded = emulated_format(create_info.format)?;
+        if is_checked(create_info, decoded) {
+            return Some(decoded);
+        }
         // Until the compiler is done, textures are kept as they are.
         let can_compress = self.compress_pipeline.as_ref().and_then(OnceLock::get);
         if is_compressible(create_info) && can_compress.is_some_and(Option::is_some) {
@@ -446,24 +505,33 @@ impl Decoder {
         })
     }
 
-    unsafe fn create_block(&self, size: u64) -> Result<Block, vk::Result> {
+    /// Memory only the GPU uses, or memory the CPU can also reach.
+    unsafe fn create_block(&self, size: u64, for_cpu: bool) -> Result<Block, vk::Result> {
+        use vk::MemoryPropertyFlags as Memory;
         let buffer = self.device.create_buffer(
-            &vk::BufferCreateInfo::default()
-                .size(size)
-                .usage(vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC),
+            &vk::BufferCreateInfo::default().size(size).usage(
+                vk::BufferUsageFlags::STORAGE_BUFFER
+                    | vk::BufferUsageFlags::TRANSFER_SRC
+                    | vk::BufferUsageFlags::TRANSFER_DST,
+            ),
             None,
         )?;
         let requirements = self.device.get_buffer_memory_requirements(buffer);
         let usable = |index: &u32| requirements.memory_type_bits & (1 << index) != 0;
-        let is_local = |index: &u32| {
+        let wanted = if for_cpu {
+            Memory::HOST_VISIBLE | Memory::HOST_COHERENT
+        } else {
+            Memory::DEVICE_LOCAL
+        };
+        let is_wanted = |index: &u32| {
             self.memory.memory_types[*index as usize]
                 .property_flags
-                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                .contains(wanted)
         };
         let types = 0..self.memory.memory_type_count;
         let memory_type = types
             .clone()
-            .find(|index| usable(index) && is_local(index))
+            .find(|index| usable(index) && is_wanted(index))
             .or_else(|| types.clone().find(usable))
             .unwrap_or(0);
         let memory = self
@@ -516,6 +584,9 @@ impl Decoder {
             descriptor_pools: Vec::new(),
             sets_used: 0,
             blocks: Vec::new(),
+            checked: Vec::new(),
+            replacements: Vec::new(),
+            saved: Vec::new(),
         })
     }
 
@@ -600,7 +671,7 @@ impl Decoder {
         if !companion.blocks.last().is_some_and(fits) {
             let block = match idle.iter().position(fits) {
                 Some(index) => idle.swap_remove(index),
-                None => self.create_block(bytes.max(BLOCK_BYTES))?,
+                None => self.create_block(bytes.max(BLOCK_BYTES), false)?,
             };
             companion.blocks.push(block);
         }
@@ -621,11 +692,23 @@ impl Decoder {
         regions: &[vk::BufferImageCopy],
     ) -> bool {
         let mut state = lock(&self.state);
-        let Some(format) = state.images.get(&image).map(|image| image.format) else {
+        let Some(known) = state.images.get(&image) else {
             return false;
         };
+        let (format, size, is_checked) = (known.format, known.size, known.is_checked);
         match self.decode(&mut state, commands, source, format, regions) {
             Ok(Some((buffer, copies))) => {
+                if is_checked {
+                    let target = (image, format, size);
+                    check_later(
+                        &mut state,
+                        commands,
+                        source,
+                        target,
+                        (buffer, &copies),
+                        regions,
+                    );
+                }
                 drop(state);
                 self.device
                     .cmd_copy_buffer_to_image(commands, buffer, image, layout, &copies);
@@ -763,6 +846,138 @@ impl Decoder {
         Ok(Some((scratch, copies)))
     }
 
+    /// Swaps in the player's textures and saves Roblox's. Runs when the upload is
+    /// submitted, because only then its source has to be filled.
+    unsafe fn check(
+        &self,
+        images: &mut HashMap<vk::Image, Image>,
+        companion: &mut Companion,
+    ) -> Result<(), vk::Result> {
+        let mut checked = std::mem::take(&mut companion.checked);
+        let Some(overrides) = overrides().filter(|_| !checked.is_empty()) else {
+            return Ok(());
+        };
+        // The largest mip decides about the others.
+        checked.sort_by_key(|texture| texture.level);
+        let barrier = |source: (_, _), target: (_, _)| {
+            let memory = [vk::MemoryBarrier::default()
+                .src_access_mask(source.1)
+                .dst_access_mask(target.1)];
+            let flags = vk::DependencyFlags::empty();
+            self.device.cmd_pipeline_barrier(
+                companion.commands,
+                source.0,
+                target.0,
+                flags,
+                &memory,
+                &[],
+                &[],
+            );
+        };
+        use vk::{AccessFlags as Access, PipelineStageFlags as Stage};
+        let transfer = Access::TRANSFER_READ | Access::TRANSFER_WRITE;
+        barrier(
+            (Stage::COMPUTE_SHADER, Access::SHADER_WRITE),
+            (Stage::TRANSFER, transfer),
+        );
+        let mut overrides = lock(overrides);
+        for texture in checked {
+            let Some(image) = images.get_mut(&texture.image) else {
+                continue;
+            };
+            let mut file = None;
+            if texture.level == 0 {
+                let hash = texture.hash(&overrides);
+                image.replacement = hash.filter(|hash| overrides.find(*hash).is_some());
+                if let (Some(hash), None) = (hash, image.replacement) {
+                    file = overrides.save_as(hash, texture.width, texture.height);
+                }
+            }
+            let region = |source_offset, target_offset| {
+                [vk::BufferCopy::default()
+                    .src_offset(source_offset)
+                    .dst_offset(target_offset)
+                    .size(texture.bytes())]
+            };
+            if let Some(picture) = image.replacement.and_then(|hash| overrides.find(hash)) {
+                let block = self.create_block(texture.bytes(), true)?;
+                let (buffer, memory) = (block.buffer, block.memory);
+                companion.replacements.push(block);
+                let pixels = self.cpu_bytes(memory, texture.bytes())?;
+                picture.resample(texture.width, texture.height, texture.stride(), pixels);
+                if texture.is_opaque {
+                    pixels
+                        .iter_mut()
+                        .skip(3)
+                        .step_by(4)
+                        .for_each(|alpha| *alpha = 255);
+                }
+                self.device.unmap_memory(memory);
+                let regions = region(0, texture.offset);
+                self.device
+                    .cmd_copy_buffer(companion.commands, buffer, texture.scratch, &regions);
+            } else if let Some(file) = file {
+                let block = self.create_block(texture.bytes(), true)?;
+                let regions = region(texture.offset, 0);
+                self.device.cmd_copy_buffer(
+                    companion.commands,
+                    texture.scratch,
+                    block.buffer,
+                    &regions,
+                );
+                companion.saved.push(Saved {
+                    block,
+                    file,
+                    width: texture.width,
+                    height: texture.height,
+                    stride: texture.stride(),
+                });
+            }
+        }
+        barrier(
+            (Stage::TRANSFER, Access::TRANSFER_WRITE),
+            (
+                Stage::TRANSFER | Stage::HOST,
+                Access::TRANSFER_READ | Access::HOST_READ,
+            ),
+        );
+        Ok(())
+    }
+
+    /// Maps a block that was made for the CPU.
+    unsafe fn cpu_bytes<'a>(
+        &self,
+        memory: vk::DeviceMemory,
+        size: u64,
+    ) -> Result<&'a mut [u8], vk::Result> {
+        let flags = vk::MemoryMapFlags::empty();
+        let address = self.device.map_memory(memory, 0, size, flags)?;
+        Ok(std::slice::from_raw_parts_mut(
+            address.cast(),
+            size as usize,
+        ))
+    }
+
+    /// Sends a texture the GPU is done with to its file.
+    unsafe fn save(&self, saved: Saved) {
+        let size = saved.stride as u64 * u64::from(saved.height.next_multiple_of(4));
+        if let Ok(bytes) = self.cpu_bytes(saved.block.memory, size) {
+            let used = saved.width as usize * 4;
+            let rows = bytes.chunks(saved.stride).take(saved.height as usize);
+            let pixels = rows.flat_map(|row| &row[..used]).copied().collect();
+            vulkan_textures::save(
+                saved.file,
+                Picture {
+                    width: saved.width,
+                    height: saved.height,
+                    pixels,
+                },
+            );
+        }
+        // Freeing the memory also unmaps it.
+        self.destroy_block(saved.block);
+    }
+
     /// Forgets what a command buffer held. Vulkan only lets Roblox reuse or
     /// free it once the GPU is done, so its scratch memory is free too.
     unsafe fn release(&self, state: &mut State, commands: vk::CommandBuffer) {
@@ -784,6 +999,13 @@ impl Decoder {
             } else {
                 self.destroy_block(block);
             }
+        }
+        companion.checked.clear();
+        for block in companion.replacements.drain(..) {
+            self.destroy_block(block);
+        }
+        for saved in companion.saved.drain(..) {
+            self.save(saved);
         }
         companion.recording = false;
         companion.sets_used = 0;
@@ -825,7 +1047,9 @@ impl Decoder {
             self.device.destroy_descriptor_pool(pool, None);
         }
         self.device.destroy_command_pool(companion.pool, None);
-        for block in companion.blocks {
+        let saved = companion.saved.into_iter().map(|saved| saved.block);
+        let blocks = companion.blocks.into_iter().chain(companion.replacements);
+        for block in blocks.chain(saved) {
             self.destroy_block(block);
         }
     }
@@ -860,10 +1084,18 @@ impl Decoder {
         commands: vk::CommandBuffer,
         output: &mut Vec<vk::CommandBuffer>,
     ) -> Result<(), vk::Result> {
-        let Some(record) = state.commands.get_mut(&commands) else {
+        let State {
+            commands: tracked,
+            images,
+            ..
+        } = state;
+        let Some(record) = tracked.get_mut(&commands) else {
             return Ok(());
         };
         if let Some(companion) = &mut record.companion {
+            if companion.recording {
+                self.check(images, companion)?;
+            }
             self.finish(companion)?;
             output.push(companion.commands);
         }
@@ -871,6 +1103,58 @@ impl Decoder {
             self.companions_of(state, secondary, output)?;
         }
         Ok(())
+    }
+}
+
+/// Whether an image may be one that the player replaced, or that is to be saved.
+fn is_checked(create_info: &vk::ImageCreateInfo, format: Format) -> bool {
+    let is_picture = matches!(
+        format.host,
+        vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB
+    );
+    let size = create_info.extent;
+    is_picture
+        && create_info.image_type == vk::ImageType::TYPE_2D
+        && create_info.array_layers == 1
+        && overrides().is_some_and(|overrides| lock(overrides).may_use(size.width, size.height))
+}
+
+/// Remembers the whole mips of an upload until it is submitted.
+fn check_later(
+    state: &mut State,
+    commands: vk::CommandBuffer,
+    source: vk::Buffer,
+    (image, format, size): (vk::Image, Format, vk::Extent3D),
+    (scratch, copies): (vk::Buffer, &[vk::BufferImageCopy]),
+    regions: &[vk::BufferImageCopy],
+) {
+    let record = state.commands.get_mut(&commands);
+    let Some(companion) = record.and_then(|record| record.companion.as_mut()) else {
+        return;
+    };
+    let jobs = regions
+        .iter()
+        .filter_map(|region| Some((region, Job::new(format, region)?)));
+    for ((region, job), copy) in jobs.zip(copies) {
+        let level = region.image_subresource.mip_level;
+        let whole = |size: u32| (size >> level).max(1);
+        let extent = region.image_extent;
+        if region.image_offset == vk::Offset3D::default()
+            && (extent.width, extent.height) == (whole(size.width), whole(size.height))
+        {
+            companion.checked.push(Checked {
+                image,
+                level,
+                width: extent.width,
+                height: extent.height,
+                is_opaque: format.encoding == 0,
+                job,
+                block_bytes: format.block_bytes,
+                source,
+                scratch,
+                offset: copy.buffer_offset,
+            });
+        }
     }
 }
 
@@ -994,7 +1278,15 @@ unsafe extern "system" fn create_image(
     if result == vk::Result::SUCCESS {
         let bytes = decoder.device.get_image_memory_requirements(*output).size;
         let mut state = lock(&decoder.state);
-        state.images.insert(*output, Image { format, bytes });
+        let create_info = &*create_info;
+        let image = Image {
+            format,
+            bytes,
+            size: create_info.extent,
+            is_checked: is_checked(create_info, format),
+            replacement: None,
+        };
+        state.images.insert(*output, image);
         state.image_bytes += bytes;
         PEAK_IMAGE_BYTES.fetch_max(state.image_bytes, Ordering::Relaxed);
     }
@@ -1724,7 +2016,7 @@ pub fn device_adapter(name: &CStr) -> Option<usize> {
             queue_submit2 as vk::PFN_vkQueueSubmit2 as usize
         }
         b"vkDestroyDevice" => destroy_device as vk::PFN_vkDestroyDevice as usize,
-        _ => return None,
+        _ => return vulkan_textures::device_adapter(name),
     };
     Some(function)
 }
