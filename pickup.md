@@ -120,6 +120,8 @@ Checkpoint: Roblox is playable on Linux with video, sound, mouse and keyboard, c
 - On X11 a locked mouse reported each movement twice, so cameras turned at double speed (`Twins` in `window.rs`). Seen with winit alone in Xvfb. The doubled wheel clicks only happen with simulated clicks.
 - JNI exceptions belong to the thread that raised them. `release_arguments` frees what was passed to a call; the two copies of Roblox's settings alone were about 15 MB.
 - On X11, a missing `libxkbcommon-x11` is an error message instead of a crash. Desktops that draw no title bars, such as Weston and GNOME, get winit's plain one.
+- WebView2 drew nothing on real Windows: a controller made in a hidden window keeps its view hidden when the window is shown. `Surface::show_view` sets the view's visibility with the window's. Checked on the GT 720 PC: www.roblox.com and example.com draw, and closing exits with code 0.
+- Nothing was built with Microsoft's toolchain on that PC either: it has no Visual Studio linker. The MinGW build there used winlibs' GCC (`cargo +stable-x86_64-pc-windows-gnu build --target x86_64-pc-windows-gnu`).
 
 ## Validation of this change
 

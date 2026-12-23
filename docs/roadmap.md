@@ -275,8 +275,8 @@ scope.
 - [x] App menu entry that opens Roblox links on Linux (`src/desktop.rs`).
 - [x] The same on Windows.
 - [x] The Android client on Windows (`docs/windows.md`), checked under Wine.
-- [ ] A live test on a Windows PC: joining a game, a real graphics driver and
-  the web pages.
+- [x] A live test on a Windows PC: a real graphics driver (GT 720), the saved
+  sign-in, joining a game and the web pages (WebView2).
 
 ## Explicitly out of scope
 
