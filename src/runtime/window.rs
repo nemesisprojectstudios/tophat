@@ -509,10 +509,10 @@ impl GameWindow {
         self.pump()
     }
 
-    /// Rests until an event arrives or `timeout` passes. Returns whether events
-    /// are waiting.
+    /// Rests until an event arrives, `timeout` passes or, `for_drawing`, the
+    /// drawing thread waits. Returns whether events are waiting.
     #[cfg(windows)]
-    pub fn wait(&self, timeout: Duration) -> bool {
+    pub fn wait(&self, timeout: Duration, for_drawing: bool) -> bool {
         use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
         use windows_sys::Win32::System::Threading::{
             CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -527,12 +527,15 @@ impl GameWindow {
             CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), flags, TIMER_ALL_ACCESS)
         });
         let mut has_events = false;
-        vulkan_slow::rest(|doorbell| {
+        let mut run = |doorbell: Option<vulkan_slow::Bell>| {
             let timer = TIMER.with(|timer| *timer);
             let due = -((timeout.as_nanos() / 100).max(1) as i64);
-            let watched = [doorbell as HANDLE, timer];
+            let mut watched = Vec::with_capacity(2);
+            watched.extend(doorbell.map(|doorbell| doorbell as HANDLE));
             // Windows before version 1803 has no such timer.
-            let (count, limit) = if timer.is_null() { (1, 1) } else { (2, 100) };
+            watched.extend((!timer.is_null()).then_some(timer));
+            let count = watched.len() as u32;
+            let limit = if timer.is_null() { 1 } else { 100 };
             let ended = unsafe {
                 if !timer.is_null() {
                     SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0);
@@ -541,15 +544,20 @@ impl GameWindow {
                 MsgWaitForMultipleObjectsEx(count, watched.as_ptr(), limit, QS_ALLINPUT, flags)
             };
             has_events = ended == WAIT_OBJECT_0 + count;
-            ended == WAIT_OBJECT_0
-        });
+            doorbell.is_some() && ended == WAIT_OBJECT_0
+        };
+        if for_drawing {
+            vulkan_slow::rest(|doorbell| run(Some(doorbell)));
+        } else {
+            run(None);
+        }
         has_events
     }
 
-    /// Rests until an event arrives or `timeout` passes. Returns whether events
-    /// are waiting.
+    /// Rests until an event arrives, `timeout` passes or, `for_drawing`, the
+    /// drawing thread waits. Returns whether events are waiting.
     #[cfg(unix)]
-    pub fn wait(&self, timeout: Duration) -> bool {
+    pub fn wait(&self, timeout: Duration, for_drawing: bool) -> bool {
         let watch = |fd| libc::pollfd {
             fd,
             events: libc::POLLIN,
@@ -560,6 +568,11 @@ impl GameWindow {
             tv_nsec: timeout.subsec_nanos() as libc::c_long,
         };
         let mut has_events = false;
+        if !for_drawing {
+            let mut watched = watch(self.event_loop.as_fd().as_raw_fd());
+            unsafe { libc::ppoll(&mut watched, 1, &timeout, std::ptr::null()) };
+            return watched.revents != 0;
+        }
         vulkan_slow::rest(|doorbell| {
             let mut watched = [watch(self.event_loop.as_fd().as_raw_fd()), watch(doorbell)];
             let count = watched.len() as libc::nfds_t;

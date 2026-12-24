@@ -207,7 +207,7 @@ pub fn run(
     let mut turn = |window: &mut GameWindow| -> Result<bool, String> {
         turns.serve(|| main_thread.serve(&calls, env))?;
         // Last, so the caller hands input to Roblox right after it arrived.
-        if window.wait(REST) || pumped.elapsed() >= EVENT_INTERVAL {
+        if window.wait(REST, !turns.may_rest()) || pumped.elapsed() >= EVENT_INTERVAL {
             let mut served = Ok(());
             let is_open = window.pump_and(&mut || {
                 if served.is_ok() {

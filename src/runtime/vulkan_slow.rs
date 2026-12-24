@@ -298,12 +298,49 @@ fn thread_nanos() -> u64 {
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
 
+/// Roblox needs two or three answers for a normal frame. While its frame rate
+/// limit holds the next one back, it asks again as fast as it is answered.
+const ANSWERS_AT_FULL_SPEED: u32 = 32;
+
 /// Watches the main thread's turns.
-pub struct MainTurns(Option<Instant>);
+pub struct MainTurns {
+    ended: Option<Instant>,
+    frame: u64,
+    frame_seen: Instant,
+    answers: u32,
+}
 
 impl MainTurns {
-    pub const fn new() -> MainTurns {
-        MainTurns(None)
+    pub fn new() -> MainTurns {
+        MainTurns {
+            ended: None,
+            frame: 0,
+            frame_seen: Instant::now(),
+            answers: 0,
+        }
+    }
+
+    fn note(&mut self, frame: u64, has_answered: bool, now: Instant) {
+        if frame != self.frame {
+            (self.frame, self.frame_seen, self.answers) = (frame, now, 0);
+        }
+        self.answers += u32::from(has_answered);
+    }
+
+    /// Whether Roblox only passes the time until its next frame is due, so that
+    /// quick answers would keep two processor cores busy for nothing. Once the
+    /// frame is late, it may wait for real work again.
+    fn is_passing_time(&self, usual_micros: u64, now: Instant) -> bool {
+        self.answers > ANSWERS_AT_FULL_SPEED
+            && now.duration_since(self.frame_seen) < Duration::from_micros(usual_micros * 3 / 2)
+    }
+
+    /// Whether the main thread should rest even if the drawing thread asks.
+    pub fn may_rest(&self) -> bool {
+        self.is_passing_time(
+            SLOW_FRAMES.usual_micros.load(Ordering::Relaxed),
+            Instant::now(),
+        )
     }
 
     /// Runs `serve` until Roblox has had no use for it for a moment. In some
@@ -316,10 +353,12 @@ impl MainTurns {
             let calls = wake_calls();
             self.step(&mut serve)?;
             let now = Instant::now();
-            if wake_calls() != calls {
+            let has_answered = wake_calls() != calls;
+            self.note(super::vulkan::frame_count(), has_answered, now);
+            if has_answered {
                 alert_until = now + ALERT;
             }
-            if now >= alert_until || now >= started + LONGEST_ALERT {
+            if self.may_rest() || now >= alert_until || now >= started + LONGEST_ALERT {
                 return Ok(());
             }
             std::hint::spin_loop();
@@ -328,7 +367,7 @@ impl MainTurns {
 
     fn step<T>(&mut self, run: impl FnOnce() -> T) -> T {
         let start = Instant::now();
-        if let Some(ended) = self.0 {
+        if let Some(ended) = self.ended {
             let gap = start.duration_since(ended).as_nanos() as u64;
             SLOW_FRAMES.current[Work::MainGap as usize].fetch_max(gap, Ordering::Relaxed);
         }
@@ -336,7 +375,7 @@ impl MainTurns {
         let end = Instant::now();
         let step = end.duration_since(start).as_nanos() as u64;
         SLOW_FRAMES.current[Work::MainStep as usize].fetch_add(step, Ordering::Relaxed);
-        self.0 = Some(end);
+        self.ended = Some(end);
         result
     }
 }
@@ -565,6 +604,23 @@ pub(super) fn device_adapter(name: &CStr) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_slow_down_only_while_a_frame_is_not_due() {
+        let usual = 16_000;
+        let start = Instant::now();
+        let mut turns = MainTurns::new();
+        turns.note(1, false, start);
+        for _ in 0..ANSWERS_AT_FULL_SPEED {
+            turns.note(1, true, start);
+        }
+        assert!(!turns.is_passing_time(usual, start));
+        turns.note(1, true, start);
+        assert!(turns.is_passing_time(usual, start + Duration::from_millis(20)));
+        assert!(!turns.is_passing_time(usual, start + Duration::from_millis(25)));
+        turns.note(2, true, start);
+        assert!(!turns.is_passing_time(usual, start));
+    }
 
     #[test]
     fn only_slow_frames_count() {
