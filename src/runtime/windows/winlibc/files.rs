@@ -776,6 +776,18 @@ pub unsafe extern "sysv64" fn guest_statfs(path: *const c_char, output: *mut sta
 }
 pub use {guest_statfs as statfs, guest_statvfs as statvfs};
 
+/// By descriptor, for the integrity check's raw `fstatfs`. Only the block size
+/// and name length matter to it; the free space a path would give does not.
+pub(super) unsafe extern "sysv64" fn fstatfs(fd: c_int, output: *mut statfs) -> c_int {
+    if find(fd).is_none() {
+        return -1;
+    }
+    *output = std::mem::zeroed();
+    let output = &mut *output;
+    (output.f_bsize, output.f_frsize, output.f_namelen) = (BLOCK as u64, BLOCK as u64, 255);
+    0
+}
+
 unsafe fn on_path(
     path: *const c_char,
     run: impl FnOnce(std::path::PathBuf) -> std::io::Result<()>,

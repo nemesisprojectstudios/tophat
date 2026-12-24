@@ -23,6 +23,8 @@ const SYS_close: c_long = 3;
 const SYS_fstat: c_long = 5;
 const SYS_lseek: c_long = 8;
 const SYS_pread64: c_long = 17;
+const SYS_statfs: c_long = 137;
+const SYS_fstatfs: c_long = 138;
 const SYS_openat: c_long = 257;
 const AT_FDCWD: c_int = -100;
 
@@ -150,6 +152,8 @@ pub unsafe extern "sysv64" fn syscall(
         ) as c_long,
         SYS_lseek => lseek(first as c_int, second as off_t, third as c_int),
         SYS_fstat => c_long::from(super::files::fstat(first as c_int, second as *mut stat)),
+        SYS_statfs => c_long::from(guest_statfs(first as *const c_char, second as *mut statfs)),
+        SYS_fstatfs => c_long::from(super::files::fstatfs(first as c_int, second as *mut statfs)),
         SYS_close => c_long::from(close(first as c_int)),
         SYS_getpid => c_long::from(getpid()),
         SYS_gettid => c_long::from(gettid()),
