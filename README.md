@@ -5,21 +5,11 @@ A Rust port of the [Mocktail](https://github.com/komaruworld/mocktail) /
 Linux. It runs Roblox's Android client on Linux and Windows without depending
 on an external launcher.
 
-**Status: milestone 2 payload pipeline implemented; milestone 3 runtime
-foundations underway.** The crate includes verified APK/payload handling,
-runtime paths and activation, launch parsing, command-line parsing, linker
-policy, Bionic adapters, ELF dynamic/relocation inspection, and a headless
-JNI/pseudo-Java runtime with synthetic dispatch tests and a Nightcap-compatible
-Android object graph. Opt-in local ELF dependency composition and an explicit
-`runtime initialize` live probe are implemented. The probe replays the payload
-constructors and runs the headless JNI startup sequence through app-bridge app
-start, V2 initialization, task scheduler foreground, StartApp, Lua startup, and
-AppReady; the real Roblox 2.749.1427 payload passed this startup check, including
-the Bionic `dl_iterate_phdr` bridge and destructor-safe pthread TLS cleanup.
-Pending JNI exceptions are rejected after guest initialization and each startup
-call. Guest process-destructor ownership, idempotent finalization, and an
-active-payload `launch` path are implemented; real-payload teardown validation
-and the remaining Roblox-specific host bridges are still pending. See
+**Status: playable on Linux** with video, sound, mouse and keyboard, confirmed
+on an RTX 2060. On Windows the menus work and games can be joined, but in the
+one game tested Roblox disconnects after about 80 seconds with error 304.
+Milestones 1 and 4 are done, milestone 2 is done except for the readiness
+canary, and milestone 3 (the Android runtime) is being finished. See
 [docs/roadmap.md](docs/roadmap.md).
 
 Sibling project: [Ruststrap](https://github.com/nemesisprojectstudios/Ruststrap),
