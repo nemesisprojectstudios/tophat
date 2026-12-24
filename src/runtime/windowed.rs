@@ -203,7 +203,7 @@ pub fn run(
     };
 
     let mut pumped = Instant::now();
-    let mut turns = MainTurns::new();
+    let mut turns = MainTurns::new(performance::frame_time());
     let mut turn = |window: &mut GameWindow| -> Result<bool, String> {
         turns.serve(|| main_thread.serve(&calls, env))?;
         // Last, so the caller hands input to Roblox right after it arrived.

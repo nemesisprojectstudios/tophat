@@ -308,15 +308,18 @@ pub struct MainTurns {
     frame: u64,
     frame_seen: Instant,
     answers: u32,
+    /// How long a frame lasts at the frame rate limit.
+    limit: Option<Duration>,
 }
 
 impl MainTurns {
-    pub fn new() -> MainTurns {
+    pub fn new(limit: Option<Duration>) -> MainTurns {
         MainTurns {
             ended: None,
             frame: 0,
             frame_seen: Instant::now(),
             answers: 0,
+            limit,
         }
     }
 
@@ -328,11 +331,17 @@ impl MainTurns {
     }
 
     /// Whether Roblox only passes the time until its next frame is due, so that
-    /// quick answers would keep two processor cores busy for nothing. Once the
-    /// frame is late, it may wait for real work again.
+    /// quick answers would keep two processor cores busy for nothing. A computer
+    /// that does not reach the limit has no time to pass: it waits for real work.
     fn is_passing_time(&self, usual_micros: u64, now: Instant) -> bool {
+        let Some(limit) = self.limit else {
+            return false;
+        };
+        let usual = Duration::from_micros(usual_micros);
         self.answers > ANSWERS_AT_FULL_SPEED
-            && now.duration_since(self.frame_seen) < Duration::from_micros(usual_micros * 3 / 2)
+            && !usual.is_zero()
+            && usual < limit * 5 / 4
+            && now.duration_since(self.frame_seen) < limit
     }
 
     /// Whether the main thread should rest even if the drawing thread asks.
@@ -606,20 +615,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn answers_slow_down_only_while_a_frame_is_not_due() {
-        let usual = 16_000;
-        let start = Instant::now();
-        let mut turns = MainTurns::new();
-        turns.note(1, false, start);
+    fn answers_slow_down_only_while_the_limit_holds_a_frame_back() {
+        let (start, soon) = (Instant::now(), Duration::from_millis(10));
+        let mut turns = MainTurns::new(Some(Duration::from_micros(16_667)));
         for _ in 0..ANSWERS_AT_FULL_SPEED {
             turns.note(1, true, start);
         }
-        assert!(!turns.is_passing_time(usual, start));
+        assert!(!turns.is_passing_time(17_000, start + soon));
         turns.note(1, true, start);
-        assert!(turns.is_passing_time(usual, start + Duration::from_millis(20)));
-        assert!(!turns.is_passing_time(usual, start + Duration::from_millis(25)));
-        turns.note(2, true, start);
-        assert!(!turns.is_passing_time(usual, start));
+        assert!(turns.is_passing_time(17_000, start + soon));
+        assert!(!turns.is_passing_time(17_000, start + soon * 2));
+        // Below the limit, as after a long freeze.
+        assert!(!turns.is_passing_time(40_000, start + soon));
+        turns.limit = None;
+        assert!(!turns.is_passing_time(17_000, start + soon));
     }
 
     #[test]
@@ -713,14 +722,14 @@ mod tests {
             }
             Ok(())
         };
-        MainTurns::new().serve(serve).unwrap();
+        MainTurns::new(None).serve(serve).unwrap();
         assert!(turns > 5, "{turns}");
         let mut idle = 0;
         let serve = || -> Result<(), ()> {
             idle += 1;
             Ok(())
         };
-        MainTurns::new().serve(serve).unwrap();
+        MainTurns::new(None).serve(serve).unwrap();
         assert_eq!(idle, 1);
     }
 

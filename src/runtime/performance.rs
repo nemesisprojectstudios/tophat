@@ -90,6 +90,15 @@ fn texture_budget(memory: u64) -> Option<u64> {
     (memory >= 2048 * MEBIBYTE).then(|| (memory / 8).clamp(256 * MEBIBYTE, 1536 * MEBIBYTE))
 }
 
+/// The frame rate Roblox's scheduler is asked to keep, if it takes the limit.
+fn scheduler_rate(limit: Option<&str>, display_rate: Option<u32>) -> Option<u32> {
+    let rate = match limit {
+        None | Some("" | "-1" | "display") => display_rate,
+        Some(limit) => limit.parse().ok(),
+    };
+    rate.filter(|rate| (1..=MAXIMUM_SCHEDULER_RATE).contains(rate))
+}
+
 fn settings_for(
     cores: usize,
     memory: u64,
@@ -121,11 +130,7 @@ fn settings_for(
     if let Some(budget) = texture_budget(memory) {
         settings.push(("FIntRenderForceVideoMemorySize", budget.to_string()));
     }
-    let limit = match frame_rate_limit {
-        None | Some("" | "-1" | "display") => display_rate,
-        Some(limit) => limit.parse().ok(),
-    };
-    if let Some(limit) = limit.filter(|limit| (1..=MAXIMUM_SCHEDULER_RATE).contains(limit)) {
+    if let Some(limit) = scheduler_rate(frame_rate_limit, display_rate) {
         settings.push(("DFIntTaskSchedulerTargetFps", limit.to_string()));
     }
     settings
@@ -207,6 +212,13 @@ pub fn write_frame_rate_cap(android_data_root: &Path) {
             "Cannot set the frame rate limit in Roblox's settings: {error}"
         ));
     }
+}
+
+/// How long a frame lasts at the frame rate limit.
+pub fn frame_time() -> Option<Duration> {
+    let limit = crate::yamlcfg::get(&crate::config::load_text(), "graphics.frame_rate_limit");
+    let rate = scheduler_rate(limit.as_deref(), DISPLAY_RATE.get().copied())?;
+    Some(Duration::from_secs(1) / rate)
 }
 
 /// Roblox's settings for this computer, by name.
