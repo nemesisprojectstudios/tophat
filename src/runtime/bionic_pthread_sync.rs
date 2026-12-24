@@ -37,9 +37,6 @@ const COND_DESTROYED: u32 = 0xdeadc04d;
 const CONDATTR_DESTROYED: u32 = 0xdeada11d;
 const FUTEX_WAKE_PRIVATE: c_int = libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG;
 const FUTEX_WAIT_PRIVATE: c_int = libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG;
-/// Reads before a park: Roblox oversubscribes the CPU, where a park's syscall
-/// and context switch cost more than briefly watching a short critical section.
-const LOCK_SPINS: usize = 64;
 
 unsafe fn invalid(pointer: *const c_void) -> bool {
     pointer.is_null() || (pointer as usize) < 4096
@@ -171,14 +168,6 @@ unsafe fn normal_lock(mutex: *mut c_void, shared: u16) -> c_int {
     let state = mutex_state(mutex);
     if normal_trylock(state, shared) == 0 {
         return 0;
-    }
-    // Test-and-test-and-set, so a spinning waiter only writes the line once it
-    // reads the lock free, instead of bouncing it between cores on every try.
-    for _ in 0..LOCK_SPINS {
-        if load16(state) == shared && normal_trylock(state, shared) == 0 {
-            return 0;
-        }
-        std::hint::spin_loop();
     }
     let unlocked = shared;
     let contended = shared | MUTEX_CONTENDED;
