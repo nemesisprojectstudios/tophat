@@ -127,12 +127,42 @@ opposite sides of a VMEXIT.
 - **Phase 5.** Integrate, optimise the VMEXIT hot paths, test real gameplay, and
   confirm error 304 is gone and nothing else flags the VM.
 
+## Gate results (GT 720 PC, 2026-12-24)
+
+- **Gate A passed.** With the Windows Hypervisor Platform feature on and
+  `systeminfo` reporting "A hypervisor has been detected," the official Roblox PC
+  client played a game normally. So a merely-present host hypervisor does not, by
+  itself, make Roblox refuse. (Guest-side VM detection and the Android client's
+  own stance are later, untested risks.)
+- **Gate B failed for this hardware.** The syscall rate was measured directly by
+  counting at `winlibc::syscall` during a real game (the counter is still in the
+  build): **43.4 million system calls in 109 s — 398k/s — essentially all futex**
+  (14.3M wait, 29.1M wake). That is the VMEXIT rate a hypervisor backend would
+  pay, and it is the whole-run average; it spikes far higher during the stalls.
+  At even an optimistic ~1 µs per futex VMEXIT, 398k/s is ~40% of a core spent in
+  transitions alone, and a futex exit is more than a bare VMEXIT (it wakes
+  another VCPU). On a machine already CPU-bound and stuttering (48% of 4 cores,
+  multi-second stalls), that overhead makes 304 games unplayable even if they
+  connect. The number did not need the Phase-1 VMM to be built.
+
+The deeper finding is a contradiction the route cannot escape. Passing the
+checksum **requires** running Bionic's own code unmodified, and Bionic's own
+synchronisation is what makes 398k futex calls a second. The current in-process
+port is fast precisely because it **replaces** that hot code with winlibc's
+Windows-primitive sync — which is exactly the modification error 304 detects. So
+the fix for 304 (pristine Bionic in a VM) reintroduces the sync cost the current
+port removes, and on weak hardware the VM is slower by construction, on the one
+path that matters most.
+
 ## Recommendation
 
-Treat this as a long research track, not a launcher feature, and gate it hard.
-Do Gate A and Gate B before writing production code; either can end it cheaply.
-Scale is realistically many months for one person — it is close to writing a
-small user-mode Linux plus a GPU marshalling shim — and even a finished build
-is not guaranteed to pass, because the anti-cheat may object to the VM itself.
-Meanwhile keep the current in-process port as the supported Windows path, with
-in-game (error-304) titles documented as unsupported. Linux is unaffected.
+Shelve the WHP route for the GT 720-class target. Gate A cleared the cheapest
+kill-risk, but Gate B's measured 398k futex calls a second make a VMEXIT-per-
+syscall backend too slow to be playable on that CPU, and the pristine-Bionic
+contradiction means it would stay slower than the current port by design. Revisit
+only if the target is a much faster CPU, and even then the graphics boundary,
+months of work, and guest-side VM detection remain open. Keep the current
+in-process port as the supported Windows path, with in-game (error-304) titles
+documented as unsupported. Linux is unaffected. The `tophat.exe` "Guest system
+calls:" line is kept as ongoing telemetry; it also measures the sync pressure
+behind the separate GT 720 performance problem.
