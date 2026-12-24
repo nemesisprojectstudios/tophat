@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Makes Roblox's app behave as on a desktop, ported from Nightcap's
-//! roblox_desktop_app_policy.cc and luau_codegen_switch.cc.
+//! roblox_desktop_app_policy.cc.
 //!
 //! The app's scripts read a policy that depends on the platform. Without a
 //! change they get the one for phones.
 
-#[cfg(windows)]
-use super::winlibc as libc;
 use std::path::Path;
-use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
@@ -17,15 +14,12 @@ use serde_json::{json, Map, Value};
 use super::client_settings::replace_file;
 use super::paths::RuntimePaths;
 use super::ProcessEnvironment;
-use crate::logger::{info, warn};
+use crate::logger::warn;
 
 const DEFAULT_POLICY: &str = "guac/defaultConfigs/GuacDefaultPolicy-GlobalDist.json";
 const GUEST: &str = "GUAC:-1:app-policy";
-const MENU_CODE_FLAG: &std::ffi::CStr = c"DebugLuauCodegenAll";
 
 static POLICY: OnceLock<String> = OnceLock::new();
-/// Roblox's switch for compiling every script, once found.
-static MENU_CODE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 
 fn object(text: &str) -> Option<Map<String, Value>> {
     serde_json::from_str(text).ok()
@@ -138,81 +132,9 @@ pub fn settings() -> Vec<(&'static str, String)> {
     };
     vec![
         ("FStringAppConfigurationOverrideAppPolicy", policy.clone()),
-        // Native code makes the menus faster; see `set_in_game`.
-        ("FFlagDebugLuauCodegenAll", "True".to_string()),
         // The desktop's side panel, which Roblox otherwise gives by experiment.
         ("FIntFlyoutTestVariantRollout12", "2".to_string()),
     ]
-}
-
-/// Finds a flag in the loaded library: a byte, then a pointer to its name and
-/// the name's length. `segments` are address, size and whether it is writable.
-/// None unless there is exactly one.
-///
-/// # Safety
-/// The segments must be readable.
-unsafe fn find_flag(segments: &[(usize, usize, bool)], name: &std::ffi::CStr) -> Option<usize> {
-    let needle = name.to_bytes_with_nul();
-    let mut names = Vec::new();
-    for (start, size, _) in segments {
-        let (mut at, end) = (*start, start + size);
-        while at < end {
-            let found = libc::memmem(
-                at as *const _,
-                end - at,
-                needle.as_ptr().cast(),
-                needle.len(),
-            );
-            if found.is_null() {
-                break;
-            }
-            names.push(found as usize);
-            at = found as usize + 1;
-        }
-    }
-    let mut flags = Vec::new();
-    for (start, size, _) in segments.iter().filter(|(_, _, writable)| *writable) {
-        let words = std::slice::from_raw_parts(start.next_multiple_of(8) as *const usize, size / 8);
-        for (index, pair) in words.windows(2).enumerate().skip(1) {
-            if pair[1] == needle.len() - 1 && names.contains(&pair[0]) {
-                flags.push(words.as_ptr() as usize + (index - 1) * 8);
-            }
-        }
-    }
-    match flags[..] {
-        [flag] => Some(flag),
-        _ => None,
-    }
-}
-
-/// Looks for the switch without holding anything up. Roblox's library is never
-/// unloaded while its app runs.
-pub fn find_menu_code(segments: Vec<(usize, usize, bool)>) {
-    let config = RuntimePaths::from_environment(&ProcessEnvironment, None).config_root;
-    let user_flags = std::fs::read_to_string(config.join("fflags.json")).unwrap_or_default();
-    if POLICY.get().is_none() || user_flags.contains("DebugLuauCodegenAll") {
-        return;
-    }
-    std::thread::spawn(move || {
-        match unsafe { find_flag(&segments, MENU_CODE_FLAG) } {
-            Some(flag) => MENU_CODE.store(flag as *mut u8, Ordering::Release),
-            None => info("Roblox's script compiler switch was not found; it stays on in games"),
-        };
-    });
-}
-
-/// Compiling every script only pays off in the menus. Games keep Roblox's own
-/// choice for each script.
-pub fn set_in_game(in_game: bool) {
-    let flag = MENU_CODE.load(Ordering::Acquire);
-    if flag.is_null() {
-        return;
-    }
-    let flag = unsafe { AtomicU8::from_ptr(flag) };
-    // Anything but a boolean means this is not the flag.
-    if flag.load(Ordering::Relaxed) <= 1 {
-        flag.store(u8::from(!in_game), Ordering::Relaxed);
-    }
 }
 
 #[cfg(test)]
@@ -258,21 +180,5 @@ mod tests {
         assert_eq!(object(&chosen).unwrap()["b"], 1);
         storage.insert("AppConfiguration".to_string(), json!(5));
         assert_eq!(apply(&mut storage, Some("{}"), None, ""), None);
-    }
-
-    #[test]
-    fn a_flag_is_found_only_if_it_is_unique() {
-        let name = c"DebugThing";
-        let text = name.to_bytes_with_nul();
-        let record = |length: usize| [1_usize, text.as_ptr() as usize, length];
-        let search = |data: &[usize]| unsafe {
-            let names = (text.as_ptr() as usize, text.len(), false);
-            let segment = (data.as_ptr() as usize, std::mem::size_of_val(data), true);
-            find_flag(&[names, segment], name).map(|flag| flag - data.as_ptr() as usize)
-        };
-        let one = [vec![0, 0], record(10).to_vec(), record(9).to_vec()].concat();
-        assert_eq!(search(&one), Some(16));
-        assert_eq!(search(&[one.clone(), one].concat()), None);
-        assert_eq!(search(&[0; 8]), None);
     }
 }

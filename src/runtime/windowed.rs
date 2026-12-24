@@ -19,9 +19,7 @@ use super::stats_overlay::StatsOverlay;
 use super::text_overlay::TextOverlay;
 use super::vulkan_slow::MainTurns;
 use super::window::GameWindow;
-use super::{
-    app_policy, fullscreen, performance, server_info, vulkan, vulkan_etc2, vulkan_text, web_pages,
-};
+use super::{fullscreen, performance, server_info, vulkan, vulkan_etc2, vulkan_text, web_pages};
 
 // Roblox posts main-thread work without any signal to wait for, so it has to be
 // polled. Only a waiting drawing thread ends the rest early. The default 50 us timer slack would stretch every rest by half.
@@ -100,7 +98,6 @@ impl Phase {
         let has_changed = is_game != self.is_game;
         if is_game != self.is_game {
             self.report(frames, now);
-            app_policy::set_in_game(is_game);
             if !is_game {
                 server_info::left();
             }
@@ -195,7 +192,6 @@ pub fn run(
     if let Some(rate) = window.refresh_rate() {
         performance::set_display_rate(rate);
     }
-    let segments = guest.data_segments(session.elf);
     let started_size = display_size::window_size();
     #[cfg(unix)]
     unsafe {
@@ -244,7 +240,6 @@ pub fn run(
             .map_err(|_| "Roblox's startup thread panicked".to_string())?
     })?;
     info("Roblox startup finished; close the window to quit");
-    app_policy::find_menu_code(segments);
 
     let mut resizes = SettledSize::new(started_size);
     // Clicks made while Roblox was starting were not meant for it.

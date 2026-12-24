@@ -397,22 +397,6 @@ impl GuestLibrary {
         &self.executable
     }
 
-    /// The library's memory: address, size and whether it is writable.
-    pub fn data_segments(&self, elf: &ElfFile) -> Vec<(usize, usize, bool)> {
-        const WRITABLE: u32 = 2;
-        let bias = self.executable.load_bias();
-        elf.program_headers()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|header| header.segment_type == PT_LOAD && header.memory_size > 0)
-            .map(|header| {
-                let start = (bias + header.virtual_address) as usize;
-                let is_writable = header.flags & WRITABLE != 0;
-                (start, header.memory_size as usize, is_writable)
-            })
-            .collect()
-    }
-
     pub fn resolve_symbol(&self, elf: &ElfFile, name: &str) -> Result<Option<u64>, String> {
         symbol_address(
             elf,
