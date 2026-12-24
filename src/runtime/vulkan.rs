@@ -206,6 +206,7 @@ pub fn attach(
     wants_opengl: bool,
 ) -> Result<(), String> {
     if wants_opengl {
+        info("OpenGL is chosen in the settings, so Vulkan is hidden from Roblox");
         opengl::activate()?;
     } else if host().is_none() {
         warn(&format!(
