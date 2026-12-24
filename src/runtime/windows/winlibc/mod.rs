@@ -15,6 +15,7 @@ mod fault;
 mod files;
 mod format;
 mod locale;
+mod maps;
 mod math;
 mod memory;
 mod net;

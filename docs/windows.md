@@ -15,7 +15,7 @@ virtual machine, no Android and no Wine.
 | A stack that is there as a whole | Roblox's threads get the size they ask for at once, as Android's compiler does not touch it page by page. The main thread gets 8 MB (`build.rs`). |
 | Links in the file system | Need special rights on Windows, so `bionic_path.rs` redirects those paths instead. |
 | Paths such as `/home/me/x` | `C:\Users\me\x` is `/C:/Users/me/x` to Roblox. |
-| Linux's own files | `/dev/urandom`, `/proc/meminfo`, `/proc/self/statm` and the overcommit setting are answered with Windows' values. All other Linux folders do not exist, whatever is on the drive. |
+| Linux's own files | `/dev/urandom`, `/proc/meminfo`, `/proc/self/statm`, `/proc/self/maps` and the overcommit setting are answered with Windows' values. `/proc/self/maps` is built from a direct `NtQueryVirtualMemory` walk, with the loaded ELF segments named from the guest-image registry (`winlibc/maps.rs`), because Windows commits guest code anonymously. All other Linux folders do not exist, whatever is on the drive. |
 | A window that always has a size | Windows gives a minimized one none. Roblox then draws to a hidden window (`windows/vulkan_minimized.rs`), and a game goes on. |
 | A main thread that never stops | Windows holds it while somebody moves or resizes the window. A timer keeps Roblox's work going (`pump_and` in `window.rs`). |
 
