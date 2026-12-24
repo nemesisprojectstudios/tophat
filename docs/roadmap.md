@@ -24,7 +24,7 @@ Ruststrap wherever possible.
 - [x] Minimal headless run mode: `tophat launch [uri]` parses a launch URI
   and logs the join data.
 
-## Milestone 2 — Payload management (current)
+## Milestone 2 — Payload management (done except the readiness canary)
 
 - [x] Payload store (`src/payload.rs`, ported from Nightcap's
   `payload_store.cc`/`state_file.cc`): hardened manifest reads, atomic
@@ -52,7 +52,11 @@ Ruststrap wherever possible.
   WindowsPlayer deployment info because the Android endpoint is not
   publicly readable; the Android payload guid still comes from the APK.
 
-## Milestone 3 — Android runtime
+## Milestone 3 — Android runtime (current)
+
+Roblox is playable on Linux with video, sound, mouse and keyboard (RTX 2060).
+On Windows, the one game tested disconnects with error 304. Items below stay
+open until every part of them is checked with the real payload.
 
 - [x] ZIP archive reading and safe extraction (`src/ziparchive.rs`, ported
   from Nightcap's `zip_archive.cc`; flate2 + crc32fast, no minizip).
