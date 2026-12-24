@@ -528,6 +528,28 @@ pub const TOPHAT: &[Section] = &[
     },
 ];
 
+/// Switches that help on some computers and hurt on others.
+pub const ADVANCED: &[Section] = &[Section {
+    title: "Advanced",
+    groups: &[],
+    settings: &[
+        setting(
+            "Compile scripts to machine code",
+            "Compiles every script, in games too. Scripts may run faster, but loading takes more work and RAM.",
+            Place::Flags(&[("FFlagDebugLuauCodegenAll", "True")]),
+            ON_OFF,
+            "false",
+        ),
+        setting(
+            "Answering Roblox",
+            "Steady answers 240 times a second, as Nightcap does, which leaves more of the processor to the game. At once suits frame rates over 200.",
+            Place::Tophat("performance.main_thread"),
+            Kind::Choice(&[("At once", "fast"), ("Steady", "steady")]),
+            "fast",
+        ),
+    ],
+}];
+
 pub const ROBLOX: &[Section] = &[
     Section {
         title: "Graphics",
@@ -747,10 +769,14 @@ pub const ROBLOX: &[Section] = &[
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Setting> {
-    TOPHAT.iter().chain(ROBLOX).flat_map(|section| {
-        let switches = section.groups.iter().flat_map(|group| group.switches);
-        switches.map(|(_, setting)| setting).chain(section.settings)
-    })
+    TOPHAT
+        .iter()
+        .chain(ADVANCED)
+        .chain(ROBLOX)
+        .flat_map(|section| {
+            let switches = section.groups.iter().flat_map(|group| group.switches);
+            switches.map(|(_, setting)| setting).chain(section.settings)
+        })
 }
 
 pub fn flags_file() -> PathBuf {

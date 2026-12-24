@@ -214,6 +214,12 @@ pub fn write_frame_rate_cap(android_data_root: &Path) {
     }
 }
 
+/// Whether the main thread answers Roblox at a steady rate instead of at once.
+pub fn is_steady() -> bool {
+    let steady = crate::yamlcfg::get(&crate::config::load_text(), "performance.main_thread");
+    steady.as_deref() == Some("steady")
+}
+
 /// How long a frame lasts at the frame rate limit.
 pub fn frame_time() -> Option<Duration> {
     let limit = crate::yamlcfg::get(&crate::config::load_text(), "graphics.frame_rate_limit");

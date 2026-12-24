@@ -17,13 +17,10 @@ use super::guest::{GuestLibrary, MainThread};
 use super::input::{GuestInput, Input};
 use super::stats_overlay::StatsOverlay;
 use super::text_overlay::TextOverlay;
-use super::vulkan_slow::MainTurns;
+use super::vulkan_slow::{MainTurns, REST};
 use super::window::GameWindow;
 use super::{fullscreen, performance, server_info, vulkan, vulkan_etc2, vulkan_text, web_pages};
 
-// Roblox posts main-thread work without any signal to wait for, so it has to be
-// polled. Only a waiting drawing thread ends the rest early. The default 50 us timer slack would stretch every rest by half.
-const REST: Duration = Duration::from_micros(100);
 #[cfg(unix)]
 const TIMER_SLACK_NANOS: libc::c_ulong = 10_000;
 // Input wakes the loop at once. This only catches events the display library
@@ -198,12 +195,16 @@ pub fn run(
         libc::prctl(libc::PR_SET_TIMERSLACK, TIMER_SLACK_NANOS)
     };
 
+    if performance::is_steady() {
+        info("Answering Roblox at a steady 240 times a second");
+    }
     let mut pumped = Instant::now();
-    let mut turns = MainTurns::new(performance::frame_time());
+    let mut turns = MainTurns::new(performance::frame_time(), performance::is_steady());
     let mut turn = |window: &mut GameWindow| -> Result<bool, String> {
         turns.serve(|| main_thread.serve(&calls, env))?;
         // Last, so the caller hands input to Roblox right after it arrived.
-        if window.wait(REST, !turns.may_rest()) || pumped.elapsed() >= EVENT_INTERVAL {
+        let (rest, for_drawing) = turns.rest();
+        if window.wait(rest, for_drawing) || pumped.elapsed() >= EVENT_INTERVAL {
             let mut served = Ok(());
             let is_open = window.pump_and(&mut || {
                 if served.is_ok() {
@@ -305,6 +306,8 @@ pub fn run(
     }
     phase.report(vulkan::frame_count(), Instant::now());
     info(&resource_usage(launched.elapsed()));
+    #[cfg(unix)]
+    info(&busiest_threads(launched.elapsed()));
     #[cfg(windows)]
     info(&libc::memory_calls());
     #[cfg(windows)]
@@ -346,6 +349,30 @@ fn resource_usage(elapsed: Duration) -> String {
         threads,
         100.0 * cores / threads as f64,
         usage.ru_maxrss / 1024
+    )
+}
+
+/// Processor time of the threads that still run, as a share of one core.
+#[cfg(unix)]
+fn busiest_threads(elapsed: Duration) -> String {
+    let mut threads: Vec<(f64, String)> = std::fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .filter_map(|task| {
+            let read = |file| std::fs::read_to_string(task.as_ref().ok()?.path().join(file)).ok();
+            let nanos: f64 = read("schedstat")?.split(' ').next()?.parse().ok()?;
+            let share = nanos / elapsed.as_nanos() as f64 * 100.0;
+            Some((share, read("comm")?.trim().to_string()))
+        })
+        .collect();
+    threads.sort_by(|one, other| other.0.total_cmp(&one.0));
+    let shares = threads.iter().take(8);
+    let shares: Vec<_> = shares
+        .map(|(share, name)| format!("{name} {share:.0}%"))
+        .collect();
+    format!(
+        "Busiest threads, in parts of one core: {}",
+        shares.join(", ")
     )
 }
 

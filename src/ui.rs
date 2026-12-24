@@ -51,16 +51,18 @@ enum Page {
     Play,
     Tophat,
     Roblox,
+    Advanced,
     Flags,
     Profiles,
     Log,
     About,
 }
 
-const PAGES: [(Page, &str); 7] = [
+const PAGES: [(Page, &str); 8] = [
     (Page::Play, "Play"),
     (Page::Tophat, "Tophat settings"),
     (Page::Roblox, "Roblox settings"),
+    (Page::Advanced, "Advanced"),
     (Page::Flags, "Fast flags"),
     (Page::Profiles, "Profiles"),
     (Page::Log, "Log"),
@@ -1177,7 +1179,8 @@ impl TophatApp {
             ui.heading("Settings found");
             let in_tophat = sections(ui, &mut self.files, settings::TOPHAT, &search);
             let in_roblox = sections(ui, &mut self.files, settings::ROBLOX, &search);
-            if !in_tophat && !in_roblox {
+            let in_advanced = sections(ui, &mut self.files, settings::ADVANCED, &search);
+            if !in_tophat && !in_roblox && !in_advanced {
                 ui.label(format!("No setting matches “{}”.", self.search.trim()));
             }
             return;
@@ -1201,6 +1204,14 @@ impl TophatApp {
                 sections(ui, &mut self.files, settings::TOPHAT, "");
             }
             Page::Roblox => self.roblox_page(ui),
+            Page::Advanced => {
+                sections(ui, &mut self.files, settings::ADVANCED, "");
+                ui.add_space(8.0);
+                muted(
+                    ui,
+                    "Change one at a time and compare. They apply at the next launch.",
+                );
+            }
             Page::Profiles => self.profiles_page(ui),
             // Those scroll by themselves.
             Page::Flags | Page::Log => {}

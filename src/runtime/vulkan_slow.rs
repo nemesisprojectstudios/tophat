@@ -35,6 +35,11 @@ const ALERT: Duration = Duration::from_micros(50);
 const WATCH: Duration = Duration::from_micros(20);
 /// Input has to get its turn.
 const LONGEST_ALERT: Duration = Duration::from_millis(2);
+// Roblox posts main-thread work without any signal to wait for, so it has to be
+// polled. The default 50 us timer slack would stretch every rest by half.
+pub const REST: Duration = Duration::from_micros(100);
+/// Nightcap's rhythm unless it draws without a limit: 240 times a second.
+const STEADY: Duration = Duration::from_nanos(4_166_667);
 const KINDS: usize = 11;
 
 #[derive(Clone, Copy)]
@@ -302,6 +307,14 @@ fn thread_nanos() -> u64 {
 /// limit holds the next one back, it asks again as fast as it is answered.
 const ANSWERS_AT_FULL_SPEED: u32 = 32;
 
+/// Time until the next steady turn. A late one is not followed by a full rest,
+/// which would hold up the next frame too.
+fn steady_rest(due: &mut Instant, now: Instant) -> Duration {
+    let rest = due.saturating_duration_since(now);
+    *due = if rest.is_zero() { now } else { *due } + STEADY;
+    rest
+}
+
 /// Watches the main thread's turns.
 pub struct MainTurns {
     ended: Option<Instant>,
@@ -310,16 +323,19 @@ pub struct MainTurns {
     answers: u32,
     /// How long a frame lasts at the frame rate limit.
     limit: Option<Duration>,
+    /// When the next steady turn is due. None answers at once instead.
+    steady: Option<Instant>,
 }
 
 impl MainTurns {
-    pub fn new(limit: Option<Duration>) -> MainTurns {
+    pub fn new(limit: Option<Duration>, is_steady: bool) -> MainTurns {
         MainTurns {
             ended: None,
             frame: 0,
             frame_seen: Instant::now(),
             answers: 0,
             limit,
+            steady: is_steady.then(Instant::now),
         }
     }
 
@@ -345,11 +361,21 @@ impl MainTurns {
     }
 
     /// Whether the main thread should rest even if the drawing thread asks.
-    pub fn may_rest(&self) -> bool {
-        self.is_passing_time(
-            SLOW_FRAMES.usual_micros.load(Ordering::Relaxed),
-            Instant::now(),
-        )
+    fn may_rest(&self) -> bool {
+        self.steady.is_some()
+            || self.is_passing_time(
+                SLOW_FRAMES.usual_micros.load(Ordering::Relaxed),
+                Instant::now(),
+            )
+    }
+
+    /// How long to rest now, and whether the drawing thread may end it.
+    pub fn rest(&mut self) -> (Duration, bool) {
+        let rest = match &mut self.steady {
+            Some(due) => steady_rest(due, Instant::now()),
+            None => REST,
+        };
+        (rest, !self.may_rest())
     }
 
     /// Runs `serve` until Roblox has had no use for it for a moment. In some
@@ -615,9 +641,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_late_steady_turn_does_not_rest() {
+        let start = Instant::now();
+        let mut due = start + STEADY;
+        assert_eq!(steady_rest(&mut due, start), STEADY);
+        assert_eq!(due, start + STEADY * 2);
+        assert!(steady_rest(&mut due, start + STEADY * 5).is_zero());
+        assert_eq!(due, start + STEADY * 6);
+    }
+
+    #[test]
     fn answers_slow_down_only_while_the_limit_holds_a_frame_back() {
         let (start, soon) = (Instant::now(), Duration::from_millis(10));
-        let mut turns = MainTurns::new(Some(Duration::from_micros(16_667)));
+        let mut turns = MainTurns::new(Some(Duration::from_micros(16_667)), false);
         for _ in 0..ANSWERS_AT_FULL_SPEED {
             turns.note(1, true, start);
         }
@@ -722,14 +758,14 @@ mod tests {
             }
             Ok(())
         };
-        MainTurns::new(None).serve(serve).unwrap();
+        MainTurns::new(None, false).serve(serve).unwrap();
         assert!(turns > 5, "{turns}");
         let mut idle = 0;
         let serve = || -> Result<(), ()> {
             idle += 1;
             Ok(())
         };
-        MainTurns::new(None).serve(serve).unwrap();
+        MainTurns::new(None, false).serve(serve).unwrap();
         assert_eq!(idle, 1);
     }
 
