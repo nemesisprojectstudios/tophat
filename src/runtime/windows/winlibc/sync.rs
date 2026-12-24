@@ -3,7 +3,9 @@
 //! Futexes and the other system calls Roblox makes by number.
 
 use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use windows_sys::Win32::System::Threading::{WakeByAddressAll, WakeByAddressSingle};
 
@@ -80,12 +82,44 @@ unsafe fn futex_wait(address: *mut u32, expected: u32, nanos: Option<i64>) -> c_
     }
 }
 
+/// How many system calls Roblox makes, to size the per-call cost a hypervisor
+/// backend would pay as a VMEXIT (see `docs/windows-hypervisor.md`, Gate B).
+static SYSCALLS: AtomicU64 = AtomicU64::new(0);
+static FUTEX_WAITS: AtomicU64 = AtomicU64::new(0);
+static FUTEX_WAKES: AtomicU64 = AtomicU64::new(0);
+
+fn syscall_start() -> &'static Instant {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now)
+}
+
+/// The syscall rate over the run, for the Gate B hypervisor estimate.
+pub fn syscall_calls() -> String {
+    let elapsed = syscall_start().elapsed().as_secs_f64().max(1e-3);
+    let total = SYSCALLS.load(Ordering::Relaxed);
+    let (waits, wakes) = (
+        FUTEX_WAITS.load(Ordering::Relaxed),
+        FUTEX_WAKES.load(Ordering::Relaxed),
+    );
+    format!(
+        "Guest system calls: {total} in {elapsed:.0} s ({:.0}/s); futex {waits} wait + {wakes} wake = {} ({:.0}/s)",
+        total as f64 / elapsed,
+        waits + wakes,
+        (waits + wakes) as f64 / elapsed,
+    )
+}
+
 unsafe fn futex(
     address: *mut u32,
     operation: c_int,
     value: u32,
     timeout: *const timespec,
 ) -> c_long {
+    match operation & FUTEX_CMD_MASK {
+        FUTEX_WAIT | FUTEX_WAIT_BITSET => &FUTEX_WAITS,
+        _ => &FUTEX_WAKES,
+    }
+    .fetch_add(1, Ordering::Relaxed);
     if address.is_null() {
         return fail(EFAULT);
     }
@@ -131,6 +165,8 @@ pub unsafe extern "sysv64" fn syscall(
     _fifth: usize,
     _sixth: usize,
 ) -> c_long {
+    syscall_start();
+    SYSCALLS.fetch_add(1, Ordering::Relaxed);
     match number {
         SYS_futex => futex(first as _, second as c_int, third as u32, fourth as _),
         SYS_openat | SYS_read | SYS_pread64 | SYS_lseek | SYS_fstat | SYS_statfs | SYS_fstatfs
