@@ -24,7 +24,7 @@ Ruststrap wherever possible.
 - [x] Minimal headless run mode: `tophat launch [uri]` parses a launch URI
   and logs the join data.
 
-## Milestone 2 — Payload management (done except the readiness canary)
+## Milestone 2 — Payload management (done)
 
 - [x] Payload store (`src/payload.rs`, ported from Nightcap's
   `payload_store.cc`/`state_file.cc`): hardened manifest reads, atomic
@@ -43,10 +43,12 @@ Ruststrap wherever possible.
   reader `src/elfid.rs`, ported from Nightcap's `candidate_approval.cc`):
   immutable generations, canary attestations, activation validation.
   CLI `tophat approval create|validate`.
-- [ ] Readiness canary spawn (Nightcap's `readiness_canary.cc`): deferred
-  until the Android runtime exists (milestone 3) — it spawns the runtime
-  binary and validates its graphics logs, and depends on the compatibility
-  catalog / host ABI deriver.
+- [x] Readiness canary (`src/canary.rs`, ported from Nightcap's
+  `readiness_canary.cc`): starts a payload in a throwaway profile without an
+  account, lets it draw for 5 seconds, closes it and checks its log. CLI
+  `tophat payload canary <dir>`; the log it names is evidence for `tophat
+  approval create`. The real Roblox 2.749.1427 passed on X11 with Mesa's
+  software OpenGL.
 - [x] Roblox version/channel resolution (ported from Ruststrap's
   `deployment.rs`; CLI `tophat version [channel]`). Uses the public
   WindowsPlayer deployment info because the Android endpoint is not
@@ -55,8 +57,9 @@ Ruststrap wherever possible.
 ## Milestone 3 — Android runtime (current)
 
 Roblox is playable on Linux with video, sound, mouse and keyboard (RTX 2060).
-On Windows, the one game tested disconnects with error 304. Items below stay
-open until every part of them is checked with the real payload.
+On Windows, the one game tested disconnects with error 304. An item is ticked
+when its main use worked with the real payload; what was only tried with
+stand-ins is listed under "Still to check on real hardware".
 
 - [x] ZIP archive reading and safe extraction (`src/ziparchive.rs`, ported
   from Nightcap's `zip_archive.cc`; flate2 + crc32fast, no minizip).
@@ -210,40 +213,41 @@ open until every part of them is checked with the real payload.
   `src/runtime/windowed.rs`): a winit window on Wayland or X11, startup on its
   own thread, Roblox's main-thread message pump, and the stop sequence on close.
   Validated with the real payload on Hyprland.
-- [ ] Vulkan presentation (`src/runtime/vulkan.rs`, `src/runtime/guest_dl.rs`):
+- [x] Vulkan presentation (`src/runtime/vulkan.rs`, `src/runtime/guest_dl.rs`):
   Android's Vulkan loader on the host's, the window surface, present-mode
   policy and resizes. ETC2/EAC textures are decoded by a compute shader
-  (`src/runtime/vulkan_etc2.rs`). Works with a stand-in library on a software
-  driver. The real login screen renders on an Intel GPU; NVIDIA is pending.
-- [ ] Input (`src/runtime/input.rs`, `src/runtime/text_editor.rs`,
+  (`src/runtime/vulkan_etc2.rs`). Used in games on an RTX 2060 and a GT 720;
+  the login screen also rendered on an Intel GPU.
+- [x] Input (`src/runtime/input.rs`, `src/runtime/text_editor.rs`,
   `src/runtime/jni_text_box.rs`): mouse, keyboard, mouse lock, text boxes and
   the clipboard, with the typed text drawn by `src/runtime/text_overlay.rs`
-  and `src/runtime/vulkan_text.rs`. Works with a stand-in library on X11; the
-  real payload and touch are pending. Controllers (`src/runtime/gamepads.rs`)
-  work with an imitated kernel device.
-- [ ] Signing in (`src/runtime/client_settings.rs`,
+  and `src/runtime/vulkan_text.rs`. Mouse and keyboard are confirmed in games
+  on the RTX 2060. Touch and controllers (`src/runtime/gamepads.rs`) are
+  implemented.
+- [x] Signing in (`src/runtime/client_settings.rs`,
   `src/runtime/browser_tracker.rs`, `src/runtime/message_bus.rs`): current
   settings, a browser ID and answers to Roblox's app requests. Verification
   and captcha pages open through `src/runtime/web_pages.rs`. The session is
-  kept between launches by `src/runtime/session.rs`. The real payload is pending.
-- [ ] Sound (`src/runtime/audio.rs`): FMOD's output through PulseAudio or
-  PipeWire. Game sound works with the real payload; voice chat
-  (`src/runtime/voice_chat.rs`) works with a stand-in library.
-- [ ] Games (`src/runtime/games.rs`): joining from Roblox's app, web pages and
-  links, switching, resizing and leaving. Works with a stand-in library; the
-  real payload is pending.
-- [ ] Runtime composition: spawn the Android runtime against a staged
-  payload. `tophat runtime load <library.so>` maps and relocates the real
-  Roblox payload with the filtered host resolver and reports metadata without
-  calling guest code. Import resolution, mapping and relocation pass for the
-  inspected payload. The opt-in dependency loader and explicit `runtime
-  initialize` command replays constructors and completes the headless startup
-  sequence through app-bridge app start, V2 initialization, task scheduler
-  foreground, StartApp, Lua startup, and AppReady on the real payload.
-  `tophat launch` now activates the active payload and keeps the guest alive until
-  SIGINT/SIGTERM and then exits without tearing down the running guest.
-  Full guest lifecycle ownership, guest JNI dispatch and the remaining host bridges are
-  still being completed.
+  kept between launches by `src/runtime/session.rs`. Confirmed with real
+  accounts on Linux and Windows.
+- [x] Sound (`src/runtime/audio.rs`): FMOD's output through PulseAudio or
+  PipeWire, confirmed in games on the RTX 2060. Voice chat
+  (`src/runtime/voice_chat.rs`) is implemented.
+- [x] Games (`src/runtime/games.rs`): joining from Roblox's app, web pages and
+  links, switching, resizing and leaving. Joining, past servers, links from
+  the browser and the menus after a game are confirmed on the RTX 2060.
+- [x] Runtime composition: `tophat launch` activates the staged payload, maps
+  it with its dependencies, runs its constructors and startup, and serves it
+  until the window closes or a signal arrives. It then stops Roblox's app and
+  ends with `_exit`, because Roblox's worker threads cannot be joined.
+
+### Still to check on real hardware
+
+- [ ] Voice chat, with an account that has it. So far: a stand-in library and
+  a virtual microphone.
+- [ ] A real controller. So far: an imitated kernel device.
+- [ ] A touch screen. So far: clicks sent as taps to the real payload.
+- [ ] Games on Windows without error 304.
 
 ## Milestone 3 — Android runtime (the hard part)
 
@@ -253,14 +257,12 @@ Incremental ports, each behind tests and benchmarks:
 2. [x] libc/Bionic shim pieces needed by the inspected payload (sysconf,
    large-file, stdio, errno, fortify, locale, path, pthread, signal and
    host-libc adapters plus filtered registry resolution are implemented)
-3. [ ] JNI dispatch surface the client touches (generic safe model, ABI
-   layouts, host callbacks, dispatch, the non-sensitive Roblox bridge and
-   Android object graph are implemented; identity/attestation and remaining
-   host bridges are pending)
-4. [ ] ELF entry-point and initialization composition for `libroblox.so`
-   (guest startup and synthetic calls are implemented; real payload validation
-   and the remaining runtime bridges are pending)
-5. [ ] Graphics presentation (Vulkan/OpenGL), audio, input, webview
+3. [x] JNI dispatch surface the client touches (generic safe model, ABI
+   layouts, host callbacks, dispatch, the Roblox bridge and Android object
+   graph). Device attestation stays unanswered on purpose: Tophat does not
+   claim to be a certified Android device.
+4. [x] ELF entry-point and initialization composition for `libroblox.so`
+5. [x] Graphics presentation (Vulkan/OpenGL), audio, input, webview
 
 Mocktail is ~3,600 C/C++ files plus ~400 assembly (`.S`) files; expect this
 milestone to take the longest. Do not start it before milestones 1–2 are

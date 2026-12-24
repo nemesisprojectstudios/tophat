@@ -30,6 +30,7 @@ mod approval;
 #[allow(dead_code)]
 mod bundle;
 
+mod canary;
 mod catalog;
 
 mod config;
@@ -103,6 +104,8 @@ Usage:
   tophat payload garbage          Delete unreferenced payload trees
   tophat payload verify <dir>     Verify a prepared payload tree against its
                                   roblox_payload.json hashes
+  tophat payload canary <dir>     Start a payload once in a throwaway profile
+                                  and check that it draws and stops
   tophat payload prepare <apk> <workspace> <version> <code> [trust.json]
                                   Prepare a payload tree from APK archives
   tophat payload stage <prepared-dir> [store-root]
@@ -228,7 +231,7 @@ fn cmd_launch(args: &[String]) -> Result<(), String> {
         uri = server.ok_or("That server is no longer in the list")?.link();
     }
     let uri = uri.as_str();
-    if !is_headless(&config::load_text()) {
+    if !is_headless(&config::load_text()) && !canary::is_under_test() {
         if runtime::instance::hand_over(uri) {
             info("Roblox is running already; it opens the link, if there is one");
             return Ok(());
@@ -485,7 +488,10 @@ fn launch_active_payload(app_params: &str) -> Result<(), String> {
             asset_path: &asset_path,
             app_params,
             settings: game_settings(),
-            stop_requested: &|| LAUNCH_STOP_REQUESTED.load(std::sync::atomic::Ordering::SeqCst),
+            stop_requested: &|| {
+                LAUNCH_STOP_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
+                    || canary::is_finished(runtime::vulkan::frame_count())
+            },
             exit: exit_after_guest,
         };
         let result = runtime::windowed::run(&mut guest, window, session);
@@ -615,6 +621,14 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
+        Some("canary") => {
+            let dir = args
+                .get(1)
+                .ok_or("usage: tophat payload canary <directory>")?;
+            let log = canary::run(std::path::Path::new(dir))?;
+            println!("payload passed its test launch; log: {}", log.display());
+            Ok(())
+        }
         Some("verify") => {
             let dir = args
                 .get(1)
@@ -630,7 +644,8 @@ fn cmd_payload(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(
-            "usage: tophat payload status|garbage|verify|prepare|stage|promote|import".to_string(),
+            "usage: tophat payload status|garbage|verify|canary|prepare|stage|promote|import"
+                .to_string(),
         ),
     }
 }

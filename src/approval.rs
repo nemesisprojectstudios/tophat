@@ -7,8 +7,7 @@
 //! attestations into an immutable approval generation, and validates
 //! activation manifests against that evidence.
 //!
-//! The readiness canary itself (spawning the runtime) is intentionally not
-//! ported yet; it becomes meaningful once the Android runtime exists.
+//! The canary runs themselves are in canary.rs.
 
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};

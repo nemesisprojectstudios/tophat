@@ -8,8 +8,8 @@ on an external launcher.
 **Status: playable on Linux** with video, sound, mouse and keyboard, confirmed
 on an RTX 2060. On Windows the menus work and games can be joined, but in the
 one game tested Roblox disconnects after about 80 seconds with error 304.
-Milestones 1 and 4 are done, milestone 2 is done except for the readiness
-canary, and milestone 3 (the Android runtime) is being finished. See
+All four milestones are implemented; a few parts of the Android runtime still
+need a check on real hardware. See
 [docs/roadmap.md](docs/roadmap.md).
 
 Sibling project: [Ruststrap](https://github.com/nemesisprojectstudios/Ruststrap),

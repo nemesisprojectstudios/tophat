@@ -11,7 +11,8 @@
 //! records the previous state before the two manifests are swapped, and a
 //! pending marker blocks any further mutation. Rollback and garbage
 //! collection follow Nightcap's rules. Payload integrity verification,
-//! canary probation and APK signature checks are later milestones.
+//! the canary and the APK signature checks are in integrity.rs, canary.rs and
+//! apksig.rs.
 
 use std::path::{Path, PathBuf};
 
@@ -410,7 +411,7 @@ impl PayloadStore {
 
     /// Nightcap's PayloadStore::Promote: verifies the staged payload, checks
     /// it is an exact default-supported profile and publishes the activation
-    /// manifest (regular promotion; probation promotion waits for the canary).
+    /// manifest.
     pub fn promote(&self, payload_id: &str, compatibility_manifest: &Path) -> StageResult {
         let mut result = StageResult::default();
         if !valid_payload_id(payload_id) {
@@ -447,6 +448,21 @@ impl PayloadStore {
             result.error = error;
         }
         result
+    }
+
+    /// Stages and activates a payload that no catalog has to list yet. Only for
+    /// the store of a canary's throwaway profile.
+    pub(crate) fn import_for_canary(&self, prepared_payload: &Path) -> Result<(), String> {
+        let staged = self.stage(prepared_payload);
+        if !staged.is_ok() {
+            return Err(staged.error);
+        }
+        let _lock = self.lock()?;
+        let payload = integrity::inspect_prepared_payload(&staged.payload_directory);
+        if !payload.is_ok() {
+            return Err(payload.error);
+        }
+        self.publish_activation_inner(&staged.payload_id, &activation_manifest_json(&payload))
     }
 
     /// Nightcap's PayloadStore::Import: stage a prepared payload, then
@@ -604,7 +620,7 @@ fn collect_dirs(root: &Path, out: &mut Vec<PathBuf>) {
 
 /// Nightcap's RemovePayloadTree: store trees are read-only, so owner write
 /// is restored before removal.
-fn remove_payload_tree(path: &Path) -> bool {
+pub(crate) fn remove_payload_tree(path: &Path) -> bool {
     if std::fs::symlink_metadata(path).is_err() {
         return true;
     }

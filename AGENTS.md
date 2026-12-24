@@ -11,7 +11,7 @@ launchers from the outside.
 
 Current state: Roblox is playable on Linux; on Windows the one game tested
 disconnects with error 304. The milestone 2 payload pipeline is implemented,
-except for the readiness canary. Milestone 3 is current and has runtime paths, activation, launch parsing, linker symbol policy and
+including the readiness canary (`src/canary.rs`). Milestone 3 is current and has runtime paths, activation, launch parsing, linker symbol policy and
 registry, the Bionic sysconf, large-file, stdio, errno, fortify, locale,
 path, pthread, signal and host-libc adapters, headless Android/media/system
 and fail-closed graphics stubs, runtime command-line parsing, startup C ABI
