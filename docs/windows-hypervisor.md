@@ -1,6 +1,10 @@
 # Scoping note: a Windows Hypervisor Platform backend
 
-Status: research/scoping only. Nothing here is implemented or committed to.
+Status: shelved, kept as a record. Nothing here is implemented, and Tophat does
+not try to get past Roblox's security check. The note assumes that error 304
+comes from a checksum of the adapted code. That was never confirmed; see
+`pickup.md` for what was measured.
+
 This note exists so the idea is written down honestly before anyone spends
 months on it. The supported paths today are unchanged: Linux is fully
 playable; Windows menus work; Windows games that run the in-game integrity
@@ -20,8 +24,8 @@ Both rewrites are forced, not stylistic:
   Linux `syscall` instruction either reaches Windows' kernel with the wrong
   number or must be turned into something that faults.
 
-Roblox's in-game check reads its own code in memory and checksums it. Because
-the code genuinely differs, the checksum differs, and error 304 fires. No
+The assumption is that Roblox's in-game check reads its own code in memory and
+checksums it, so that the adapted code leads to error 304. No
 in-place trick hides this on the target hardware: fault-emulating the `%fs`
 reads means an exception per read (millions per second); execute-only pages
 that return the original bytes on read need EPT/PKU control a normal process
@@ -145,23 +149,12 @@ opposite sides of a VMEXIT.
   multi-second stalls), that overhead makes 304 games unplayable even if they
   connect. The number did not need the Phase-1 VMM to be built.
 
-The deeper finding is a contradiction the route cannot escape. Passing the
-checksum **requires** running Bionic's own code unmodified, and Bionic's own
-synchronisation is what makes 398k futex calls a second. The current in-process
-port is fast precisely because it **replaces** that hot code with winlibc's
-Windows-primitive sync — which is exactly the modification error 304 detects. So
-the fix for 304 (pristine Bionic in a VM) reintroduces the sync cost the current
-port removes, and on weak hardware the VM is slower by construction, on the one
-path that matters most.
-
 ## Recommendation
 
 Shelve the WHP route for the GT 720-class target. Gate A cleared the cheapest
 kill-risk, but Gate B's measured 398k futex calls a second make a VMEXIT-per-
-syscall backend too slow to be playable on that CPU, and the pristine-Bionic
-contradiction means it would stay slower than the current port by design. Revisit
-only if the target is a much faster CPU, and even then the graphics boundary,
-months of work, and guest-side VM detection remain open. Keep the current
+syscall backend look too slow for that CPU, by estimate rather than by a test.
+Keep the current
 in-process port as the supported Windows path, with in-game (error-304) titles
 documented as unsupported. Linux is unaffected. The `tophat.exe` "Guest system
 calls:" line is kept as ongoing telemetry; it also measures the sync pressure
