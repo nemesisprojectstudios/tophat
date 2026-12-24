@@ -34,26 +34,6 @@ extern "C" {
 }
 
 /// # Safety
-/// As in C.
-pub unsafe fn memmem(
-    text: *const c_void,
-    size: usize,
-    part: *const c_void,
-    length: usize,
-) -> *mut c_void {
-    let end = (text as usize + size).saturating_sub(length.max(1) - 1);
-    let mut at = text;
-    while (at as usize) < end {
-        at = host_memchr(at, c_int::from(*part.cast::<u8>()), end - at as usize);
-        if at.is_null() || host_memcmp(at, part, length) == 0 {
-            return at.cast_mut();
-        }
-        at = at.byte_add(1);
-    }
-    std::ptr::null_mut()
-}
-
-/// # Safety
 /// As in C, for all functions here.
 pub unsafe extern "sysv64" fn memcpy(
     to: *mut c_void,
