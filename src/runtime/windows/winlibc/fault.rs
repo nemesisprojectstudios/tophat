@@ -260,64 +260,7 @@ pub fn install_fault_handler() {
     INSTALLED.call_once(|| unsafe {
         AddVectoredExceptionHandler(1, Some(handle));
         SetUnhandledExceptionFilter(Some(report_crash));
-        #[cfg(not(test))]
-        probe_fs_base();
     });
-}
-
-/// # Safety
-/// Only with `wrfsbase` available, as [`probe_fs_base`] checks.
-#[cfg(not(test))]
-unsafe fn read_fs_base() -> usize {
-    let value: usize;
-    // rdfsbase rax
-    std::arch::asm!(".byte 0xf3, 0x48, 0x0f, 0xae, 0xc0", out("rax") value, options(nostack, nomem, preserves_flags));
-    value
-}
-
-/// # Safety
-/// Only with `wrfsbase` available, as [`probe_fs_base`] checks.
-#[cfg(not(test))]
-unsafe fn write_fs_base(value: usize) {
-    // wrfsbase rax
-    std::arch::asm!(".byte 0xf3, 0x48, 0x0f, 0xae, 0xd0", in("rax") value, options(nostack, nomem, preserves_flags));
-}
-
-/// Groundwork for running Roblox's thread reads unchanged: whether Windows
-/// keeps a `%fs` base set with `wrfsbase` across time slices. If it does, the
-/// 2,916 rewrites above could go, leaving only the 16 `syscall` sites; the
-/// rewrites exist because, when this port was written, `%fs` did not survive.
-/// Logs the answer once from the real hardware; runs nowhere in the tests.
-#[cfg(not(test))]
-fn probe_fs_base() {
-    use windows_sys::Win32::System::Threading::{IsProcessorFeaturePresent, SwitchToThread};
-    const PF_RDWRFSGSBASE_AVAILABLE: u32 = 22;
-    const SENTINEL: usize = 0x5a5a_0000_1234;
-    unsafe {
-        if IsProcessorFeaturePresent(PF_RDWRFSGSBASE_AVAILABLE) == 0 {
-            crate::logger::info(
-                "FS base probe: wrfsbase is unavailable here, so the %fs reads stay rewritten",
-            );
-            return;
-        }
-        let original = read_fs_base();
-        write_fs_base(SENTINEL);
-        for _ in 0..64 {
-            std::thread::sleep(std::time::Duration::from_micros(500));
-            SwitchToThread();
-        }
-        let after = read_fs_base();
-        write_fs_base(original);
-        if after == SENTINEL {
-            crate::logger::info(
-                "FS base probe: Windows kept the %fs base across time slices; wrfsbase could replace the 2,916 rewrites",
-            );
-        } else {
-            crate::logger::info(&format!(
-                "FS base probe: Windows cleared the %fs base ({SENTINEL:#x} set, {after:#x} read back); the rewrites are needed"
-            ));
-        }
-    }
 }
 
 #[cfg(test)]
