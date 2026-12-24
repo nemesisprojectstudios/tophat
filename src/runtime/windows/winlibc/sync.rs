@@ -16,6 +16,15 @@ const SYS_SCHED_YIELD: c_long = 24;
 const SYS_MADVISE: c_long = 28;
 const SYS_GETCPU: c_long = 309;
 const SYS_GETRANDOM: c_long = 318;
+// Roblox's integrity check reads /proc/self/maps straight through these,
+// around libc, so they reach the same descriptors open() hands out.
+const SYS_read: c_long = 0;
+const SYS_close: c_long = 3;
+const SYS_fstat: c_long = 5;
+const SYS_lseek: c_long = 8;
+const SYS_pread64: c_long = 17;
+const SYS_openat: c_long = 257;
+const AT_FDCWD: c_int = -100;
 
 pub const FUTEX_WAIT: c_int = 0;
 pub const FUTEX_WAKE: c_int = 1;
@@ -122,6 +131,26 @@ pub unsafe extern "sysv64" fn syscall(
 ) -> c_long {
     match number {
         SYS_futex => futex(first as _, second as c_int, third as u32, fourth as _),
+        SYS_openat => {
+            let path = second as *const c_char;
+            let absolute = !path.is_null() && *path == b'/' as c_char;
+            if first as c_int == AT_FDCWD || absolute {
+                c_long::from(open(path, third as c_int, fourth as mode_t))
+            } else {
+                report_unknown(number);
+                fail(ENOSYS)
+            }
+        }
+        SYS_read => read(first as c_int, second as *mut c_void, third) as c_long,
+        SYS_pread64 => pread(
+            first as c_int,
+            second as *mut c_void,
+            third,
+            fourth as off_t,
+        ) as c_long,
+        SYS_lseek => lseek(first as c_int, second as off_t, third as c_int),
+        SYS_fstat => c_long::from(super::files::fstat(first as c_int, second as *mut stat)),
+        SYS_close => c_long::from(close(first as c_int)),
         SYS_getpid => c_long::from(getpid()),
         SYS_gettid => c_long::from(gettid()),
         SYS_GETRANDOM => getrandom(first as _, second, third as u32) as c_long,
