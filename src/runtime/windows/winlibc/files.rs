@@ -118,6 +118,8 @@ pub(super) enum Kind {
     /// A file that only Linux has. Every read asks for its text again, because
     /// Roblox keeps such files open and reads them from the start each time.
     Text(fn() -> String),
+    /// A Linux file whose answer is captured once when it is opened.
+    Bytes(Box<[u8]>),
     Random,
     Socket(net::Socket),
     Event(Event),
@@ -223,6 +225,8 @@ fn io<T: From<i8>>(error: &std::io::Error) -> T {
 fn linux_file(name: &[u8]) -> Option<Kind> {
     let text: fn() -> String = match name {
         b"/dev/urandom" | b"/dev/random" => return Some(Kind::Random),
+        // Roblox's integrity check reads it to find and name its own code.
+        b"/proc/self/maps" => return Some(Kind::Bytes(super::maps::contents())),
         // Windows has to have room for all memory that is handed out. Told so,
         // Roblox's allocator takes it bit by bit, not a gigabyte at once.
         b"/proc/sys/vm/overcommit_memory" => || "2\n".to_string(),
@@ -352,6 +356,12 @@ pub(super) unsafe fn read_entry(entry: &Entry, buffer: *mut c_void, size: usize)
             *position += size as u64;
             Ok(size)
         }
+        Kind::Bytes(data) => {
+            let mut position = lock(&entry.position);
+            let size = read_bytes(data, buffer, *position);
+            *position += size as u64;
+            Ok(size)
+        }
         Kind::Random => {
             return getrandom(buffer.as_mut_ptr().cast(), buffer.len(), 0);
         }
@@ -365,8 +375,11 @@ pub(super) unsafe fn read_entry(entry: &Entry, buffer: *mut c_void, size: usize)
 }
 
 fn read_text(text: fn() -> String, buffer: &mut [u8], position: u64) -> usize {
-    let text = text();
-    let rest = text.as_bytes().get(position as usize..).unwrap_or_default();
+    read_bytes(text().as_bytes(), buffer, position)
+}
+
+fn read_bytes(data: &[u8], buffer: &mut [u8], position: u64) -> usize {
+    let rest = data.get(position as usize..).unwrap_or_default();
     let size = rest.len().min(buffer.len());
     buffer[..size].copy_from_slice(&rest[..size]);
     size
@@ -403,7 +416,7 @@ pub(super) unsafe fn write_entry(entry: &Entry, buffer: *const c_void, size: usi
             result
         }
         Kind::Folder(_) => return fail(EISDIR),
-        Kind::Epoll(_) | Kind::Timer(_) | Kind::Text(_) => return fail(EINVAL),
+        Kind::Epoll(_) | Kind::Timer(_) | Kind::Text(_) | Kind::Bytes(_) => return fail(EINVAL),
         Kind::Socket(_) => return net::send(entry, buffer, 0, None),
         Kind::Event(event) => return event.write(buffer),
     };
@@ -472,6 +485,7 @@ pub unsafe extern "sysv64" fn pread(
     match &entry.kind {
         Kind::File(file) => finish_read(file.seek_read(buffer, offset)),
         Kind::Text(text) => read_text(*text, buffer, offset) as isize,
+        Kind::Bytes(data) => read_bytes(data, buffer, offset) as isize,
         _ => fail(ESPIPE),
     }
 }
@@ -499,7 +513,7 @@ pub use pwrite as pwrite64;
 
 pub unsafe extern "sysv64" fn lseek(fd: c_int, offset: off_t, whence: c_int) -> off_t {
     let Some(entry) = find(fd) else { return -1 };
-    if !matches!(entry.kind, Kind::File(_) | Kind::Text(_)) {
+    if !matches!(entry.kind, Kind::File(_) | Kind::Text(_) | Kind::Bytes(_)) {
         return fail(ESPIPE);
     }
     let mut position = lock(&entry.position);
@@ -510,6 +524,7 @@ pub unsafe extern "sysv64" fn lseek(fd: c_int, offset: off_t, whence: c_int) -> 
             Ok(metadata) => metadata.len() as i64,
             Err(error) => return io(&error),
         },
+        (SEEK_END, Kind::Bytes(data)) => data.len() as i64,
         _ => return fail(EINVAL),
     };
     match base
@@ -689,6 +704,11 @@ pub(super) unsafe extern "sysv64" fn fstat(fd: c_int, output: *mut stat) -> c_in
         Kind::Stream(_) | Kind::Random => Ok(blank_stat(S_IFCHR | 0o620)),
         Kind::Socket(_) => Ok(blank_stat(S_IFSOCK | 0o777)),
         Kind::Text(_) => Ok(blank_stat(S_IFREG | 0o444)),
+        Kind::Bytes(data) => {
+            let mut result = blank_stat(S_IFREG | 0o444);
+            result.st_size = data.len() as off_t;
+            Ok(result)
+        }
         Kind::Event(_) | Kind::Timer(_) | Kind::Epoll(_) => Ok(blank_stat(0o600)),
     };
     match result {
@@ -755,6 +775,18 @@ pub unsafe extern "sysv64" fn guest_statfs(path: *const c_char, output: *mut sta
     0
 }
 pub use {guest_statfs as statfs, guest_statvfs as statvfs};
+
+/// By descriptor, for the integrity check's raw `fstatfs`. Only the block size
+/// and name length matter to it; the free space a path would give does not.
+pub(super) unsafe extern "sysv64" fn fstatfs(fd: c_int, output: *mut statfs) -> c_int {
+    if find(fd).is_none() {
+        return -1;
+    }
+    *output = std::mem::zeroed();
+    let output = &mut *output;
+    (output.f_bsize, output.f_frsize, output.f_namelen) = (BLOCK as u64, BLOCK as u64, 255);
+    0
+}
 
 unsafe fn on_path(
     path: *const c_char,

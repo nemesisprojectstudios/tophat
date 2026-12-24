@@ -5,7 +5,7 @@
 use std::ffi::{c_char, c_void, CString};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::elfid::ElfFile;
+use crate::elfid::{ElfFile, PT_LOAD};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -89,6 +89,59 @@ pub fn register(elf: &ElfFile, load_bias: u64, name: &str) -> Result<Registratio
     Ok(Registration { load_bias })
 }
 
+/// A loaded `PT_LOAD` segment in memory, with the file name and offset Android
+/// would show it under. Windows commits this code anonymously, so the live
+/// address space never names it; `/proc/self/maps` restores the names from here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct MappedSegment {
+    pub start: u64,
+    pub end: u64,
+    pub read: bool,
+    pub write: bool,
+    pub exec: bool,
+    pub offset: u64,
+    pub name: String,
+}
+
+const SEGMENT_PAGE: u64 = 4096;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn segments_of(load_bias: u64, name: &str, phdrs: &[GuestPhdr]) -> Vec<MappedSegment> {
+    phdrs
+        .iter()
+        .filter(|phdr| phdr.segment_type == PT_LOAD && phdr.memory_size != 0)
+        .map(|phdr| {
+            let base = load_bias.wrapping_add(phdr.virtual_address);
+            MappedSegment {
+                start: base & !(SEGMENT_PAGE - 1),
+                end: base
+                    .wrapping_add(phdr.memory_size)
+                    .div_ceil(SEGMENT_PAGE)
+                    .wrapping_mul(SEGMENT_PAGE),
+                read: phdr.flags & 4 != 0,
+                write: phdr.flags & 2 != 0,
+                exec: phdr.flags & 1 != 0,
+                offset: phdr.offset & !(SEGMENT_PAGE - 1),
+                name: name.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// Every registered guest image's loadable segments, for `/proc/self/maps`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn mapped_segments() -> Vec<MappedSegment> {
+    let images = images()
+        .lock()
+        .map(|images| images.clone())
+        .unwrap_or_default();
+    images
+        .iter()
+        .flat_map(|image| segments_of(image.load_bias, &image.name.to_string_lossy(), &image.phdrs))
+        .collect()
+}
+
 pub unsafe extern "sysv64" fn dl_iterate_phdr_ffi(
     callback: Option<Callback>,
     data: *mut c_void,
@@ -150,6 +203,59 @@ mod tests {
         capture.name_null = (*info).name.is_null();
         capture.phdr_null = (*info).phdr.is_null();
         1
+    }
+
+    fn phdr(
+        segment_type: u32,
+        flags: u32,
+        offset: u64,
+        virtual_address: u64,
+        memory_size: u64,
+    ) -> GuestPhdr {
+        GuestPhdr {
+            segment_type,
+            flags,
+            offset,
+            virtual_address,
+            physical_address: 0,
+            file_size: memory_size,
+            memory_size,
+            alignment: 0x1000,
+        }
+    }
+
+    #[test]
+    fn load_segments_become_page_aligned_named_ranges() {
+        let phdrs = [
+            phdr(PT_LOAD, 5, 0, 0, 0x1234),       // r-x, spans two pages
+            phdr(PT_LOAD, 6, 0x2000, 0x2000, 16), // rw-, one page
+            phdr(2, 7, 0, 0x4000, 0x1000),        // PT_DYNAMIC: ignored
+            phdr(PT_LOAD, 4, 0, 0x8000, 0),       // empty: ignored
+        ];
+        let segments = segments_of(0x5000_0000, "libroblox.so", &phdrs);
+        assert_eq!(
+            segments,
+            vec![
+                MappedSegment {
+                    start: 0x5000_0000,
+                    end: 0x5000_2000,
+                    read: true,
+                    write: false,
+                    exec: true,
+                    offset: 0,
+                    name: "libroblox.so".to_string(),
+                },
+                MappedSegment {
+                    start: 0x5000_2000,
+                    end: 0x5000_3000,
+                    read: true,
+                    write: true,
+                    exec: false,
+                    offset: 0x2000,
+                    name: "libroblox.so".to_string(),
+                },
+            ]
+        );
     }
 
     #[test]

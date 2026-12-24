@@ -312,6 +312,8 @@ pub fn run(
     info(&resource_usage(launched.elapsed()));
     #[cfg(windows)]
     info(&libc::memory_calls());
+    #[cfg(windows)]
+    info(&libc::syscall_calls());
     let (texts, others, bytes) = guest.jni().usage();
     info(&format!(
         "Java side: {texts} text(s) with {} KB and {others} other object(s)",
