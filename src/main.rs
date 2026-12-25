@@ -40,6 +40,7 @@ mod deployment;
 mod elfid;
 
 mod desktop;
+mod flag_catalog;
 mod flags;
 #[allow(dead_code)]
 mod gamejoin;

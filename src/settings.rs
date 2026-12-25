@@ -787,7 +787,12 @@ pub fn load_flags() -> Result<Map<String, Value>, String> {
     let file = flags_file();
     match std::fs::read_to_string(&file) {
         Ok(text) => {
-            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", file.display()))
+            let import = crate::flags::parse_own(&text);
+            let flags = import.map_err(|error| format!("{}: {error}", file.display()))?;
+            let flags = flags.flags.into_iter();
+            Ok(flags
+                .map(|(name, value)| (name, Value::String(value)))
+                .collect())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
         Err(error) => Err(format!("{}: {error}", file.display())),

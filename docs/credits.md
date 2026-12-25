@@ -26,6 +26,7 @@ dependencies.
   JNI constant/singleton bridge, the pseudo-Java Android object graph,
   Bionic program-header iteration, and Nightcap-compatible guest
   startup/constructor policy.
+  The suggested fast flags in `src/flag_catalog.rs` are Nightcap's selection.
   Nightcap-specific patches (e.g. RequestFollowUser) are ported as injected
   resolvers.
 - The OpenGL backend follows the idea of Nightcap's `opengl` backend; the code is

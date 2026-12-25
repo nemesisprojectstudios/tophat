@@ -4,7 +4,7 @@
 
 //! The fast flags page: a table to edit flags in, and the windows that add them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use eframe::egui::{self, Align, Color32, CornerRadius, Key, Layout, RichText, Stroke, Ui};
@@ -13,6 +13,7 @@ use super::{
     alone, button, count, dialog, muted, primary_button, text_field, Message, Purpose, TophatApp,
     ACCENT_TEXT, BUTTON, CONTROL, ERROR, LINE, MUTED, TEXT, WARNING,
 };
+use crate::flag_catalog::{self, Offer, Suggestion};
 use crate::flags::{self, Import, Known, Source, Status};
 use crate::settings::FlagEdits;
 
@@ -52,9 +53,12 @@ struct Listed {
     invalid: Vec<String>,
     not_allowlisted: Vec<String>,
     unknown: usize,
+    allowlisted: usize,
 }
 
 enum Window {
+    /// Numbers the user has not added yet, by flag.
+    Browse(BTreeMap<&'static str, i32>),
     Add(Add),
     Load(Load),
 }
@@ -81,7 +85,7 @@ fn look(status: Status) -> (&'static str, Color32, &'static str) {
         Status::Invalid(reason) => ("[ ! ]", ERROR, reason),
         Status::Unknown => ("[ ? ]", WARNING, "Roblox has no flag with this name"),
         // `paint_mark` draws the check, which not every font has.
-        Status::Allowlisted => ("[    ]", ACCENT_TEXT, "On Roblox's allowlist"),
+        Status::Allowlisted => ("[    ]", ACCENT_TEXT, "Roblox's own PC app accepts it too"),
         Status::Plain => ("", TEXT, ""),
     }
 }
@@ -170,6 +174,105 @@ impl TophatApp {
         });
     }
 
+    /// Roblox itself then shows which flags it took. Uses the selected ones, if any.
+    fn show_flags_in_game(&mut self, flags: &flags::Flags, is_shown: bool) {
+        if is_shown {
+            self.files.set_flag(flags::SHOW_FLAGS, None);
+            self.note = Some("Roblox no longer shows your flags.".to_string());
+            return;
+        }
+        let names = match self.flags.selected.is_empty() {
+            true => flags::shown_in_game(flags.keys()),
+            false => flags::shown_in_game(self.flags.selected.iter()),
+        };
+        let note = "Roblox shows them with their values at the next launch.";
+        self.change_flags(note.to_string(), |app| {
+            app.files.set_flag(flags::SHOW_FLAGS, Some(names));
+        });
+    }
+
+    fn browse_window(&mut self, ui: &mut Ui, numbers: &mut BTreeMap<&'static str, i32>) -> bool {
+        title(ui, "Suggested flags");
+        let flags = self.files.flags();
+        let scroll = egui::ScrollArea::vertical().max_height(400.0);
+        scroll.auto_shrink([false, true]).show(ui, |ui| {
+            for (group, suggestions) in flag_catalog::GROUPS {
+                ui.add_space(8.0);
+                ui.label(RichText::new(*group).size(16.0));
+                for suggestion in *suggestions {
+                    ui.add_space(6.0);
+                    self.suggestion_row(ui, suggestion, &flags, numbers);
+                }
+            }
+        });
+        ui.add_space(8.0);
+        !alone(ui, |ui| button(ui, "Close")).clicked()
+    }
+
+    fn suggestion_row(
+        &mut self,
+        ui: &mut Ui,
+        suggestion: &'static Suggestion,
+        flags: &flags::Flags,
+        numbers: &mut BTreeMap<&'static str, i32>,
+    ) {
+        let names = suggestion.names;
+        let mut chosen: Option<Option<Vec<String>>> = None;
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(300.0);
+                ui.label(suggestion.label).on_hover_text(names.join("\n"));
+                if !suggestion.hint.is_empty() {
+                    muted(ui, suggestion.hint);
+                }
+            });
+            match &suggestion.offer {
+                Offer::Choices(choices) => {
+                    for (label, values) in *choices {
+                        let mut pairs = names.iter().zip(*values);
+                        let is_set = pairs.all(|(name, value)| {
+                            let stored = flags.get(*name);
+                            stored.is_some_and(|stored| stored.eq_ignore_ascii_case(value))
+                        });
+                        if ui.selectable_label(is_set, *label).clicked() {
+                            let values = values.iter().map(|value| value.to_string());
+                            chosen = Some((!is_set).then(|| values.collect()));
+                        }
+                    }
+                }
+                Offer::Number {
+                    minimum,
+                    maximum,
+                    usual,
+                } => {
+                    let stored = flags.get(names[0]);
+                    let current = stored.and_then(|value| value.parse().ok());
+                    let mut number =
+                        current.unwrap_or_else(|| *numbers.get(names[0]).unwrap_or(usual));
+                    let field = egui::DragValue::new(&mut number).range(*minimum..=*maximum);
+                    if ui.add(field).changed() {
+                        numbers.insert(names[0], number);
+                        if stored.is_some() {
+                            chosen = Some(Some(vec![number.to_string()]));
+                        }
+                    }
+                    if ui.selectable_label(stored.is_some(), "On").clicked() {
+                        chosen = Some(stored.is_none().then(|| vec![number.to_string()]));
+                    }
+                }
+            }
+        });
+        let Some(values) = chosen else {
+            return;
+        };
+        self.change_flags(format!("Changed “{}”.", suggestion.label), |app| {
+            for (index, name) in names.iter().enumerate() {
+                let value = values.as_ref().map(|values| values[index].clone());
+                app.files.set_flag(name, value);
+            }
+        });
+    }
+
     pub fn add_import(&mut self, import: Import, replaces: bool) {
         let mut note = format!("Added {}", count(import.flags.len(), "flag"));
         if import.skipped > 0 {
@@ -218,7 +321,7 @@ impl TophatApp {
         ui.heading("Fast flags");
         muted(
             ui,
-            "Roblox's hidden switches. A wrong one can break the game; delete it to go back.",
+            "Roblox's hidden switches. Tophat passes on every flag, on the allowlist or not. A wrong one can break the game; delete it to go back.",
         );
         ui.add_space(4.0);
         self.flag_buttons(ui, &listed);
@@ -229,11 +332,14 @@ impl TophatApp {
             if !flags.is_empty() {
                 ui.label(count(flags.len(), "flag"));
             }
-            let allowlisted = flags.len() - listed.not_allowlisted.len();
             for (number, status, name) in [
                 (listed.invalid.len(), Status::Invalid(""), "invalid"),
                 (listed.unknown, Status::Unknown, "not in Roblox"),
-                (allowlisted, Status::Allowlisted, "on the allowlist"),
+                (
+                    listed.allowlisted,
+                    Status::Allowlisted,
+                    "on Roblox's PC allowlist",
+                ),
             ] {
                 if number > 0 {
                     legend(ui, status, &format!("{number} {name}"));
@@ -283,12 +389,14 @@ impl TophatApp {
             invalid: Vec::new(),
             not_allowlisted: Vec::new(),
             unknown: 0,
+            allowlisted: 0,
             flags: Default::default(),
         };
         for (name, value) in &flags {
             match flags::status(name, value, &self.flags.known) {
                 Status::Invalid(_) => listed.invalid.push(name.clone()),
                 Status::Unknown => listed.unknown += 1,
+                Status::Allowlisted => listed.allowlisted += 1,
                 _ => {}
             }
             if !flags::is_allowlisted(name) {
@@ -317,6 +425,9 @@ impl TophatApp {
             if primary_button(ui, "Add new…").clicked() {
                 self.flags.window = Some(Window::Add(Add::default()));
             }
+            if button(ui, "Suggestions…").clicked() {
+                self.flags.window = Some(Window::Browse(BTreeMap::new()));
+            }
             if when(ui, can_pick, "Import JSON") {
                 self.pick_file(ui.ctx(), Purpose::ImportFlags { replaces: false });
             }
@@ -339,6 +450,15 @@ impl TophatApp {
         ui.horizontal_wrapped(|ui| {
             if when(ui, !self.flags.selected.is_empty(), "Delete selected") {
                 self.delete_flags(self.flags.selected.iter().cloned().collect());
+            }
+            let is_shown = flags.contains_key(flags::SHOW_FLAGS);
+            let text = if is_shown {
+                "Hide in Roblox"
+            } else {
+                "Show in Roblox"
+            };
+            if when(ui, has_any, text) {
+                self.show_flags_in_game(flags, is_shown);
             }
             if when(ui, has_any, "Delete all") {
                 self.delete_flags(flags.keys().cloned().collect());
@@ -498,6 +618,7 @@ impl TophatApp {
         let modal = dialog(context, "flag window").show(context, |ui| {
             ui.set_width(540.0);
             match &mut window {
+                Window::Browse(numbers) => stays = self.browse_window(ui, numbers),
                 Window::Add(add) => stays = self.add_window(ui, add),
                 Window::Load(load) => stays = self.load_window(ui, load),
             }

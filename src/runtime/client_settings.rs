@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 
 use super::paths::RuntimePaths;
 use super::ProcessEnvironment;
+use crate::flags::{self, Flags, Import};
 use crate::http::Http;
 use crate::logger::{info, warn};
 
@@ -118,23 +119,37 @@ pub fn current() -> &'static str {
     })
 }
 
-fn merge(host: Vec<(&str, String)>, user: &str) -> Result<String, String> {
-    let mut merged: Map<String, Value> =
-        serde_json::from_str(OVERRIDES).map_err(|error| error.to_string())?;
-    let host = host.into_iter();
-    merged.extend(host.map(|(name, value)| (name.to_string(), Value::String(value))));
-    let user: Map<String, Value> = serde_json::from_str(user).map_err(|error| error.to_string())?;
-    for (name, value) in user {
-        let text = match value {
-            Value::String(text) => text,
-            Value::Bool(true) => "True".to_string(),
-            Value::Bool(false) => "False".to_string(),
-            Value::Number(number) => number.to_string(),
-            _ => return Err(format!("{name} must be a text, number or boolean")),
-        };
-        merged.insert(name, Value::String(text));
+fn merge(host: Vec<(&str, String)>, user: Flags) -> String {
+    let mut merged: Map<String, Value> = serde_json::from_str(OVERRIDES).unwrap_or_default();
+    let host = host
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value));
+    merged.extend(
+        host.chain(user)
+            .map(|(name, value)| (name, Value::String(value))),
+    );
+    Value::Object(merged).to_string()
+}
+
+/// One bad entry must not cost the user all others.
+fn user_flags(text: &str) -> Flags {
+    let import = flags::parse_own(text).unwrap_or_else(|error| {
+        warn(&format!("fflags.json is ignored: {error}"));
+        Import::default()
+    });
+    if import.skipped > 0 {
+        let skipped = import.skipped;
+        warn(&format!(
+            "fflags.json: skipped {skipped} entries that are no text, number or boolean"
+        ));
     }
-    Ok(Value::Object(merged).to_string())
+    if !import.flags.is_empty() {
+        info(&format!(
+            "Using {} fast flag(s) from fflags.json",
+            import.flags.len()
+        ));
+    }
+    import.flags
 }
 
 /// Tophat's own settings, with the user's fflags.json on top.
@@ -146,15 +161,8 @@ pub fn overrides() -> String {
     super::performance::write_frame_rate_cap(&paths.android_data_root);
     let mut host = super::performance::settings();
     host.extend(super::app_policy::settings());
-    std::fs::read_to_string(paths.config_root.join("fflags.json"))
-        .ok()
-        .and_then(|user| {
-            merge(host.clone(), &user)
-                .inspect_err(|error| warn(&format!("fflags.json is ignored: {error}")))
-                .ok()
-        })
-        .or_else(|| merge(host, "{}").ok())
-        .unwrap_or_else(|| OVERRIDES.to_string())
+    let user = std::fs::read_to_string(paths.config_root.join("fflags.json")).unwrap_or_default();
+    merge(host, user_flags(&user))
 }
 
 #[cfg(test)]
@@ -176,16 +184,12 @@ mod tests {
 
     #[test]
     fn user_flags_win_and_become_text() {
-        let merged = merge(
-            Vec::new(),
-            r#"{"FFlagLuaAppChartsAppPage": true, "FIntMine": 5}"#,
-        )
-        .unwrap();
+        let user = r#"{"FFlagLuaAppChartsAppPage": true, /* mine */ "FIntMine": 5, "x": []}"#;
+        let merged = merge(Vec::new(), user_flags(user));
         let merged: Map<String, Value> = serde_json::from_str(&merged).unwrap();
         assert_eq!(merged["FFlagLuaAppChartsAppPage"], "True");
         assert_eq!(merged["FIntMine"], "5");
         assert_eq!(merged["FFlagUseCrashpad"], "False");
-        assert!(merge(Vec::new(), r#"{"FFlagA": []}"#).is_err());
-        assert!(merge(Vec::new(), "[]").is_err());
+        assert!(!merged.contains_key("x"));
     }
 }

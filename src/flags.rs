@@ -156,10 +156,11 @@ pub fn status(name: &str, value: &str, known: &Known) -> Status {
         }
         _ => {}
     }
-    if is_allowlisted(name) {
-        Status::Allowlisted
-    } else if !known.0.is_empty() && !known.has_flag(name) {
+    // Some flags on the allowlist are gone from Roblox by now.
+    if !known.0.is_empty() && !known.has_flag(name) {
         Status::Unknown
+    } else if is_allowlisted(name) {
+        Status::Allowlisted
     } else {
         Status::Plain
     }
@@ -321,6 +322,25 @@ pub fn parse(text: &str) -> Result<Import, String> {
     Ok(import)
 }
 
+/// Reads the user's own file, in which having no flags is no mistake.
+pub fn parse_own(text: &str) -> Result<Import, String> {
+    let rest = text.trim_start_matches('\u{feff}');
+    let is_empty = rest.chars().all(|c| c.is_whitespace() || "{}".contains(c));
+    if is_empty {
+        return Ok(Import::default());
+    }
+    parse(text)
+}
+
+/// Makes Roblox show these flags and their values in the top left corner.
+pub const SHOW_FLAGS: &str = "FStringDebugShowFlagState";
+
+pub fn shown_in_game<'a>(names: impl Iterator<Item = &'a String>) -> String {
+    let names = names.filter(|name| *name != SHOW_FLAGS);
+    let names: Vec<_> = names.filter_map(|name| Some(split(name)?.1)).collect();
+    names.join(",")
+}
+
 pub fn read(file: &Path) -> Result<Import, String> {
     let bytes = std::fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
     // Notepad's "Unicode".
@@ -480,6 +500,7 @@ mod tests {
         assert_eq!(of("DFLogReal", "Warning,6"), Status::Unknown);
         assert_eq!(of("FFlagDebugSkyGray", "False"), Status::Allowlisted);
         assert_eq!(of("FFlagMadeUp", "True"), Status::Unknown);
+        assert_eq!(of("DFIntTextureQualityOverride", "1"), Status::Unknown);
         for (name, value) in [
             ("FFlagReal", "1"),
             ("FFlagDebugSkyGray", "yes"),
@@ -517,6 +538,18 @@ mod tests {
         ] {
             assert_eq!(flags(text), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn the_own_file_may_be_empty_or_hold_comments() {
+        for text in ["", " \n", "{}", "\u{feff}{\n}\n"] {
+            assert_eq!(parse_own(text), Ok(Import::default()), "{text}");
+        }
+        let import = parse_own("{\n // mine\n \"FFlagA\": true, \"x\": [1],\n}").unwrap();
+        assert_eq!((import.flags.len(), import.skipped), (1, 1));
+        assert!(parse_own("hello").is_err());
+        let names = ["DFIntB", "FFlagA", SHOW_FLAGS].map(String::from);
+        assert_eq!(shown_in_game(names.iter()), "B,A");
     }
 
     #[test]
