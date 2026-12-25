@@ -542,7 +542,7 @@ pub const ADVANCED: &[Section] = &[Section {
         ),
         setting(
             "Answering Roblox",
-            "Steady answers 240 times a second, as Nightcap does, which leaves more of the processor to the game. At once suits frame rates over 200.",
+            "Steady answers 240 times a second, as Nightcap does, which leaves more of the processor to the game. At once may suit games at over 200 fps.",
             Place::Tophat("performance.main_thread"),
             Kind::Choice(&[("At once", "fast"), ("Steady", "steady")]),
             "fast",
