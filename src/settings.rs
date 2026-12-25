@@ -973,6 +973,10 @@ impl Files {
             // The most Roblox's own menu offers.
             self.set(limit, "240".to_string());
         }
+        // With OpenGL, automatic waits for the display and stops at its rate.
+        for vsync in all().filter(|setting| setting.label == "VSync") {
+            self.set(vsync, "off".to_string());
+        }
     }
 
     pub fn is_edited(&self, setting: &Setting) -> bool {

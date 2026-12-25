@@ -1196,7 +1196,7 @@ impl TophatApp {
                 ui.add_space(8.0);
                 muted(
                     ui,
-                    "Plainest look and up to 240 fps. Press Save and Launch to use it.",
+                    "Plainest look and up to 240 fps, but the picture may tear. Press Save and Launch to use it.",
                 );
                 if alone(ui, |ui| primary_button(ui, "Set to fastest")).clicked() {
                     self.files.set_fastest();

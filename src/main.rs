@@ -410,6 +410,18 @@ fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
     if is_headless(&text) {
         return Ok(None);
     }
+    let used = [
+        "graphics.backend",
+        "graphics.vsync",
+        "graphics.frame_rate_limit",
+        "performance.main_thread",
+        "performance.multithreaded_rendering",
+    ];
+    let used = used.map(|path| {
+        let value = yamlcfg::get(&text, path);
+        format!("{path} {}", value.as_deref().unwrap_or("unset"))
+    });
+    logger::info(&format!("Settings: {}", used.join(", ")));
     let options = runtime::window::Options {
         width: size("window.width", 1280),
         height: size("window.height", 720),
