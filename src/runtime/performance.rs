@@ -214,10 +214,19 @@ pub fn write_frame_rate_cap(android_data_root: &Path) {
     }
 }
 
+/// Answering at once keeps two threads busy, which is all that two cores have.
+fn chooses_steady(setting: Option<&str>, cores: usize) -> bool {
+    match setting {
+        Some("steady") => true,
+        Some("fast") => false,
+        _ => cores <= 2,
+    }
+}
+
 /// Whether the main thread answers Roblox at a steady rate instead of at once.
 pub fn is_steady() -> bool {
-    let steady = crate::yamlcfg::get(&crate::config::load_text(), "performance.main_thread");
-    steady.as_deref() == Some("steady")
+    let setting = crate::yamlcfg::get(&crate::config::load_text(), "performance.main_thread");
+    chooses_steady(setting.as_deref(), physical_cores())
 }
 
 /// How long a frame lasts at the frame rate limit.
@@ -246,6 +255,12 @@ pub fn settings() -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_processors_answer_steadily() {
+        assert!(chooses_steady(None, 2) && !chooses_steady(None, 4));
+        assert!(chooses_steady(Some("steady"), 8) && !chooses_steady(Some("fast"), 1));
+    }
 
     #[test]
     fn the_texture_budget_follows_the_memory() {

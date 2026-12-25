@@ -37,6 +37,8 @@ graphics:
 performance:
   multithreaded_rendering: false
   memory_limit_mb: 0
+  # auto, fast or steady: how quickly Tophat answers Roblox
+  main_thread: auto
   gamemode: auto
 
 integrations:

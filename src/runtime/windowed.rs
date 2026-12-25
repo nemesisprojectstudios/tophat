@@ -75,6 +75,42 @@ struct Phase {
     seen: u64,
     seen_at: Instant,
     is_stuck: bool,
+    minute: Minute,
+}
+
+/// The last whole minute of a game. Loading is only in the first ones.
+struct Minute {
+    number: u32,
+    since: Instant,
+    frames: u64,
+    threads: Threads,
+}
+
+impl Minute {
+    fn new(number: u32, frames: u64, now: Instant) -> Minute {
+        Minute {
+            number,
+            since: now,
+            frames,
+            threads: thread_times(),
+        }
+    }
+
+    fn update(&mut self, frames: u64, now: Instant) {
+        let elapsed = now.duration_since(self.since);
+        if elapsed < Duration::from_secs(60) {
+            return;
+        }
+        let next = Minute::new(self.number + 1, frames, now);
+        let rate = (frames - self.frames) as f64 / elapsed.as_secs_f64();
+        info(&format!(
+            "Minute {} of the game: {rate:.1} frames per second{}{}",
+            self.number,
+            busiest(&self.threads, &next.threads, elapsed),
+            memory_left()
+        ));
+        *self = next;
+    }
 }
 
 impl Phase {
@@ -87,6 +123,7 @@ impl Phase {
             seen: frames,
             seen_at: now,
             is_stuck: false,
+            minute: Minute::new(1, frames, now),
         }
     }
 
@@ -108,6 +145,9 @@ impl Phase {
         } else if !self.is_stuck && now.duration_since(self.seen_at) >= STUCK {
             self.is_stuck = true;
             warn("Roblox has not drawn a picture for 5 seconds");
+        }
+        if is_game {
+            self.minute.update(frames, now);
         }
         has_changed
     }
@@ -307,7 +347,10 @@ pub fn run(
     phase.report(vulkan::frame_count(), Instant::now());
     info(&resource_usage(launched.elapsed()));
     #[cfg(unix)]
-    info(&busiest_threads(launched.elapsed()));
+    info(&format!(
+        "Since launch{}",
+        busiest(&Threads::new(), &thread_times(), launched.elapsed())
+    ));
     #[cfg(windows)]
     info(&libc::memory_calls());
     #[cfg(windows)]
@@ -352,28 +395,67 @@ fn resource_usage(elapsed: Duration) -> String {
     )
 }
 
-/// Processor time of the threads that still run, as a share of one core.
+/// Processor time in nanoseconds and name of each running thread, by its number.
+type Threads = std::collections::BTreeMap<String, (u64, String)>;
+
+#[cfg(windows)]
+fn thread_times() -> Threads {
+    Threads::new()
+}
+
 #[cfg(unix)]
-fn busiest_threads(elapsed: Duration) -> String {
-    let mut threads: Vec<(f64, String)> = std::fs::read_dir("/proc/self/task")
-        .into_iter()
-        .flatten()
+fn thread_times() -> Threads {
+    let tasks = std::fs::read_dir("/proc/self/task").into_iter().flatten();
+    tasks
         .filter_map(|task| {
-            let read = |file| std::fs::read_to_string(task.as_ref().ok()?.path().join(file)).ok();
-            let nanos: f64 = read("schedstat")?.split(' ').next()?.parse().ok()?;
-            let share = nanos / elapsed.as_nanos() as f64 * 100.0;
-            Some((share, read("comm")?.trim().to_string()))
+            let task = task.ok()?;
+            let read = |file| std::fs::read_to_string(task.path().join(file)).ok();
+            let nanos = read("schedstat")?.split(' ').next()?.parse().ok()?;
+            let number = task.file_name().to_string_lossy().into_owned();
+            Some((number, (nanos, read("comm")?.trim().to_string())))
+        })
+        .collect()
+}
+
+/// The threads that used the most between two moments, as shares of one core.
+fn busiest(before: &Threads, now: &Threads, elapsed: Duration) -> String {
+    let mut shares: Vec<_> = now
+        .iter()
+        .map(|(number, (nanos, name))| {
+            let earlier = before.get(number).map_or(0, |(nanos, _)| *nanos);
+            let used = nanos.saturating_sub(earlier);
+            (used as f64 / elapsed.as_nanos() as f64 * 100.0, name)
         })
         .collect();
-    threads.sort_by(|one, other| other.0.total_cmp(&one.0));
-    let shares = threads.iter().take(8);
+    shares.sort_by(|one, other| other.0.total_cmp(&one.0));
     let shares: Vec<_> = shares
+        .iter()
+        .take(8)
         .map(|(share, name)| format!("{name} {share:.0}%"))
         .collect();
-    format!(
-        "Busiest threads, in parts of one core: {}",
-        shares.join(", ")
-    )
+    match shares.is_empty() {
+        true => String::new(),
+        false => format!("; busiest, in parts of one core: {}", shares.join(", ")),
+    }
+}
+
+#[cfg(windows)]
+fn memory_left() -> String {
+    String::new()
+}
+
+/// A computer that swaps is slow whatever Roblox does.
+#[cfg(unix)]
+fn memory_left() -> String {
+    let megabytes = |file: &str, field: &str| -> Option<u64> {
+        let text = std::fs::read_to_string(file).ok()?;
+        let line = text.lines().find_map(|line| line.strip_prefix(field))?;
+        let kibibytes: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kibibytes / 1024)
+    };
+    let free = megabytes("/proc/meminfo", "MemAvailable:").unwrap_or(0);
+    let swapped = megabytes("/proc/self/status", "VmSwap:").unwrap_or(0);
+    format!("; {free} MB of RAM left, {swapped} MB of Roblox swapped out")
 }
 
 fn limit_stop(exit: fn(Result<(), String>) -> !) {
@@ -387,6 +469,23 @@ fn limit_stop(exit: fn(Result<(), String>) -> !) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_busiest_threads_come_first() {
+        let threads = |list: &[(&str, u64)]| -> Threads {
+            let list = list.iter();
+            list.map(|(name, nanos)| (name.to_string(), (*nanos, name.to_string())))
+                .collect()
+        };
+        let before = threads(&[("a", 900), ("b", 100)]);
+        let now = threads(&[("a", 1000), ("b", 600), ("c", 250)]);
+        let text = busiest(&before, &now, Duration::from_nanos(1000));
+        assert!(text.ends_with(": b 50%, c 25%, a 10%"), "{text}");
+        assert_eq!(
+            busiest(&before, &Threads::new(), Duration::from_nanos(1)),
+            ""
+        );
+    }
 
     #[test]
     fn a_resize_is_reported_once_after_it_settles() {

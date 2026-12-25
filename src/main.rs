@@ -422,6 +422,17 @@ fn open_game_window() -> Result<Option<runtime::window::GameWindow>, String> {
         format!("{path} {}", value.as_deref().unwrap_or("unset"))
     });
     logger::info(&format!("Settings: {}", used.join(", ")));
+    let roblox = roblox_settings::load(&settings::Files::roblox_file()).unwrap_or_default();
+    let quality = roblox_settings::Property {
+        kind: "token",
+        name: "SavedQualityLevel",
+        axis: None,
+    };
+    let quality = quality.get(&roblox).filter(|level| *level != "0");
+    logger::info(&format!(
+        "Graphics quality in Roblox's menu: {}",
+        quality.unwrap_or("automatic")
+    ));
     let options = runtime::window::Options {
         width: size("window.width", 1280),
         height: size("window.height", 720),
