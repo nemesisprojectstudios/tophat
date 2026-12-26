@@ -67,6 +67,10 @@ changes all settings. It needs a graphics card with Vulkan.
 **On Windows**, how the Android app runs there is in
 [docs/windows.md](docs/windows.md).
 
+## Important notice
+Tophat is still in the early development phase and could very likely be unstable and behave differently on different devices. Tophat is only being tested actively on four devices, out of which only two achieved positive results.  
+Tophat is not verified by Roblox. Modified clients such as Tophat carry a significant risk of getting your account banned. Tophat and it's development team does not take responsibility and cannot be held accountable for such cases. Use at your own risk.
+
 ## Building
 
 ```sh
@@ -76,6 +80,9 @@ cargo test                     # unit tests
 ```
 
 Both need an x86-64 processor and Rust 1.88 or newer.
+
+## Contributing to testing
+In case you notice any issues or bugs, or you wish to contribute your diagnostic data to support the testing phase, please open an Issue to this repository and upload your runtime logs (latest.log from your log directory). Preferably, please try to keep your uploaded logs under 15kB, and only include logs that are from runs with over 3 minutes of in-game time. 
 
 ## Releases
 
