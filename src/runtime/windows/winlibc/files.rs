@@ -12,9 +12,11 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetFileInformationByHandle, SetFileTime, BY_HANDLE_FILE_INFORMATION,
+    FileAttributeTagInfo, GetDiskFreeSpaceExW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, SetFileTime, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_WRITE_ATTRIBUTES,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_WRITE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -625,13 +627,31 @@ fn file_time(high: u32, low: u32) -> timespec {
     }
 }
 
-fn describe(file: &File) -> Result<stat, i32> {
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(last_error());
-    }
-    let attributes = info.dwFileAttributes;
-    let kind = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+
+/// Whether the file that `file` opened is a link itself. Other reparse points,
+/// such as OneDrive's placeholders and compressed system files, are ordinary
+/// files with a flag.
+fn is_link(file: &File) -> bool {
+    let mut info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+    let worked = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    } != 0;
+    worked
+        && matches!(
+            info.ReparseTag,
+            IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT
+        )
+}
+
+fn file_mode(attributes: u32, is_link: bool) -> mode_t {
+    if is_link {
         S_IFLNK | 0o777
     } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         S_IFDIR | 0o755
@@ -639,7 +659,19 @@ fn describe(file: &File) -> Result<stat, i32> {
         S_IFREG | 0o444
     } else {
         S_IFREG | 0o644
-    };
+    }
+}
+
+/// `follow` says that `file` was opened through any link, as `stat` does; then
+/// it is never a link itself.
+fn describe(file: &File, follow: bool) -> Result<stat, i32> {
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(last_error());
+    }
+    let attributes = info.dwFileAttributes;
+    let links = !follow && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && is_link(file);
+    let kind = file_mode(attributes, links);
     let size = (u64::from(info.nFileSizeHigh) << 32 | u64::from(info.nFileSizeLow)) as i64;
     let mut result = blank_stat(kind);
     result.st_dev = info.dwVolumeSerialNumber.into();
@@ -678,7 +710,7 @@ unsafe fn describe_path(path: *const c_char, output: *mut stat, follow: bool) ->
         .open(host_path(name));
     match file
         .map_err(|error| error_number(&error))
-        .and_then(|file| describe(&file))
+        .and_then(|file| describe(&file, follow))
     {
         Ok(result) => {
             *output = result;
@@ -700,7 +732,7 @@ pub use guest_stat as stat;
 pub(super) unsafe extern "sysv64" fn fstat(fd: c_int, output: *mut stat) -> c_int {
     let Some(entry) = find(fd) else { return -1 };
     let result = match &entry.kind {
-        Kind::File(file) | Kind::Folder(file) => describe(file),
+        Kind::File(file) | Kind::Folder(file) => describe(file, true),
         Kind::Stream(_) | Kind::Random => Ok(blank_stat(S_IFCHR | 0o620)),
         Kind::Socket(_) => Ok(blank_stat(S_IFSOCK | 0o777)),
         Kind::Text(_) => Ok(blank_stat(S_IFREG | 0o444)),
@@ -1007,6 +1039,57 @@ pub(super) unsafe extern "sysv64" fn closedir(folder: *mut DIR) -> c_int {
 mod tests {
     use super::*;
     use std::ffi::CString;
+
+    #[test]
+    fn a_reparse_point_is_no_link_unless_it_is_one() {
+        let flagged = FILE_ATTRIBUTE_REPARSE_POINT;
+        assert_eq!(file_mode(flagged, false), S_IFREG | 0o644);
+        assert_eq!(
+            file_mode(flagged | FILE_ATTRIBUTE_DIRECTORY, false),
+            S_IFDIR | 0o755
+        );
+        assert_eq!(file_mode(flagged, true), S_IFLNK | 0o777);
+        assert_eq!(file_mode(FILE_ATTRIBUTE_READONLY, false), S_IFREG | 0o444);
+    }
+
+    #[test]
+    fn stat_follows_a_link_and_lstat_does_not() {
+        let folder = std::env::temp_dir().join(format!("tophat-links-{}", std::process::id()));
+        let (target, link) = (folder.join("target"), folder.join("link"));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("file"), b"x").unwrap();
+        let name = |path: &std::path::Path| CString::new(guest_path(path)).unwrap();
+        let kind = |status: &stat| status.st_mode & 0o170_000;
+        unsafe {
+            let mut status = blank_stat(0);
+            let file = name(&target.join("file"));
+            for describe in [lstat, guest_stat] {
+                assert_eq!(describe(file.as_ptr(), &mut status), 0);
+                assert_eq!(kind(&status), S_IFREG);
+            }
+            // A junction needs no special rights. Where it cannot be made, as
+            // under some emulators, only the part above is checked.
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&target)
+                .output()
+                .is_ok_and(|output| output.status.success());
+            if made {
+                assert_eq!(lstat(name(&link).as_ptr(), &mut status), 0);
+                assert_eq!(kind(&status), S_IFLNK);
+                assert_eq!(guest_stat(name(&link).as_ptr(), &mut status), 0);
+                assert_eq!(kind(&status), S_IFDIR);
+                let opened = open(name(&link).as_ptr(), O_DIRECTORY, 0);
+                assert!(opened > 2);
+                assert_eq!(fstat(opened, &mut status), 0);
+                assert_eq!(kind(&status), S_IFDIR);
+                close(opened);
+                std::fs::remove_dir(&link).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn files_and_folders_follow_posix() {
