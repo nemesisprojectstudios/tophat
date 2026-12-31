@@ -3,6 +3,7 @@
 //! Sound through WASAPI, which every Windows since Vista has. Windows converts
 //! the format and mixes with other programs.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -30,6 +31,8 @@ const SILENT: u32 = 2;
 /// A device that says nothing for this long is gone. Wireless microphones need
 /// more than a second to start.
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a stream looks for a change of Windows' default device.
+const DEFAULT_CHECK: Duration = Duration::from_secs(2);
 
 /// A COM object; its functions are called by their place in the table.
 struct Object(*mut *const usize);
@@ -126,14 +129,57 @@ unsafe fn friendly_name(device: &Object) -> Option<String> {
     (result >= 0 && value.kind == TEXT && !value.text.is_null()).then(|| text(value.text))
 }
 
-unsafe fn find_device(direction: Direction) -> Result<Object, String> {
-    let enumerator = object("Sound", |out| {
-        CoCreateInstance(&ENUMERATOR_CLASS, null_mut(), CLSCTX_ALL, &ENUMERATOR, out)
-    })?;
-    let flow = match direction {
+fn init_com() {
+    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
+    // Fails on a thread that chose the other mode, where these work as well.
+    if !DONE.replace(true) {
+        unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) };
+    }
+}
+
+fn flow(direction: Direction) -> i32 {
+    match direction {
         Direction::Play => 0,
         Direction::Record => 1,
-    };
+    }
+}
+
+unsafe fn enumerator() -> Result<Object, String> {
+    init_com();
+    object("Sound", |out| {
+        CoCreateInstance(&ENUMERATOR_CLASS, null_mut(), CLSCTX_ALL, &ENUMERATOR, out)
+    })
+}
+
+unsafe fn default_endpoint(enumerator: &Object, direction: Direction) -> Result<Object, String> {
+    object("Default device", |out| {
+        call!(
+            enumerator,
+            4,
+            (i32, i32, *mut *mut c_void),
+            flow(direction),
+            0,
+            out
+        )
+    })
+}
+
+unsafe fn device_id(device: &Object) -> Option<String> {
+    let mut id: PWSTR = null_mut();
+    let result = call!(device, 5, (*mut PWSTR), &mut id);
+    (result >= 0 && !id.is_null()).then(|| text(id))
+}
+
+/// The id of the device that Windows plays to or records from right now.
+unsafe fn default_id(direction: Direction) -> Option<String> {
+    let enumerator = enumerator().ok()?;
+    device_id(&default_endpoint(&enumerator, direction).ok()?)
+}
+
+/// The device, and its id if Windows' choice gave it to us.
+unsafe fn find_device(direction: Direction) -> Result<(Object, Option<String>), String> {
+    let enumerator = enumerator()?;
+    let flow = flow(direction);
     if let Some(wanted) = device_name(direction) {
         let list = object("Devices", |out| {
             call!(
@@ -152,16 +198,34 @@ unsafe fn find_device(direction: Direction) -> Result<Object, String> {
                 call!(list, 4, (u32, *mut *mut c_void), index, out)
             })?;
             if friendly_name(&device).is_some_and(|name| name.eq_ignore_ascii_case(wanted)) {
-                return Ok(device);
+                return Ok((device, None));
             }
         }
         crate::logger::warn(&format!(
             "There is no sound device \"{wanted}\"; using Windows' choice"
         ));
     }
-    object("Default device", |out| {
-        call!(enumerator, 4, (i32, i32, *mut *mut c_void), flow, 0, out)
-    })
+    let device = default_endpoint(&enumerator, direction)?;
+    let id = device_id(&device);
+    Ok((device, id))
+}
+
+/// Windows moves no stream to another device when its user picks one, so the
+/// stream watches for that itself.
+struct Follow {
+    direction: Direction,
+    id: String,
+    checked: Instant,
+}
+
+fn is_due(checked: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(checked) >= DEFAULT_CHECK
+}
+
+/// Whether Windows' choice is another device than the one that was opened. No
+/// answer is no change: nothing better to move to.
+fn has_moved(opened: &str, current: Option<&str>) -> bool {
+    current.is_some_and(|current| current != opened)
 }
 
 pub struct Stream {
@@ -175,6 +239,8 @@ pub struct Stream {
     is_started: bool,
     /// Recorded bytes that nobody asked for yet.
     recorded: Vec<u8>,
+    /// Set if the device is the one that Windows chose.
+    follow: Option<Follow>,
 }
 
 // Free-threaded COM objects; the device's lock keeps them to one thread at once.
@@ -186,9 +252,7 @@ impl Stream {
     }
 
     unsafe fn connect(format: &Format, direction: Direction) -> Result<Stream, String> {
-        // Fails on a thread that chose the other mode, where these work as well.
-        CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
-        let device = find_device(direction)?;
+        let (device, default) = find_device(direction)?;
         let client = object("Audio client", |out| {
             call!(
                 device,
@@ -250,6 +314,11 @@ impl Stream {
             capacity,
             is_started: false,
             recorded: Vec::new(),
+            follow: default.map(|id| Follow {
+                direction,
+                id,
+                checked: Instant::now(),
+            }),
         };
         check("Sound event", call!(stream.client, 13, (HANDLE), event))?;
         if direction == Direction::Record {
@@ -274,8 +343,27 @@ impl Stream {
         Ok(())
     }
 
+    /// Fails once Windows' choice of device is another one, so that the caller
+    /// opens the stream again, on the new device.
+    fn check_default(&mut self) -> Result<(), String> {
+        let Some(follow) = &mut self.follow else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        if !is_due(follow.checked, now) {
+            return Ok(());
+        }
+        follow.checked = now;
+        let current = unsafe { default_id(follow.direction) };
+        if has_moved(&follow.id, current.as_deref()) {
+            return Err("Windows' default sound device changed".to_string());
+        }
+        Ok(())
+    }
+
     /// Returns once Windows took everything, which paces the caller.
     pub fn write(&mut self, bytes: &[i8]) -> Result<(), String> {
+        self.check_default()?;
         let mut rest = bytes;
         let mut since = Instant::now();
         while rest.len() >= self.frame_size {
@@ -313,6 +401,7 @@ impl Stream {
 
     /// Returns once the whole block is recorded.
     pub fn read(&mut self, bytes: &mut [i8]) -> Result<(), String> {
+        self.check_default()?;
         let mut since = Instant::now();
         while self.recorded.len() < bytes.len() {
             unsafe {
@@ -363,6 +452,38 @@ impl Drop for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_another_default_device_counts_as_a_change() {
+        assert!(!has_moved("{a}", Some("{a}")));
+        assert!(has_moved("{a}", Some("{b}")));
+        // Windows has no device at the moment, which is not a reason to stop.
+        assert!(!has_moved("{a}", None));
+    }
+
+    #[test]
+    fn the_default_is_looked_at_every_two_seconds() {
+        let start = Instant::now();
+        assert!(!is_due(start, start));
+        assert!(!is_due(
+            start,
+            start + DEFAULT_CHECK - Duration::from_millis(1)
+        ));
+        assert!(is_due(start, start + DEFAULT_CHECK));
+        // A clock that went back is not due either.
+        assert!(!is_due(start + DEFAULT_CHECK, start));
+    }
+
+    #[test]
+    fn the_default_device_has_a_steady_id() {
+        for direction in [Direction::Play, Direction::Record] {
+            // Machines without sound have none, which is fine.
+            let first = unsafe { default_id(direction) };
+            if first.is_some() {
+                assert_eq!(first, unsafe { default_id(direction) });
+            }
+        }
+    }
 
     #[test]
     #[ignore = "plays a second of sound"]
