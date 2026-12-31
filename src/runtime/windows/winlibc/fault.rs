@@ -29,6 +29,7 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 
 use super::*;
+use crate::runtime::guest_images::{self, MappedSegment};
 
 /// Loaded guest code, by its first address: size, and where it was `syscall`.
 static CODE: RwLock<BTreeMap<usize, (usize, Vec<usize>)>> = RwLock::new(BTreeMap::new());
@@ -177,10 +178,11 @@ unsafe extern "system" fn handle(pointers: *mut EXCEPTION_POINTERS) -> i32 {
     if is_crash(record.ExceptionCode) || record.ExceptionCode == EXCEPTION_BREAKPOINT {
         static REPORT: Once = Once::new();
         REPORT.call_once(|| {
+            let place = guest_place(address).unwrap_or_else(|| format!("guest code+{offset:#x}"));
             crate::logger::error(&format!(
-                "Roblox crashed: {:#x} at {offset:#x}, address {:#x}, thread {:?}",
+                "Roblox crashed: {:#x} at {place}{}, thread {:?}",
                 record.ExceptionCode,
-                record.ExceptionInformation[1],
+                access(record),
                 thread_name(gettid()),
             ));
             crate::logger::error(&format!("Roblox's last words: {}", process::last_words()));
@@ -216,12 +218,45 @@ fn is_crash(code: i32) -> bool {
 
 unsafe fn describe(record: &EXCEPTION_RECORD) -> String {
     format!(
-        "{:#x} at {}, address {:#x}, thread {:?}",
+        "{:#x} at {}{}, thread {:?}",
         record.ExceptionCode,
         place_in_module(record.ExceptionAddress as usize),
-        record.ExceptionInformation[1],
+        access(record),
         thread_name(gettid()),
     )
+}
+
+/// What an access violation was doing, and where. Other faults have no address.
+fn access(record: &EXCEPTION_RECORD) -> String {
+    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION {
+        return String::new();
+    }
+    let action = match record.ExceptionInformation[0] {
+        0 => "reading",
+        1 => "writing",
+        8 => "executing",
+        _ => "touching",
+    };
+    format!(", {action} address {:#x}", record.ExceptionInformation[1])
+}
+
+/// Where `address` lies in a loaded guest library: its name and the distance
+/// from the library's first byte, which is what `addr2line` takes.
+fn place_in_images(segments: &[MappedSegment], address: u64) -> Option<String> {
+    let hit = segments
+        .iter()
+        .find(|segment| (segment.start..segment.end).contains(&address))?;
+    let start = segments
+        .iter()
+        .filter(|segment| segment.name == hit.name)
+        .map(|segment| segment.start)
+        .min()?;
+    let file = hit.name.rsplit(['/', '\\']).next().unwrap_or(&hit.name);
+    Some(format!("{file}+{:#x}", address - start))
+}
+
+fn guest_place(address: usize) -> Option<String> {
+    place_in_images(&guest_images::mapped_segments(), address as u64)
 }
 
 /// Drivers handle some faults of their own, so this may be harmless. Windows
@@ -266,6 +301,56 @@ pub fn install_fault_handler() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn segment(start: u64, end: u64, name: &str) -> MappedSegment {
+        MappedSegment {
+            start,
+            end,
+            read: true,
+            write: false,
+            exec: true,
+            offset: 0,
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_crash_is_named_by_library_and_distance_from_its_start() {
+        let segments = [
+            segment(0x7000_2000, 0x7000_5000, "libroblox.so"),
+            segment(0x7000_0000, 0x7000_2000, "libroblox.so"),
+            segment(0x6000_0000, 0x6000_1000, "libc++_shared.so"),
+        ];
+        let place = |address| place_in_images(&segments, address);
+        assert_eq!(place(0x7000_2010).as_deref(), Some("libroblox.so+0x2010"));
+        assert_eq!(place(0x7000_0000).as_deref(), Some("libroblox.so+0x0"));
+        assert_eq!(
+            place(0x6000_0fff).as_deref(),
+            Some("libc++_shared.so+0xfff")
+        );
+        // The end is outside, and so is a gap between libraries.
+        assert_eq!(place(0x7000_5000), None);
+        assert_eq!(place(0x6800_0000), None);
+        let path = [segment(0x1000, 0x2000, r"C:\Users\someone\libroblox.so")];
+        assert_eq!(
+            place_in_images(&path, 0x1004).as_deref(),
+            Some("libroblox.so+0x4")
+        );
+    }
+
+    #[test]
+    fn only_an_access_violation_has_an_address() {
+        let mut record: EXCEPTION_RECORD = unsafe { std::mem::zeroed() };
+        record.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+        record.ExceptionInformation[1] = 0x10;
+        assert_eq!(access(&record), ", reading address 0x10");
+        record.ExceptionInformation[0] = 1;
+        assert_eq!(access(&record), ", writing address 0x10");
+        record.ExceptionInformation[0] = 8;
+        assert_eq!(access(&record), ", executing address 0x10");
+        record.ExceptionCode = EXCEPTION_BREAKPOINT;
+        assert_eq!(access(&record), "");
+    }
 
     #[test]
     fn thread_reads_and_system_calls_work_on_windows() {
