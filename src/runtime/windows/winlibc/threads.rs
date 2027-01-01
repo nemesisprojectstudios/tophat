@@ -141,32 +141,33 @@ fn finish(result: *mut c_void) {
 }
 
 fn current() -> Arc<Thread> {
-    CURRENT.with(|current| {
-        current
-            .get_or_init(|| unsafe {
-                let process = GetCurrentProcess();
-                let mut handle = null_mut();
-                windows_sys::Win32::Foundation::DuplicateHandle(
-                    process,
-                    GetCurrentThread(),
-                    process,
-                    &mut handle,
-                    0,
-                    0,
-                    2,
-                );
-                let thread = Arc::new(Thread {
-                    handle,
-                    id: AtomicU32::new(GetCurrentThreadId()),
-                    result: AtomicPtr::new(null_mut()),
-                    is_detached: AtomicBool::new(true),
-                });
-                // Roblox may keep the number of a thread it did not start.
-                std::mem::forget(thread.clone());
-                thread
-            })
-            .clone()
-    })
+    unsafe fn fresh() -> Arc<Thread> {
+        let process = GetCurrentProcess();
+        let mut handle = null_mut();
+        windows_sys::Win32::Foundation::DuplicateHandle(
+            process,
+            GetCurrentThread(),
+            process,
+            &mut handle,
+            0,
+            0,
+            2,
+        );
+        let thread = Arc::new(Thread {
+            handle,
+            id: AtomicU32::new(GetCurrentThreadId()),
+            result: AtomicPtr::new(null_mut()),
+            is_detached: AtomicBool::new(true),
+        });
+        // Roblox may keep the number of a thread it did not start.
+        std::mem::forget(thread.clone());
+        thread
+    }
+    // A guest thread-local destructor can call pthread_self after Rust has torn
+    // down this thread's CURRENT; a fresh handle beats a panic across the C ABI.
+    CURRENT
+        .try_with(|current| current.get_or_init(|| unsafe { fresh() }).clone())
+        .unwrap_or_else(|_| unsafe { fresh() })
 }
 
 unsafe fn thread<'a>(number: pthread_t) -> Option<&'a Thread> {
