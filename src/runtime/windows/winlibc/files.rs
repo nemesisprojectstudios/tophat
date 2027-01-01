@@ -1067,14 +1067,15 @@ mod tests {
                 assert_eq!(describe(file.as_ptr(), &mut status), 0);
                 assert_eq!(kind(&status), S_IFREG);
             }
-            // A junction needs no special rights. Where it cannot be made, as
-            // under some emulators, only the part above is checked.
+            // A junction needs no special rights. Where it cannot be made, only
+            // the part above is checked; Wine's `mklink` fails with status 0.
             let made = std::process::Command::new("cmd")
                 .args(["/C", "mklink", "/J"])
                 .arg(&link)
                 .arg(&target)
                 .output()
-                .is_ok_and(|output| output.status.success());
+                .is_ok_and(|output| output.status.success())
+                && link.symlink_metadata().is_ok();
             if made {
                 assert_eq!(lstat(name(&link).as_ptr(), &mut status), 0);
                 assert_eq!(kind(&status), S_IFLNK);
