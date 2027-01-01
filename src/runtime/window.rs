@@ -402,8 +402,18 @@ impl GameWindow {
                 return Err("libxkbcommon-x11 is missing; install it and try again".to_string());
             }
         }
+        #[cfg(unix)]
         let event_loop =
             EventLoop::new().map_err(|error| format!("cannot connect to a display: {error}"))?;
+        // Without high DPI, Windows scales the picture up, as Wayland does.
+        #[cfg(windows)]
+        let event_loop = {
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            EventLoop::builder()
+                .with_dpi_aware(options.high_dpi)
+                .build()
+                .map_err(|error| format!("cannot open a window: {error}"))?
+        };
         let mut window = GameWindow {
             event_loop,
             app: App {

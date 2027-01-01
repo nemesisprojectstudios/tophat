@@ -130,6 +130,11 @@ const BACKEND_NOTE: &str = if cfg!(windows) {
 } else {
     "OpenGL is for graphics cards without a working Vulkan driver, and usually slower."
 };
+const VSYNC_NOTE: &str = if cfg!(windows) {
+    "Automatic never tears, unless the cap is above your display's rate and your driver cannot do both."
+} else {
+    "Automatic never tears and adds the least delay your driver allows."
+};
 const BACKENDS: &[(&str, &str)] = if cfg!(windows) {
     &[("Vulkan", "direct-vulkan")]
 } else {
@@ -164,7 +169,7 @@ pub const TOPHAT: &[Section] = &[
             ),
             setting(
                 "VSync",
-                "Automatic never tears and adds the least delay your driver allows.",
+                VSYNC_NOTE,
                 Place::Tophat("graphics.vsync"),
                 Kind::Choice(&[("Automatic", "auto"), ("On", "on"), ("Off", "off")]),
                 "auto",

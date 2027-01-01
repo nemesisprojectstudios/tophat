@@ -306,10 +306,18 @@ fn thread_nanos() -> u64 {
 /// Roblox needs two or three answers for a normal frame. While its frame rate
 /// limit holds the next one back, it asks again as fast as it is answered.
 const ANSWERS_AT_FULL_SPEED: u32 = 32;
+/// Some frames need hundreds. One that asks for more mostly waits for something else.
+#[cfg(windows)]
+const ANSWERS_BEFORE_STEADY: u32 = 1_000;
 
 /// Time until the next steady turn. A late one is not followed by a full rest,
 /// which would hold up the next frame too.
 fn steady_rest(due: &mut Instant, now: Instant) -> Duration {
+    // Input ended the last rest early, which must not put the next turn off.
+    #[cfg(windows)]
+    if *due > now + STEADY {
+        *due -= STEADY;
+    }
     let rest = due.saturating_duration_since(now);
     *due = if rest.is_zero() { now } else { *due } + STEADY;
     rest
@@ -362,7 +370,11 @@ impl MainTurns {
 
     /// Whether the main thread should rest even if the drawing thread asks.
     fn may_rest(&self) -> bool {
-        self.steady.is_some()
+        #[cfg(windows)]
+        let is_steady = self.steady.is_some() && self.answers > ANSWERS_BEFORE_STEADY;
+        #[cfg(unix)]
+        let is_steady = self.steady.is_some();
+        is_steady
             || self.is_passing_time(
                 SLOW_FRAMES.usual_micros.load(Ordering::Relaxed),
                 Instant::now(),
@@ -648,6 +660,31 @@ mod tests {
         assert_eq!(due, start + STEADY * 2);
         assert!(steady_rest(&mut due, start + STEADY * 5).is_zero());
         assert_eq!(due, start + STEADY * 6);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn input_does_not_put_the_next_steady_turn_off() {
+        let start = Instant::now();
+        let mut due = start + STEADY;
+        for millis in 0..1000 {
+            let rest = steady_rest(&mut due, start + Duration::from_millis(millis));
+            assert!(rest <= STEADY, "{rest:?} after {millis} ms");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn steady_turns_start_after_a_burst_of_answers() {
+        let mut turns = MainTurns::new(None, true);
+        for _ in 0..ANSWERS_BEFORE_STEADY {
+            turns.note(1, true, Instant::now());
+        }
+        assert!(!turns.may_rest());
+        turns.note(1, true, Instant::now());
+        assert!(turns.may_rest());
+        turns.note(2, false, Instant::now());
+        assert!(!turns.may_rest());
     }
 
     #[test]

@@ -21,6 +21,25 @@ pub fn set_display_rate(hertz: f32) {
     let _ = DISPLAY_RATE.set((hertz.round() as u32).clamp(60, MAXIMUM_SCHEDULER_RATE));
 }
 
+/// Whether the limit is one that the main display cannot show.
+#[cfg(windows)]
+pub fn exceeds_display(limit: Option<&str>) -> bool {
+    use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool()
+        && is_above(limit, mode.dmDisplayFrequency)
+}
+
+/// A rate of 0 or 1 is Windows' way to say that it does not know.
+#[cfg(windows)]
+fn is_above(limit: Option<&str>, display_rate: u32) -> bool {
+    let limit = limit.and_then(|limit| limit.parse::<u32>().ok());
+    display_rate > 1 && limit.is_some_and(|limit| limit > display_rate)
+}
+
 const MEBIBYTE: u64 = 1024 * 1024;
 /// Roblox's own limit for its scheduler. Its settings menu goes further.
 const MAXIMUM_SCHEDULER_RATE: u32 = 240;
@@ -260,6 +279,16 @@ mod tests {
     fn small_processors_answer_steadily() {
         assert!(chooses_steady(None, 2) && !chooses_steady(None, 4));
         assert!(chooses_steady(Some("steady"), 8) && !chooses_steady(Some("fast"), 1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_number_above_a_known_display_rate_exceeds_it() {
+        assert!(is_above(Some("120"), 60));
+        for (limit, rate) in [("60", 60), ("120", 0), ("120", 1), ("display", 60)] {
+            assert!(!is_above(Some(limit), rate), "{limit} at {rate} Hz");
+        }
+        assert!(!exceeds_display(None));
     }
 
     #[test]

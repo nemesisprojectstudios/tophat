@@ -68,6 +68,9 @@ const WINDOW_EXTENSIONS: [&CStr; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pacing {
     Vsync,
+    /// `auto` with a limit above the display's rate, which FIFO would undercut.
+    #[cfg(windows)]
+    AboveDisplay,
     Unthrottled,
 }
 
@@ -78,6 +81,8 @@ impl Pacing {
             Some("on" | "true" | "1") => Pacing::Vsync,
             Some("off" | "false" | "0") => Pacing::Unthrottled,
             _ if frame_rate_limit == Some("unlimited") => Pacing::Unthrottled,
+            #[cfg(windows)]
+            _ if super::performance::exceeds_display(frame_rate_limit) => Pacing::AboveDisplay,
             _ => Pacing::Vsync,
         }
     }
@@ -88,6 +93,8 @@ impl Pacing {
         use vk::PresentModeKHR as Mode;
         let preferred = match self {
             Pacing::Vsync => [Mode::MAILBOX, Mode::FIFO_RELAXED, Mode::FIFO],
+            #[cfg(windows)]
+            Pacing::AboveDisplay => [Mode::MAILBOX, Mode::IMMEDIATE, Mode::FIFO],
             Pacing::Unthrottled => [Mode::IMMEDIATE, Mode::MAILBOX, Mode::FIFO],
         };
         preferred.into_iter().find(|mode| supported.contains(mode))
@@ -97,6 +104,8 @@ impl Pacing {
     fn image_count(self, requested: u32, capabilities: &vk::SurfaceCapabilitiesKHR) -> u32 {
         let wanted = match self {
             Pacing::Vsync => 4,
+            #[cfg(windows)]
+            Pacing::AboveDisplay => 4,
             Pacing::Unthrottled => 5,
         };
         let count = requested.max(wanted).max(capabilities.min_image_count + 2);
@@ -1116,6 +1125,20 @@ mod tests {
             );
             assert_eq!((count, output), (2, [1, 2, 0]));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_limit_above_the_display_only_tears_without_mailbox() {
+        use vk::PresentModeKHR as Mode;
+        let choose = |modes: &[Mode]| Pacing::AboveDisplay.choose(modes);
+        let all = [Mode::FIFO, Mode::IMMEDIATE, Mode::MAILBOX];
+        assert_eq!(choose(&all), Some(Mode::MAILBOX));
+        assert_eq!(choose(&all[..2]), Some(Mode::IMMEDIATE));
+        assert_eq!(choose(&all[..1]), Some(Mode::FIFO));
+        let above = Some("1000000");
+        assert_eq!(Pacing::from_config(Some("on"), above), Pacing::Vsync);
+        assert_eq!(Pacing::from_config(Some("off"), above), Pacing::Unthrottled);
     }
 
     #[test]
