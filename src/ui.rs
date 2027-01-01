@@ -150,8 +150,24 @@ fn style(context: &egui::Context) {
     });
 }
 
-/// Opens the window, and a link in Roblox once that is up to date.
 pub fn run() {
+    if let Err(error) = open_window() {
+        logger::error(&format!("UI failed: {error}"));
+        eprintln!("UI error: {error}");
+        // Started from the app menu, nobody sees that line.
+        #[cfg(unix)]
+        let _ = Command::new("notify-send")
+            .args(["Tophat cannot open its window", &error])
+            .stderr(Stdio::null())
+            .spawn();
+        std::process::exit(1);
+    }
+}
+
+/// Opens the window, and a link in Roblox once that is up to date.
+fn open_window() -> Result<(), String> {
+    #[cfg(unix)]
+    crate::runtime::window::check_libraries()?;
     // the graphics driver's set-up peak is handed back while the first
     // frame is still being drawn; see memory.rs
     memory::trim_after_graphics_setup();
@@ -163,19 +179,15 @@ pub fn run() {
             .with_min_inner_size([880.0, 460.0]),
         ..Default::default()
     };
-    let result = eframe::run_native(
+    eframe::run_native(
         "Tophat",
         options,
         Box::new(|creation| {
             style(&creation.egui_ctx);
             Ok(Box::new(TophatApp::new()))
         }),
-    );
-    if let Err(e) = result {
-        logger::error(&format!("UI failed: {e}"));
-        eprintln!("UI error: {e}");
-        std::process::exit(1);
-    }
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Wakes the window once Roblox has ended, so it can sleep until then.

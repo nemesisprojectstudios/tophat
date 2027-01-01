@@ -378,9 +378,28 @@ impl Twins {
     }
 }
 
+/// What winit needs on this kind of display. It panics without.
 #[cfg(unix)]
-fn can_load(library: &std::ffi::CStr) -> bool {
-    !unsafe { libc::dlopen(library.as_ptr(), libc::RTLD_NOW) }.is_null()
+fn needed_library(is_set: impl Fn(&str) -> bool) -> Option<&'static std::ffi::CStr> {
+    if is_set("WAYLAND_DISPLAY") || is_set("WAYLAND_SOCKET") {
+        Some(c"libxkbcommon.so.0")
+    } else {
+        is_set("DISPLAY").then_some(c"libxkbcommon-x11.so.0")
+    }
+}
+
+/// Call before opening any window.
+#[cfg(unix)]
+pub fn check_libraries() -> Result<(), String> {
+    let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    match needed_library(is_set) {
+        Some(library) if unsafe { libc::dlopen(library.as_ptr(), libc::RTLD_NOW) }.is_null() => {
+            let file = library.to_string_lossy();
+            let name = file.trim_end_matches(".so.0");
+            Err(format!("{name} is missing; install it and try again"))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub struct GameWindow {
@@ -393,15 +412,7 @@ impl GameWindow {
     /// which reads both while it loads.
     pub fn open(options: Options) -> Result<GameWindow, String> {
         #[cfg(unix)]
-        {
-            let is_wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
-                .iter()
-                .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
-            // winit panics without it.
-            if !is_wayland && !can_load(c"libxkbcommon-x11.so.0") {
-                return Err("libxkbcommon-x11 is missing; install it and try again".to_string());
-            }
-        }
+        check_libraries()?;
         #[cfg(unix)]
         let event_loop =
             EventLoop::new().map_err(|error| format!("cannot connect to a display: {error}"))?;
@@ -687,6 +698,18 @@ impl GameWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_needed_library_follows_the_display() {
+        let needed = |set: &[&str]| needed_library(|name| set.contains(&name));
+        let (wayland, x11) = (Some(c"libxkbcommon.so.0"), Some(c"libxkbcommon-x11.so.0"));
+        assert_eq!(needed(&["WAYLAND_DISPLAY", "DISPLAY"]), wayland);
+        assert_eq!(needed(&["WAYLAND_SOCKET"]), wayland);
+        assert_eq!(needed(&["DISPLAY"]), x11);
+        // winit itself says that there is no display.
+        assert_eq!(needed(&[]), None);
+    }
 
     #[test]
     fn a_movement_reported_twice_counts_once() {
