@@ -793,6 +793,18 @@ pub unsafe extern "sysv64" fn guest_statvfs(path: *const c_char, output: *mut st
         (total / block, free / block, free / block);
     0
 }
+// A zeroed f_type reads as an unknown filesystem; the integrity check wants
+// procfs under /proc and the data partition's ext4 behind a real file.
+const PROC_SUPER_MAGIC: u64 = 0x9fa0;
+const EXT4_SUPER_MAGIC: u64 = 0xef53;
+
+fn filesystem_magic(kind: &Kind) -> u64 {
+    match kind {
+        Kind::Bytes(_) | Kind::Text(_) => PROC_SUPER_MAGIC,
+        _ => EXT4_SUPER_MAGIC,
+    }
+}
+
 pub unsafe extern "sysv64" fn guest_statfs(path: *const c_char, output: *mut statfs) -> c_int {
     let (free, total) = match space(path) {
         Ok(space) => space,
@@ -801,6 +813,7 @@ pub unsafe extern "sysv64" fn guest_statfs(path: *const c_char, output: *mut sta
     let block = BLOCK as u64;
     *output = std::mem::zeroed();
     let output = &mut *output;
+    output.f_type = EXT4_SUPER_MAGIC;
     (output.f_bsize, output.f_frsize, output.f_namelen) = (block, block, 255);
     (output.f_blocks, output.f_bfree, output.f_bavail) =
         (total / block, free / block, free / block);
@@ -808,14 +821,15 @@ pub unsafe extern "sysv64" fn guest_statfs(path: *const c_char, output: *mut sta
 }
 pub use {guest_statfs as statfs, guest_statvfs as statvfs};
 
-/// By descriptor, for the integrity check's raw `fstatfs`. Only the block size
-/// and name length matter to it; the free space a path would give does not.
+/// By descriptor, for the integrity check's raw `fstatfs`. `f_type` must match
+/// the descriptor's filesystem, or /proc/self/maps reads as fake and it kicks.
 pub(super) unsafe extern "sysv64" fn fstatfs(fd: c_int, output: *mut statfs) -> c_int {
-    if find(fd).is_none() {
+    let Some(entry) = find(fd) else {
         return -1;
-    }
+    };
     *output = std::mem::zeroed();
     let output = &mut *output;
+    output.f_type = filesystem_magic(&entry.kind);
     (output.f_bsize, output.f_frsize, output.f_namelen) = (BLOCK as u64, BLOCK as u64, 255);
     0
 }
@@ -1039,6 +1053,16 @@ pub(super) unsafe extern "sysv64" fn closedir(folder: *mut DIR) -> c_int {
 mod tests {
     use super::*;
     use std::ffi::CString;
+
+    #[test]
+    fn the_integrity_check_sees_procfs_for_proc_and_a_disk_magic_otherwise() {
+        assert_eq!(
+            filesystem_magic(&Kind::Bytes(Vec::new().into_boxed_slice())),
+            PROC_SUPER_MAGIC
+        );
+        assert_eq!(filesystem_magic(&Kind::Text(String::new)), PROC_SUPER_MAGIC);
+        assert_eq!(filesystem_magic(&Kind::Random), EXT4_SUPER_MAGIC);
+    }
 
     #[test]
     fn a_reparse_point_is_no_link_unless_it_is_one() {
