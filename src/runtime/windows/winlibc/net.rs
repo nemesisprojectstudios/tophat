@@ -1768,9 +1768,11 @@ pub(super) unsafe extern "sysv64" fn gethostbyname(name: *const c_char) -> *cons
     entry.lists[1] = entry.address.as_ptr();
     entry.aliases = entry.lists.as_ptr().cast();
     entry.addresses = entry.lists.as_ptr().add(1);
-    let result = (&raw const *entry).cast();
-    LAST.with(|last| *last.borrow_mut() = Some(entry));
-    result
+    let raw = Box::into_raw(entry);
+    // During thread teardown the thread-local is already gone; leak the entry to
+    // keep the returned pointer valid instead of panicking across the C ABI.
+    let _ = LAST.try_with(|last| *last.borrow_mut() = Some(Box::from_raw(raw)));
+    raw as *const c_void
 }
 
 pub(super) unsafe extern "sysv64" fn gethostname(buffer: *mut c_char, size: usize) -> c_int {
