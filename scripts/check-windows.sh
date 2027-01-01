@@ -11,7 +11,8 @@ cd "$(dirname "$0")/.."
 target=x86_64-pc-windows-gnu
 wine=${WINE:-/usr/lib/wine/wine64}
 prefix=$(mktemp -d)
-trap 'env WINEPREFIX="$prefix" /usr/bin/wineserver -k 2>/dev/null; sleep 1; rm -rf "$prefix"' EXIT
+# Wine 9's own `wineserver -k` may abort, which must not replace the result.
+trap 'env WINEPREFIX="$prefix" /usr/bin/wineserver -k 2>/dev/null || :; sleep 1; rm -rf "$prefix"' EXIT
 
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
