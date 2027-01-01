@@ -1346,7 +1346,7 @@ fn main() {
 
     // allocator settings must land before anything allocates much
     let mut arguments = std::env::args().skip(1);
-    memory::tune_allocator(match arguments.next().as_deref() {
+    let huge_pages_are_off = memory::tune_allocator(match arguments.next().as_deref() {
         Some("launch") => true,
         Some("open") => arguments.next().is_some(),
         _ => false,
@@ -1356,6 +1356,9 @@ fn main() {
     logger::init(paths.logs.clone());
     let commit = env!("TOPHAT_COMMIT").get(..10).unwrap_or("unknown");
     info(&format!("Tophat {}, commit {commit}", env!("TOPHAT_TAG")));
+    if huge_pages_are_off {
+        info("Memory: transparent huge pages disabled for this process");
+    }
     info(&format!(
         "Log file: {}",
         logger::file_path()

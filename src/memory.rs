@@ -56,7 +56,7 @@ impl Drop for BusyGuard {
 ///   front (most of the saving: start-up touches many size classes once);
 /// * return freed memory to the system at once, not a second later.
 #[cfg(windows)]
-pub fn tune_allocator(_runs_roblox: bool) {
+pub fn tune_allocator(_runs_roblox: bool) -> bool {
     // mimalloc v3 option numbers (mimalloc.h `mi_option_e`), matching the
     // libmimalloc-sys 0.1.x bundled mimalloc 3.x.
     const PURGE_DELAY: i32 = 15;
@@ -66,6 +66,7 @@ pub fn tune_allocator(_runs_roblox: bool) {
         libmimalloc_sys::mi_option_set(PAGE_COMMIT_ON_DEMAND, 1);
         libmimalloc_sys::mi_option_set(PURGE_DELAY, 0);
     }
+    false
 }
 
 /// glibc malloc tuning, set before any thread exists (after that it has no
@@ -94,8 +95,10 @@ pub fn tune_allocator(_runs_roblox: bool) {
 /// unmapped again, and every unmapping interrupts all other cores.
 ///
 /// Explicit MALLOC_* environment variables win over these defaults.
+///
+/// Returns whether huge pages are off now, because the log is not open yet.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub fn tune_allocator(runs_roblox: bool) {
+pub fn tune_allocator(runs_roblox: bool) -> bool {
     const MIB: std::ffi::c_int = 1024 * 1024;
     let (arenas, mmap_threshold, trim_threshold) = if runs_roblox {
         (8, 32 * MIB, 256 * MIB)
@@ -126,9 +129,7 @@ pub fn tune_allocator(runs_roblox: bool) {
         if runs_roblox && std::env::var_os("MALLOC_TOP_PAD_").is_none() {
             libc::mallopt(libc::M_TOP_PAD, 4 * MIB);
         }
-        if prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0 {
-            logger::info("Memory: transparent huge pages disabled for this process");
-        }
+        prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0
     }
 }
 
@@ -143,7 +144,9 @@ extern "C" {
 }
 
 #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
-pub fn tune_allocator(_runs_roblox: bool) {}
+pub fn tune_allocator(_runs_roblox: bool) -> bool {
+    false
+}
 
 /// Aggregates /proc/self/smaps RSS by mapping path, largest first. The way
 /// to answer "what is the rest of the RSS?" on Linux: the graphics driver,
