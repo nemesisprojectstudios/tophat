@@ -3254,7 +3254,7 @@ dependencies = [
 
 [[package]]
 name = "tophat"
-version = "0.0.2"
+version = "0.0.5"
 dependencies = [
  "arboard",
  "ash",
