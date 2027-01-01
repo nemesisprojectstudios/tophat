@@ -314,7 +314,6 @@ const ANSWERS_BEFORE_STEADY: u32 = 1_000;
 /// which would hold up the next frame too.
 fn steady_rest(due: &mut Instant, now: Instant) -> Duration {
     // Input ended the last rest early, which must not put the next turn off.
-    #[cfg(windows)]
     if *due > now + STEADY {
         *due -= STEADY;
     }
@@ -662,7 +661,6 @@ mod tests {
         assert_eq!(due, start + STEADY * 6);
     }
 
-    #[cfg(windows)]
     #[test]
     fn input_does_not_put_the_next_steady_turn_off() {
         let start = Instant::now();
