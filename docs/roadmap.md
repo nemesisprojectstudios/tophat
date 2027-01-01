@@ -57,7 +57,7 @@ Ruststrap wherever possible.
 ## Milestone 3 — Android runtime (current)
 
 Roblox is playable on Linux with video, sound, mouse and keyboard (RTX 2060).
-On Windows, the one game tested disconnects with error 304. An item is ticked
+On Windows, games run since v0.0.3, tested in one game on one PC. An item is ticked
 when its main use worked with the real payload; what was only tried with
 stand-ins is listed under "Still to check on real hardware".
 
@@ -247,7 +247,8 @@ stand-ins is listed under "Still to check on real hardware".
   a virtual microphone.
 - [ ] A real controller. So far: an imitated kernel device.
 - [ ] A touch screen. So far: clicks sent as taps to the real payload.
-- [ ] Games on Windows without error 304.
+- [x] Games on Windows without error 304: three of up to 12 minutes (v0.0.3,
+  HD Graphics 620).
 
 ## Milestone 3 — Android runtime (the hard part)
 

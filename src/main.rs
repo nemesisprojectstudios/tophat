@@ -159,7 +159,7 @@ Usage:
   tophat --help                   Show this help
   tophat --version                Show version
 
-Status: playable on Linux; on Windows, some games disconnect with error 304.
+Status: playable on Linux and, with less testing, on Windows.
 See docs/roadmap.md.
 Config: <config dir>/Tophat/config.yaml (Nightcap-based schema).",
         env!("CARGO_PKG_VERSION")
@@ -1359,6 +1359,11 @@ fn main() {
         logger::file_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "unavailable".to_string())
+    ));
+    let commit = env!("TOPHAT_COMMIT").get(..10);
+    info(&format!(
+        "Built from commit {}",
+        commit.unwrap_or("unknown")
     ));
 
     // a GUI panic would otherwise vanish with the window; record it

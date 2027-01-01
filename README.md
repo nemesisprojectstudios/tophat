@@ -6,8 +6,8 @@ Linux. It runs Roblox's Android client on Linux and Windows without depending
 on an external launcher.
 
 **Status: playable on Linux** with video, sound, mouse and keyboard, confirmed
-on an RTX 2060. On Windows the menus work and games can be joined, but in the
-one game tested Roblox disconnects after about 80 seconds with error 304.
+on an RTX 2060. On Windows games run too, with less testing: one game on one PC
+so far, for up to 12 minutes. Small processors freeze for a while as it loads.
 All four milestones are implemented; a few parts of the Android runtime still
 need a check on real hardware. See
 [docs/roadmap.md](docs/roadmap.md).

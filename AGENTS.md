@@ -9,8 +9,8 @@ external launcher. It is a sibling project of Ruststrap
 (<https://github.com/nemesisprojectstudios/Ruststrap>), which drives those
 launchers from the outside.
 
-Current state: Roblox is playable on Linux; on Windows the one game tested
-disconnects with error 304. The milestone 2 payload pipeline is implemented,
+Current state: Roblox is playable on Linux; on Windows games run, tested in one
+game on one PC. The milestone 2 payload pipeline is implemented,
 including the readiness canary (`src/canary.rs`). Milestone 3 is current and has runtime paths, activation, launch parsing, linker symbol policy and
 registry, the Bionic sysconf, large-file, stdio, errno, fortify, locale,
 path, pthread, signal and host-libc adapters, headless Android/media/system
