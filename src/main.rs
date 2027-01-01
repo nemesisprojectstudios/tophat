@@ -1354,16 +1354,13 @@ fn main() {
 
     let paths = paths::init();
     logger::init(paths.logs.clone());
+    let commit = env!("TOPHAT_COMMIT").get(..10).unwrap_or("unknown");
+    info(&format!("Tophat {}, commit {commit}", env!("TOPHAT_TAG")));
     info(&format!(
         "Log file: {}",
         logger::file_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "unavailable".to_string())
-    ));
-    let commit = env!("TOPHAT_COMMIT").get(..10);
-    info(&format!(
-        "Built from commit {}",
-        commit.unwrap_or("unknown")
     ));
 
     // a GUI panic would otherwise vanish with the window; record it
