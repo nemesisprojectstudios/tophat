@@ -96,6 +96,14 @@ fn address(view: &ICoreWebView2) -> String {
     take(|value| unsafe { view.Source(value) })
 }
 
+/// `page` names WebKitGTK's engine, and checks for people distrust a false name.
+fn user_agent(own: &str, page: &str) -> String {
+    match page.find("ROBLOX ") {
+        Some(app) if !own.is_empty() => format!("{own} {}", &page[app..]),
+        _ => page.to_string(),
+    }
+}
+
 impl Surface {
     fn fill_window(&self) {
         let mut area = RECT::default();
@@ -234,9 +242,10 @@ impl App {
         let settings = view.Settings()?;
         settings.SetAreDevToolsEnabled(false)?;
         settings.SetIsStatusBarEnabled(false)?;
-        settings
-            .cast::<ICoreWebView2Settings2>()?
-            .SetUserAgent(&HSTRING::from(&self.page.borrow().user_agent))?;
+        let agent: ICoreWebView2Settings2 = settings.cast()?;
+        let edge = take(|value| agent.UserAgent(value));
+        let name = user_agent(&edge, &self.page.borrow().user_agent);
+        agent.SetUserAgent(&HSTRING::from(name))?;
         let own: ICoreWebView2Settings4 = settings.cast()?;
         own.SetIsPasswordAutosaveEnabled(false)?;
         own.SetIsGeneralAutofillEnabled(false)?;
@@ -451,6 +460,8 @@ unsafe fn start(page: Page, app: Rc<RefCell<Option<Rc<App>>>>) -> Result<()> {
         .cache_root
         .join("web");
     let options = CoreWebView2EnvironmentOptions::default();
+    // Edge's lists name verification providers; the Linux window allows them too.
+    options.set_enable_tracking_prevention(false);
     if let Some((host, port)) = crate::http::proxy() {
         options.set_additional_browser_arguments(format!("--proxy-server=http://{host}:{port}"));
     }
@@ -539,4 +550,19 @@ pub fn run() -> std::result::Result<(), String> {
         }
     }
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_hear_of_the_real_engine_and_of_the_app() {
+        let edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                    (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
+        let app = "ROBLOX Android App 2.749.1427 Tablet Hybrid()";
+        let page = format!("Mozilla/5.0 AppleWebKit/605.1.15 (KHTML, like Gecko)  {app}");
+        assert_eq!(user_agent(edge, &page), format!("{edge} {app}"));
+        assert_eq!(user_agent("", &page), page);
+    }
 }
