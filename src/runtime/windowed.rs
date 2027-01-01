@@ -346,7 +346,6 @@ pub fn run(
     }
     phase.report(vulkan::frame_count(), Instant::now());
     info(&resource_usage(launched.elapsed()));
-    #[cfg(unix)]
     info(&format!(
         "Since launch{}",
         busiest(&Threads::new(), &thread_times(), launched.elapsed())
@@ -400,7 +399,10 @@ type Threads = std::collections::BTreeMap<String, (u64, String)>;
 
 #[cfg(windows)]
 fn thread_times() -> Threads {
-    Threads::new()
+    let times = libc::thread_times().into_iter();
+    times
+        .map(|(number, nanos, name)| (number.to_string(), (nanos, name)))
+        .collect()
 }
 
 #[cfg(unix)]
@@ -441,7 +443,9 @@ fn busiest(before: &Threads, now: &Threads, elapsed: Duration) -> String {
 
 #[cfg(windows)]
 fn memory_left() -> String {
-    String::new()
+    const PAGES_PER_MEGABYTE: i64 = 256;
+    let pages = unsafe { libc::sysconf(libc::_SC_AVPHYS_PAGES) };
+    format!("; {} MB of RAM left", pages / PAGES_PER_MEGABYTE)
 }
 
 /// A computer that swaps is slow whatever Roblox does.

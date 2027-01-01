@@ -61,11 +61,46 @@ fn function_starts(header: &[u8], address: usize) -> Vec<usize> {
         .collect()
 }
 
+/// Places whose bytes look like an instruction to change. Compares 16 at a time,
+/// because every start waits for this.
+fn suspects(code: &[u8]) -> Vec<usize> {
+    use std::arch::x86_64::*;
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at + 20 <= code.len() {
+        let mut places = unsafe {
+            let byte = |offset: usize, value: i8| {
+                let bytes = _mm_loadu_si128(code.as_ptr().add(at + offset).cast());
+                _mm_cmpeq_epi8(bytes, _mm_set1_epi8(value))
+            };
+            let call = _mm_and_si128(byte(0, 0x0f), byte(1, 0x05));
+            let read = _mm_and_si128(byte(0, 0x64), byte(4, 0x25));
+            _mm_movemask_epi8(_mm_or_si128(call, read))
+        };
+        while places != 0 {
+            found.push(at + places.trailing_zeros() as usize);
+            places &= places - 1;
+        }
+        at += 16;
+    }
+    found.extend(at..code.len());
+    found
+}
+
+/// How far a function was decoded already.
+#[derive(Default)]
+struct Decoded {
+    function: usize,
+    next: usize,
+}
+
 /// Whether an instruction really starts at `at`, or its bytes only look so.
+/// Places have to come in order, so that nothing is decoded twice.
 fn instruction_at(
     code: &[u8],
     base: usize,
     starts: &[usize],
+    decoded: &mut Decoded,
     at: usize,
 ) -> Option<iced_x86::Instruction> {
     let start = match starts.partition_point(|start| *start <= base + at) {
@@ -74,16 +109,23 @@ fn instruction_at(
         0 => return None,
         next => starts[next - 1].max(base),
     };
+    if decoded.function != start {
+        *decoded = Decoded {
+            function: start,
+            next: start,
+        };
+    }
     let mut decoder = Decoder::with_ip(
         64,
-        &code[start - base..],
-        start as u64,
+        &code[decoded.next - base..],
+        decoded.next as u64,
         DecoderOptions::NONE,
     );
     while decoder.ip() < (base + at) as u64 && decoder.can_decode() {
         let _ = decoder.decode();
     }
-    (decoder.ip() == (base + at) as u64).then(|| decoder.decode())
+    decoded.next = decoder.ip() as usize;
+    (decoded.next == base + at).then(|| decoder.decode())
 }
 
 /// Changes code that is loaded at `base` and not executable yet. `unwind` is
@@ -92,17 +134,18 @@ pub fn adapt_guest_code(code: &mut [u8], base: usize, unwind: (&[u8], usize)) ->
     let starts = function_starts(unwind.0, unwind.1);
     let mut result = GuestCode::default();
     let mut calls = Vec::new();
-    for at in 0..code.len().saturating_sub(1) {
+    let mut decoded = Decoded::default();
+    for at in suspects(code) {
         match code[at..] {
             [0x0f, 0x05, ..] => {
-                let found = instruction_at(code, base, &starts, at);
+                let found = instruction_at(code, base, &starts, &mut decoded, at);
                 if found.is_some_and(|found| found.code() == Code::Syscall) {
                     calls.push(at);
                 }
             }
             // `%fs:` before an instruction with a fixed 32-bit address.
             [0x64, 0x48 | 0x4c, _, form, 0x25, low, 0, 0, 0, ..] if form & 0xc7 == 0x04 => {
-                let found = instruction_at(code, base, &starts, at);
+                let found = instruction_at(code, base, &starts, &mut decoded, at);
                 if found.is_none_or(|found| found.memory_segment() != Register::FS) {
                     continue;
                 }
@@ -350,6 +393,38 @@ mod tests {
         assert_eq!(access(&record), ", executing address 0x10");
         record.ExceptionCode = EXCEPTION_BREAKPOINT;
         assert_eq!(access(&record), "");
+    }
+
+    #[test]
+    fn every_suspect_is_found_wherever_it_lies() {
+        let mut code = [0x90_u8; 53];
+        for at in 0..52 {
+            code[at..at + 2].copy_from_slice(&[0x0f, 0x05]);
+            assert!(suspects(&code).contains(&at), "a call at {at}");
+            code[at..at + 2].fill(0x90);
+        }
+        for at in 0..44 {
+            (code[at], code[at + 4]) = (0x64, 0x25);
+            assert!(suspects(&code).contains(&at), "a read at {at}");
+            (code[at], code[at + 4]) = (0x90, 0x90);
+        }
+        assert!(suspects(&code).len() < 20 && suspects(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_place_inside_an_instruction_is_none_and_later_ones_still_count() {
+        // mov eax, 0x50f; syscall; mov eax, 0x50f; syscall
+        let code = [
+            0xb8, 0x0f, 0x05, 0, 0, 0x0f, 0x05, 0xb8, 0x0f, 0x05, 0, 0, 0x0f, 0x05,
+        ];
+        for starts in [vec![], vec![0x1000], vec![0x1000, 0x1007]] {
+            let mut decoded = Decoded::default();
+            let found = [1, 5, 8, 12].map(|at| {
+                let found = instruction_at(&code, 0x1000, &starts, &mut decoded, at);
+                found.is_some_and(|found| found.code() == Code::Syscall)
+            });
+            assert_eq!(found, [false, true, false, true], "{starts:x?}");
+        }
     }
 
     #[test]

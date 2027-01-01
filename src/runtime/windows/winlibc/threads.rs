@@ -73,6 +73,21 @@ pub fn thread_name(id: i32) -> Option<String> {
     names().get(&id).cloned()
 }
 
+/// Processor time in nanoseconds and name of each thread that Roblox named.
+pub fn thread_times() -> Vec<(i32, u64, String)> {
+    let names = names().clone();
+    let times = names.into_iter().filter_map(|(id, name)| {
+        let handle = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id as u32) };
+        if handle.is_null() {
+            return None;
+        }
+        let nanos = time::cpu_nanos(Some(handle)) as u64;
+        unsafe { CloseHandle(handle) };
+        Some((id, nanos, name))
+    });
+    times.collect()
+}
+
 unsafe fn read_block(offset: usize) -> usize {
     let value;
     std::arch::asm!("mov {}, gs:[{}]", out(reg) value, in(reg) offset, options(nostack, readonly));
@@ -140,7 +155,7 @@ fn finish(result: *mut c_void) {
     names().remove(&unsafe { gettid() });
 }
 
-fn current() -> Arc<Thread> {
+fn current() -> *const Thread {
     unsafe fn fresh() -> Arc<Thread> {
         let process = GetCurrentProcess();
         let mut handle = null_mut();
@@ -166,8 +181,8 @@ fn current() -> Arc<Thread> {
     // A guest thread-local destructor can call pthread_self after Rust has torn
     // down this thread's CURRENT; a fresh handle beats a panic across the C ABI.
     CURRENT
-        .try_with(|current| current.get_or_init(|| unsafe { fresh() }).clone())
-        .unwrap_or_else(|_| unsafe { fresh() })
+        .try_with(|current| Arc::as_ptr(current.get_or_init(|| unsafe { fresh() })))
+        .unwrap_or_else(|_| Arc::as_ptr(&unsafe { fresh() }))
 }
 
 unsafe fn thread<'a>(number: pthread_t) -> Option<&'a Thread> {
@@ -268,7 +283,7 @@ pub(super) unsafe extern "sysv64" fn pthread_exit(result: *mut c_void) -> ! {
 }
 
 pub(super) extern "sysv64" fn pthread_self() -> pthread_t {
-    Arc::as_ptr(&current()) as pthread_t
+    current() as pthread_t
 }
 pub(super) extern "sysv64" fn pthread_equal(a: pthread_t, b: pthread_t) -> c_int {
     (a == b).into()
@@ -471,6 +486,18 @@ mod tests {
         let far = (&raw const argument).cast::<u8>().sub(700 * 1024);
         let _ = far.read_volatile();
         pthread_exit(argument)
+    }
+
+    #[test]
+    fn a_named_thread_shows_its_processor_time() {
+        let busy = std::thread::spawn(|| unsafe {
+            pthread_setname_np(pthread_self(), c"busy".as_ptr());
+            while now_nanos(CLOCK_THREAD_CPUTIME_ID) < 50_000_000 {}
+            let own = gettid();
+            thread_times().into_iter().find(|(id, ..)| *id == own)
+        });
+        let (_, nanos, name) = busy.join().unwrap().unwrap();
+        assert!(nanos >= 50_000_000 && name == "busy", "{name}: {nanos} ns");
     }
 
     #[test]

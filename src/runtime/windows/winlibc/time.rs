@@ -6,7 +6,7 @@ use std::ffi::{c_int, c_void};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::Foundation::{FILETIME, HANDLE, SYSTEMTIME};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows_sys::Win32::System::Threading::{
@@ -49,15 +49,16 @@ fn ticks(time: FILETIME) -> i64 {
     (i64::from(time.dwHighDateTime) << 32) | i64::from(time.dwLowDateTime)
 }
 
-fn cpu_nanos(clock: clockid_t) -> i64 {
+/// Processor time of one thread, or of all.
+pub(super) fn cpu_nanos(thread: Option<HANDLE>) -> i64 {
     let mut times = [FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
     }; 4];
     let [created, exited, kernel, user] = &mut times;
     unsafe {
-        if clock == CLOCK_THREAD_CPUTIME_ID {
-            GetThreadTimes(GetCurrentThread(), created, exited, kernel, user);
+        if let Some(thread) = thread {
+            GetThreadTimes(thread, created, exited, kernel, user);
         } else {
             GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user);
         }
@@ -76,7 +77,8 @@ pub fn now_nanos(clock: clockid_t) -> i64 {
             unsafe { GetSystemTimePreciseAsFileTime(&mut time) };
             (ticks(time) - WINDOWS_EPOCH * 10_000_000) * 100
         }
-        CLOCK_PROCESS_CPUTIME_ID | CLOCK_THREAD_CPUTIME_ID => cpu_nanos(clock),
+        CLOCK_PROCESS_CPUTIME_ID => cpu_nanos(None),
+        CLOCK_THREAD_CPUTIME_ID => cpu_nanos(Some(unsafe { GetCurrentThread() })),
         _ => {
             static FREQUENCY: OnceLock<i64> = OnceLock::new();
             let frequency = *FREQUENCY.get_or_init(|| {
